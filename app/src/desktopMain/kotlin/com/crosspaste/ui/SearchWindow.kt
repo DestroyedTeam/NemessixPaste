@@ -105,6 +105,8 @@ fun SearchWindow(windowIcon: Painter?) {
             if (searchWindowInfo.trigger != WindowTrigger.PREVIEW) {
                 // Reset selection and scroll before an interactive window paints. Preview must
                 // not mutate user state, and a user action can claim an already-visible preview.
+                // Selection reset and focus must happen in the same turn. The scroll is a
+                // non-blocking request applied by LazyListState on its next measure pass.
                 pasteSelectionViewModel.resetToTop()
                 appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
             }

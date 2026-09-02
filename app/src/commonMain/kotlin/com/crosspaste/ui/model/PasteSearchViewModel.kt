@@ -21,6 +21,7 @@ abstract class PasteSearchViewModel : ViewModel() {
     companion object {
         const val QUERY_BATCH_SIZE = 50
         const val LOAD_MORE_THROTTLE_MS = 500L
+        const val SEARCH_DEBOUNCE_MS = 150L
     }
 
     private val _inputSearch = MutableStateFlow("")
@@ -54,7 +55,11 @@ abstract class PasteSearchViewModel : ViewModel() {
     @OptIn(FlowPreview::class)
     val searchParams =
         combine(
-            _inputSearch.debounce(500),
+            // Clearing the query should reveal the recent history without waiting. Keep a
+            // short debounce for non-empty input so rapid typing only starts the latest search.
+            _inputSearch.debounce { input ->
+                if (input.isEmpty()) 0L else SEARCH_DEBOUNCE_MS
+            },
             _searchBaseParams,
         ) { inputSearch, searchBaseParams ->
             val searchTerms = convertTerm(inputSearch)

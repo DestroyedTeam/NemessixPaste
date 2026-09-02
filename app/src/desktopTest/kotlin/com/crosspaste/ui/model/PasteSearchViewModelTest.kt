@@ -6,8 +6,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -191,4 +196,51 @@ class PasteSearchViewModelTest {
     fun `LOAD_MORE_THROTTLE_MS is 500`() {
         assertEquals(500L, PasteSearchViewModel.LOAD_MORE_THROTTLE_MS)
     }
+
+    @Test
+    fun `non-empty search is debounced and latest query cancels previous query`() =
+        runTest {
+            val vm = TestSearchViewModel()
+            val emissions = mutableListOf<SearchParams>()
+            val job = backgroundScope.launch { vm.searchParams.collect { emissions += it } }
+            runCurrent()
+
+            assertEquals(emptyList(), emissions.single().searchTerms)
+
+            vm.updateInputSearch("first")
+            runCurrent()
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS - 1)
+            runCurrent()
+            assertEquals(emptyList(), emissions.last().searchTerms)
+
+            vm.updateInputSearch("second")
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS - 1)
+            runCurrent()
+            assertEquals(emptyList(), emissions.last().searchTerms)
+
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(listOf("second"), emissions.last().searchTerms)
+            assertTrue(emissions.none { it.searchTerms == listOf("first") })
+            job.cancel()
+        }
+
+    @Test
+    fun `clearing search emits immediately`() =
+        runTest {
+            val vm = TestSearchViewModel()
+            val emissions = mutableListOf<SearchParams>()
+            val job = backgroundScope.launch { vm.searchParams.collect { emissions += it } }
+            runCurrent()
+
+            vm.updateInputSearch("query")
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS)
+            runCurrent()
+            assertEquals(listOf("query"), emissions.last().searchTerms)
+
+            vm.updateInputSearch("")
+            runCurrent()
+            assertEquals(emptyList(), emissions.last().searchTerms)
+            job.cancel()
+        }
 }
