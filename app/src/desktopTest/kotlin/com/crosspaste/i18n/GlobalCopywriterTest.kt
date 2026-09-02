@@ -65,7 +65,9 @@ class GlobalCopywriterTest {
             )
 
             keys.forEach {
-                assertTrue { copywriter.getText(it, "") != EMPTY_STRING }
+                // Exercise formatted entries with enough values for multi-field accessibility
+                // templates; String.format intentionally ignores surplus arguments.
+                assertTrue { copywriter.getText(it, "", "", "", "") != EMPTY_STRING }
             }
         }
     }

@@ -12,6 +12,9 @@ import com.crosspaste.ui.paste.PasteDataScope
 fun PasteDataScope.SidePreviewView(
     showTop9: Boolean,
     index: Int,
+    isSearchWindowVisible: Boolean,
+    isScrolling: Boolean,
+    isCurrentItemVisible: Boolean,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (pasteData.pasteState == PasteState.LOADING) {
@@ -23,7 +26,12 @@ fun PasteDataScope.SidePreviewView(
                 PasteType.URL_TYPE -> UrlSidePreviewView()
                 PasteType.HTML_TYPE -> HtmlSidePreviewView()
                 PasteType.RTF_TYPE -> RtfSidePreviewView()
-                PasteType.IMAGE_TYPE -> ImageSidePreviewView()
+                PasteType.IMAGE_TYPE ->
+                    ImageSidePreviewView(
+                        isSearchWindowVisible = isSearchWindowVisible,
+                        isScrolling = isScrolling,
+                        isCurrentItemVisible = isCurrentItemVisible,
+                    )
                 PasteType.FILE_TYPE -> FilesSidePreviewView()
             }
         }

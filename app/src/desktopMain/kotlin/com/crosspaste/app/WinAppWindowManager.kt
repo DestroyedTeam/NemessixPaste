@@ -153,6 +153,11 @@ class WinAppWindowManager(
         )
     }
 
+    override suspend fun hideSearchWindowAndRestoreFocus() {
+        bringToBack(toPaste = false, backHWND = searchHWND)
+        hideSearchWindow()
+    }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int) -> Boolean,

@@ -1,9 +1,7 @@
 package com.crosspaste.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -13,23 +11,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import com.crosspaste.app.DesktopAppWindowManager
 import com.crosspaste.app.WindowTrigger
 import com.crosspaste.platform.Platform
 import com.crosspaste.platform.macos.MacAppUtils
-import com.crosspaste.platform.windows.WindowsVersionHelper
-import com.crosspaste.platform.windows.api.Dwmapi
 import com.crosspaste.ui.DesktopContext.SearchWindowContext
 import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.search.side.SideSearchWindowContent
-import com.crosspaste.ui.theme.ThemeDetector
+import com.crosspaste.ui.theme.DesktopReducedMotionDetector
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import com.crosspaste.utils.cpuDispatcher
-import com.sun.jna.Memory
-import com.sun.jna.Native
 import com.sun.jna.Pointer
-import com.sun.jna.platform.win32.WinDef
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -45,25 +38,11 @@ fun SearchWindow(windowIcon: Painter?) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val platform = koinInject<Platform>()
-    val themeDetector = koinInject<ThemeDetector>()
-
-    val appSizeValue = LocalDesktopAppSizeValueState.current
-
+    val reducedMotionDetector = koinInject<DesktopReducedMotionDetector>()
     val searchWindowInfo by appWindowManager.searchWindowInfo.collectAsState()
-
-    val themeConfig by themeDetector.themeConfig.collectAsState()
-    val isDarkTheme = themeConfig.resolveIsDark(isSystemInDarkTheme())
+    val reducedMotion by reducedMotionDetector.reducedMotion.collectAsState()
 
     val isMac = remember { platform.isMacos() }
-    val isWindowsAndSupportBlurEffect =
-        remember {
-            platform.isWindows() && WindowsVersionHelper.isWindows11_22H2OrGreater
-        }
-
-    val animationProgress by animateFloatAsState(
-        targetValue = if (searchWindowInfo.show) 0f else 1f,
-        animationSpec = tween(durationMillis = 150, delayMillis = 0),
-    )
 
     val windowState =
         remember {
@@ -82,21 +61,22 @@ fun SearchWindow(windowIcon: Painter?) {
     // only supports class property initializers, not local variables inside functions.
     val ignoreFocusLoss = remember { AtomicBoolean(true) }
 
-    // Compute and apply the effective window position synchronously during composition.
-    // This ensures the Window composable always sees the correct off-screen position on the
-    // same frame where visible becomes true, preventing the flash when macOS recreates the
-    // native window after reclaiming it during long background periods.
+    // Prime this while the search window is hidden, then refresh whenever its visibility
+    // changes so a system accessibility change is applied by the next interactive frame.
+    LaunchedEffect(searchWindowInfo.show) {
+        reducedMotionDetector.refresh()
+    }
+
+    // Apply the effective window state synchronously during composition.
+    // The Window composable must see the active display's bottom-aligned position on the
+    // same frame where visible becomes true, preventing the flash when macOS recreates
+    // the native window after reclaiming it during long background periods. Hiding is
+    // handled by visible=false instead of translating the root below the screen.
     // Similar to the theme flash fix (9086f28): compute effective state before rendering.
-    remember(searchWindowInfo, animationProgress, appSizeValue) {
+    remember(searchWindowInfo.state) {
         windowState.placement = searchWindowInfo.state.placement
         windowState.size = searchWindowInfo.state.size
-        windowState.position =
-            WindowPosition(
-                x = searchWindowInfo.state.position.x,
-                y =
-                    searchWindowInfo.state.position.y +
-                        (appSizeValue.sideSearchWindowHeight * animationProgress),
-            )
+        windowState.position = searchWindowInfo.state.position
     }
 
     LaunchedEffect(searchWindowInfo.show, searchWindowInfo.trigger) {
@@ -109,6 +89,7 @@ fun SearchWindow(windowIcon: Painter?) {
                 // non-blocking request applied by LazyListState on its next measure pass.
                 pasteSelectionViewModel.resetToTop()
                 appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
+                pasteSelectionViewModel.requestSearchInputFocus()
             }
             delay(1000.milliseconds)
         }
@@ -125,22 +106,18 @@ fun SearchWindow(windowIcon: Painter?) {
         icon = windowIcon,
         alwaysOnTop = true,
         undecorated = true,
-        transparent = isMac || isWindowsAndSupportBlurEffect,
+        // Direction A is an opaque, edge-to-edge shelf on every desktop platform.
+        // Platform acrylic/backdrop would be hidden by its semantic surface anyway and
+        // can introduce theme-dependent contrast, so only the macOS popup window level
+        // behavior is retained below.
+        transparent = false,
         resizable = false,
         // During an appearance preview the window must not steal focus from the
         // settings window (AWT setVisible would otherwise auto-request focus)
         focusable = searchWindowInfo.trigger != WindowTrigger.PREVIEW,
     ) {
         if (isMac) {
-            MacAcrylicEffect(
-                window = this.window,
-                isDark = isDarkTheme,
-            )
-        } else if (isWindowsAndSupportBlurEffect) {
-            WindowsBlurEffect(
-                window = this.window,
-                isDark = isDarkTheme,
-            )
+            MacAcrylicEffect(window = this.window)
         }
 
         DisposableEffect(Unit) {
@@ -150,7 +127,7 @@ fun SearchWindow(windowIcon: Painter?) {
                 object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent) {
                         logger.info { "Search window gained focus" }
-                        pasteSelectionViewModel.requestPasteListFocus()
+                        pasteSelectionViewModel.requestSearchInputFocus()
                     }
 
                     override fun windowLostFocus(e: WindowEvent) {
@@ -175,7 +152,9 @@ fun SearchWindow(windowIcon: Painter?) {
         }
 
         SearchWindowContext(searchWindowInfo) {
-            SideSearchWindowContent()
+            CompositionLocalProvider(LocalSearchShelfReducedMotion provides reducedMotion) {
+                SideSearchWindowContent()
+            }
         }
     }
 }
@@ -202,35 +181,5 @@ fun MacAcrylicEffect(
                 }
             }
         }
-    }
-}
-
-@Composable
-fun WindowsBlurEffect(
-    window: ComposeWindow,
-    isDark: Boolean,
-) {
-    LaunchedEffect(window, isDark) {
-        snapshotFlow { window.isDisplayable }.first { it }
-
-        window.background = java.awt.Color(0, 0, 0, 0)
-
-        val hwnd = WinDef.HWND(Native.getWindowPointer(window))
-
-        val darkMode = Memory(4).apply { setInt(0, if (isDark) 1 else 0) }
-        Dwmapi.INSTANCE.DwmSetWindowAttribute(
-            hwnd,
-            Dwmapi.DWMWA_USE_IMMERSIVE_DARK_MODE,
-            darkMode,
-            4,
-        )
-
-        val backdropType = Memory(4).apply { setInt(0, Dwmapi.DWMSBT_TRANSIENT) }
-        Dwmapi.INSTANCE.DwmSetWindowAttribute(
-            hwnd,
-            Dwmapi.DWMWA_SYSTEMBACKDROP_TYPE,
-            backdropType,
-            4,
-        )
     }
 }

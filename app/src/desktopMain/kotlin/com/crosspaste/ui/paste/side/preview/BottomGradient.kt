@@ -19,7 +19,7 @@ import com.crosspaste.ui.theme.AppUISize.xxxLarge
 @Composable
 fun BottomGradient(
     text: String,
-    backgroundColor: Color = AppUIColors.pasteBackground,
+    backgroundColor: Color = AppUIColors.searchCardBackground,
 ) {
     Box(
         modifier =
@@ -45,7 +45,7 @@ fun BottomGradient(
             text = text,
             style =
                 AppUIFont.mediumBodyTextStyle.copy(
-                    color = Color(0x8A8A8A8A),
+                    color = AppUIColors.searchSecondary,
                 ),
             maxLines = 1,
             softWrap = false,

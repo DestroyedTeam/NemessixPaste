@@ -7,7 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,6 +17,7 @@ import com.crosspaste.paste.item.HtmlPasteItem
 import com.crosspaste.paste.item.PasteItemReader
 import com.crosspaste.ui.LocalThemeState
 import com.crosspaste.ui.paste.PasteDataScope
+import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.small2X
 import com.crosspaste.utils.ColorAccessibility
 import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
@@ -31,18 +32,18 @@ fun PasteDataScope.HtmlSidePreviewView() {
     val pasteItemReader = koinInject<PasteItemReader>()
     val htmlPasteItem = getPasteItem(HtmlPasteItem::class)
 
-    val backgroundColor by remember(pasteData.id) {
-        mutableStateOf(Color(htmlPasteItem.getBackgroundColor()))
-    }
+    // Background is metadata and is deliberately excluded from the content hash. Read it from
+    // the current item on every recomposition so a same-content metadata edit is reflected.
+    val backgroundColor = Color(htmlPasteItem.getBackgroundColor())
 
-    val themeBackground = MaterialTheme.colorScheme.background
+    val themeBackground = AppUIColors.searchCardBackground
     val htmlBackground =
         if (backgroundColor == Color.Transparent) {
             themeBackground
         } else {
             backgroundColor.compositeOver(themeBackground)
         }
-    val isDark by remember(pasteData.id) { mutableStateOf(ColorAccessibility.isDarkColor(htmlBackground)) }
+    val isDark = ColorAccessibility.isDarkColor(htmlBackground)
     val richTextColor =
         if (isDark == LocalThemeState.current.isCurrentThemeDark) {
             MaterialTheme.colorScheme.onBackground
@@ -50,20 +51,41 @@ fun PasteDataScope.HtmlSidePreviewView() {
             MaterialTheme.colorScheme.background
         }
 
-    val charCount by remember(pasteData.id) { mutableStateOf(pasteItemReader.getText(htmlPasteItem).length) }
+    val previewKey =
+        remember(htmlPasteItem.hash, htmlPasteItem.size) {
+            richTextPreviewCacheKey(htmlPasteItem)
+        }
+
+    val richTextPreviewResult by produceState<RichTextPreviewResult?>(
+        initialValue = null,
+        key1 = previewKey,
+        key2 = pasteItemReader,
+    ) {
+        value = null
+        value =
+            RichTextPreviewResult(
+                key = previewKey,
+                preview = SidePreviewCaches.getRichTextPreview(htmlPasteItem, pasteItemReader),
+            )
+    }
+
+    val richTextPreview = richTextPreviewResult?.takeIf { it.key == previewKey }?.preview
+    val charCount = richTextPreview?.charCount ?: 0
 
     SidePasteLayoutView(
-        pasteBottomContent = {
-            BottomGradient(
-                text = copywriter.getText("character_count", "$charCount"),
-                backgroundColor = htmlBackground,
-            )
-        },
+        metadata = listOf(copywriter.getText("character_count", "$charCount")),
     ) {
-        val state = remember { RichTextState() }
+        val state =
+            remember(htmlPasteItem.hash, htmlPasteItem.size) {
+                RichTextState()
+            }
 
-        LaunchedEffect(htmlPasteItem.hash) {
-            pasteItemReader.getPreviewHtml(htmlPasteItem)?.let { state.setHtml(it) }
+        LaunchedEffect(htmlPasteItem.hash, htmlPasteItem.size, richTextPreview?.previewHtml) {
+            if (richTextPreview == null) {
+                state.setHtml("")
+                return@LaunchedEffect
+            }
+            state.setHtml(richTextPreview.previewHtml.orEmpty())
         }
         RichText(
             color = richTextColor,

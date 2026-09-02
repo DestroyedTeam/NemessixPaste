@@ -30,11 +30,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Close
 import com.crosspaste.ui.paste.PasteTagScope
+import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.large2X
 import com.crosspaste.ui.theme.AppUISize.small
 import com.crosspaste.ui.theme.AppUISize.small2X
@@ -85,28 +87,28 @@ fun PasteTagScope.TagChip(
         label = {
             Text(
                 text = tag.name,
-                style = MaterialTheme.typography.bodySmall,
+                style =
+                    MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         border =
-            if (isSelected) {
-                FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = true,
-                    selectedBorderColor = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                null
-            },
+            FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = AppUIColors.searchDivider,
+                selectedBorderColor = AppUIColors.searchPrimary,
+            ),
         elevation = null,
         colors =
             FilterChipDefaults.filterChipColors(
-                containerColor = Color.Transparent,
-                selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                containerColor = AppUIColors.searchFieldBackground,
+                selectedContainerColor = AppUIColors.searchFieldBackground,
+                labelColor = AppUIColors.searchOnSurface,
+                selectedLabelColor = AppUIColors.searchOnSurface,
             ),
         shape = CircleShape,
         modifier = modifier.height(xxLarge),
@@ -149,10 +151,10 @@ fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
                         .focusRequester(focusRequester),
                 textStyle =
                     MaterialTheme.typography.bodySmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = AppUIColors.searchOnSurface,
                     ),
                 singleLine = true,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                cursorBrush = SolidColor(AppUIColors.searchPrimary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions =
                     KeyboardActions(
@@ -177,16 +179,16 @@ fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
                                 onEditDone(name)
                             }
                         },
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                tint = AppUIColors.searchSecondary,
             )
         },
         elevation = null,
         colors =
             FilterChipDefaults.filterChipColors(
-                containerColor = Color.Transparent,
-                selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedLabelColor = MaterialTheme.colorScheme.primary,
+                containerColor = AppUIColors.searchFieldBackground,
+                selectedContainerColor = AppUIColors.searchFieldBackground,
+                labelColor = AppUIColors.searchOnSurface,
+                selectedLabelColor = AppUIColors.searchOnSurface,
             ),
         shape = CircleShape,
         modifier = Modifier.height(xxLarge),

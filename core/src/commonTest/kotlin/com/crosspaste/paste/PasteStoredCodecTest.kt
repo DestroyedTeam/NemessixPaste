@@ -1,6 +1,8 @@
 package com.crosspaste.paste
 
 import com.crosspaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.crosspaste.paste.item.PasteItem
+import com.crosspaste.paste.item.TextPasteItem
 import com.crosspaste.utils.getJsonUtils
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -10,11 +12,47 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class PasteStoredCodecTest {
 
+    private companion object {
+
+        const val WHITESPACE_SENTINEL = " \tfoo  \n\nbar\t \n"
+    }
+
     @Suppress("unused")
     private val jsonUtils = getJsonUtils()
+
+    @Test
+    fun `stored text item roundtrip preserves whitespace exactly`() {
+        val original = createTextPasteItem(text = WHITESPACE_SENTINEL)
+
+        val restored = PasteItem.fromStoredJson(original.toStoredJson())
+
+        assertTrue(restored is TextPasteItem)
+        assertEquals(WHITESPACE_SENTINEL, restored.text)
+        assertEquals(original.hash, restored.hash)
+        assertEquals(original.size, restored.size)
+        assertEquals(original.toStoredJson(), restored.toStoredJson())
+    }
+
+    @Test
+    fun `stored collection roundtrip preserves text whitespace exactly`() {
+        val original =
+            PasteCollection(
+                listOf(
+                    createTextPasteItem(text = WHITESPACE_SENTINEL),
+                ),
+            )
+
+        val restored = PasteCollection.fromStoredJson(original.toStoredJson())
+        val restoredItem = restored.pasteItems.single()
+
+        assertTrue(restoredItem is TextPasteItem)
+        assertEquals(WHITESPACE_SENTINEL, restoredItem.text)
+        assertEquals(original.pasteItems.single().toStoredJson(), restoredItem.toStoredJson())
+    }
 
     @Test
     fun `stored collection roundtrip keeps every item`() {

@@ -1,7 +1,6 @@
 package com.crosspaste.paste.item
 
 import com.crosspaste.paste.PasteType
-import com.crosspaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
 import com.crosspaste.paste.item.PasteItem.Companion.getExtraInfoFromJson
 import com.crosspaste.paste.item.PasteItem.Companion.parseStoredIdentifiers
 import com.crosspaste.paste.item.PasteItemProperties.BACKGROUND
@@ -42,9 +41,11 @@ class RtfPasteItem(
     override fun bind(pasteCoordinate: PasteCoordinate): RtfPasteItem = this
 
     override fun copy(extraInfo: JsonObject?): RtfPasteItem =
-        createRtfPasteItem(
+        RtfPasteItem(
             identifiers = identifiers,
+            hash = hash,
             rtf = rtf,
+            size = size,
             extraInfo = extraInfo,
         )
 

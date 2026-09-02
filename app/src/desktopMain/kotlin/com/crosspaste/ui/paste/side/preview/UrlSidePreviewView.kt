@@ -1,11 +1,7 @@
 package com.crosspaste.ui.paste.side.preview
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,11 +28,8 @@ import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.base.PasteUrlIcon
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.paste.PasteDataScope
-import com.crosspaste.ui.paste.UrlBottomSolid
-import com.crosspaste.ui.theme.AppUIColors
-import com.crosspaste.ui.theme.AppUISize.huge
-import com.crosspaste.ui.theme.AppUISize.tiny
 import com.crosspaste.ui.theme.AppUISize.xxxxLarge
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import org.koin.compose.koinInject
 
 @Composable
@@ -58,46 +51,32 @@ fun PasteDataScope.UrlSidePreviewView() {
         }
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     val density = LocalDensity.current
     val targetUiSize = appSizeValue.sidePasteContentSize
     val targetSizePx =
         with(density) {
             Size(
                 targetUiSize.width.toPx(),
-                (targetUiSize.height - huge).toPx().coerceAtLeast(1f),
+                targetUiSize.height.toPx().coerceAtLeast(1f),
             )
         }
 
     SidePasteLayoutView(
-        pasteBottomContent = {
-            UrlBottomSolid(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(huge)
-                        .background(AppUIColors.topBackground)
-                        .padding(horizontal = tiny),
-                title = urlPasteItem.getTitle(),
-                url = urlPasteItem.url,
-                maxLines = 2,
-            )
-        },
+        metadata = listOfNotNull(urlPasteItem.getTitle(), urlPasteItem.url),
     ) {
         Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = huge),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             val request =
-                remember(platformContext, openGraphPath, targetSizePx) {
+                remember(platformContext, openGraphPath, targetSizePx, reducedMotion) {
                     ImageRequest
                         .Builder(platformContext)
                         .data(GenerateImageItem(openGraphPath))
                         .size(width = targetSizePx.width.toInt(), height = targetSizePx.height.toInt())
                         .precision(Precision.INEXACT)
-                        .crossfade(true)
+                        .crossfade(!reducedMotion)
                         .build()
                 }
 

@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,7 +27,7 @@ class PasteSelectionViewModel(
     var searchListState: LazyListState? = null
 
     private val _focusedElement: MutableStateFlow<FocusedElement> =
-        MutableStateFlow(FocusedElement.PASTE_LIST)
+        MutableStateFlow(FocusedElement.SEARCH_INPUT)
 
     val focusedElement: StateFlow<FocusedElement> = _focusedElement
 
@@ -39,42 +38,32 @@ class PasteSelectionViewModel(
             searchViewModel.searchResults,
             _selectedIndexes,
         ) { results, indexes ->
-            if (indexes.isEmpty()) {
-                listOf(0)
-            } else {
-                indexes.filter { it >= 0 && it < results.size }.ifEmpty { listOf(0) }
-            }
+            normalizeSelectedIndexes(indexes, results.size)
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = listOf(0),
         )
 
-    val currentPasteDataList: StateFlow<List<PasteData>> =
-        combine(
-            searchViewModel.searchResults,
-            selectedIndexes,
-        ) { results, indexes ->
-            indexes.mapNotNull { index -> results.getOrNull(index) }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = listOf(),
-        )
-
     private val _uiEvent = MutableSharedFlow<UIEvent>()
     val uiEvent = _uiEvent.asSharedFlow()
 
     fun requestPasteListFocus() {
+        _focusedElement.value = FocusedElement.PASTE_LIST
         viewModelScope.launch { _uiEvent.emit(RequestPasteListFocus) }
     }
 
     fun requestSearchInputFocus() {
+        _focusedElement.value = FocusedElement.SEARCH_INPUT
         viewModelScope.launch { _uiEvent.emit(RequestSearchInputFocus) }
     }
 
     fun selectPrev() {
-        val indexes = _selectedIndexes.value
+        val indexes =
+            normalizeSelectedIndexes(
+                indexes = _selectedIndexes.value,
+                resultSize = searchViewModel.searchResults.value.size,
+            )
         if (indexes.isEmpty()) return
         _selectedIndexes.value = listOf((indexes.min() - 1).coerceAtLeast(0))
     }
@@ -82,7 +71,7 @@ class PasteSelectionViewModel(
     fun selectNext() {
         val resultSize = searchViewModel.searchResults.value.size
         if (resultSize == 0) return
-        val indexes = _selectedIndexes.value
+        val indexes = normalizeSelectedIndexes(_selectedIndexes.value, resultSize)
         if (indexes.isEmpty()) return
         _selectedIndexes.value = listOf((indexes.max() + 1).coerceAtMost(resultSize - 1))
     }
@@ -117,7 +106,11 @@ class PasteSelectionViewModel(
     ) {
         _selectedIndexes.value =
             if (isShiftPressed) {
-                val list = _selectedIndexes.value
+                val list =
+                    normalizeSelectedIndexes(
+                        indexes = _selectedIndexes.value,
+                        resultSize = searchViewModel.searchResults.value.size,
+                    )
                 when {
                     selectedIndex in list -> {
                         if (list.size > 1) {
@@ -135,16 +128,20 @@ class PasteSelectionViewModel(
     }
 
     suspend fun toPaste() {
-        currentPasteDataList.first().let { pasteDataList ->
-            appWindowManager.hideSearchWindowAndPaste(pasteDataList.size) { index ->
-                withContext(ioDispatcher) {
-                    pasteboardService
-                        .tryWritePasteboard(
-                            pasteData = pasteDataList[index],
-                            localOnly = true,
-                            updateCreateTime = true,
-                        ).isSuccess
-                }
+        val resultsSnapshot = searchViewModel.searchResults.value
+        val normalizedIndexes = normalizeSelectedIndexes(_selectedIndexes.value, resultsSnapshot.size)
+        _selectedIndexes.value = normalizedIndexes
+        val pasteDataList = selectedPasteDataSnapshot(resultsSnapshot, normalizedIndexes)
+        if (pasteDataList.isEmpty()) return
+
+        appWindowManager.hideSearchWindowAndPaste(pasteDataList.size) { index ->
+            withContext(ioDispatcher) {
+                pasteboardService
+                    .tryWritePasteboard(
+                        pasteData = pasteDataList[index],
+                        localOnly = true,
+                        updateCreateTime = true,
+                    ).isSuccess
             }
         }
         _selectedIndexes.value = listOf(0)
@@ -163,3 +160,16 @@ class PasteSelectionViewModel(
         }
     }
 }
+
+internal fun normalizeSelectedIndexes(
+    indexes: List<Int>,
+    resultSize: Int,
+): List<Int> =
+    indexes
+        .filter { it >= 0 && it < resultSize }
+        .ifEmpty { listOf(0) }
+
+internal fun selectedPasteDataSnapshot(
+    results: List<PasteData>,
+    indexes: List<Int>,
+): List<PasteData> = indexes.mapNotNull(results::getOrNull)

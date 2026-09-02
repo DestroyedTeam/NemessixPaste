@@ -17,7 +17,7 @@ import com.crosspaste.utils.ColorAccessibility.getBestTextColor
 fun PasteDataScope.ColorSidePreviewView() {
     getPasteItem(PasteColor::class).let { pasteColor ->
         SidePasteLayoutView(
-            pasteBottomContent = {},
+            metadata = listOf(pasteColor.toHexString()),
         ) {
             Box(
                 modifier =
@@ -29,7 +29,7 @@ fun PasteDataScope.ColorSidePreviewView() {
                 Text(
                     text = pasteColor.toHexString(),
                     style =
-                        MaterialTheme.typography.headlineSmall.copy(
+                        MaterialTheme.typography.bodyMedium.copy(
                             color = Color(pasteColor.color).getBestTextColor(),
                         ),
                 )

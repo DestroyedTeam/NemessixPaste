@@ -108,6 +108,13 @@ interface User32 : com.sun.jna.platform.win32.User32 {
         nMaxCount: Int,
     ): Int
 
+    fun SystemParametersInfoW(
+        uiAction: Int,
+        uiParam: Int,
+        pvParam: Pointer?,
+        fWinIni: Int,
+    ): Boolean
+
     companion object {
         val INSTANCE =
             Native.load(

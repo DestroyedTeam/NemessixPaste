@@ -167,6 +167,11 @@ class LinuxAppWindowManager(
         X11Api.bringToFront(bubbleWindow, source = NativeLong(1))
     }
 
+    override suspend fun hideSearchWindowAndRestoreFocus() {
+        bringToBack(toPaste = false)
+        hideSearchWindow()
+    }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int) -> Boolean,

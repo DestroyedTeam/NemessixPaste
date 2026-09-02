@@ -35,6 +35,7 @@ import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.theme.AppUISize
 import com.crosspaste.ui.theme.AppUISize.huge
 import com.crosspaste.ui.theme.AppUISize.xxxxLarge
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import com.crosspaste.utils.ioDispatcher
 import kotlinx.coroutines.withContext
 import okio.Path
@@ -52,6 +53,7 @@ fun VideoFilePreviewContent(
     val smartImageDisplayStrategy = remember { SmartImageDisplayStrategy() }
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     val density = LocalDensity.current
     val targetUiSize = appSizeValue.sidePasteContentSize
     val targetSizePx =
@@ -79,13 +81,13 @@ fun VideoFilePreviewContent(
         val resolved = thumbnailPath
         if (resolved != null) {
             val request =
-                remember(platformContext, resolved, targetSizePx) {
+                remember(platformContext, resolved, targetSizePx, reducedMotion) {
                     ImageRequest
                         .Builder(platformContext)
                         .data(resolved.toNioPath().toFile())
                         .size(width = targetSizePx.width.toInt(), height = targetSizePx.height.toInt())
                         .precision(Precision.INEXACT)
-                        .crossfade(true)
+                        .crossfade(!reducedMotion)
                         .build()
                 }
 

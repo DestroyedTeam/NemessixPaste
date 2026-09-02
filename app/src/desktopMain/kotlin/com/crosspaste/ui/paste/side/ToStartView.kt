@@ -41,7 +41,7 @@ fun ToStartView(toStartAction: () -> Unit) {
                 .padding(end = xxLarge, bottom = xxLarge),
         verticalAlignment = Alignment.Bottom,
     ) {
-        var transparency by remember { mutableStateOf(0.5f) }
+        var transparency by remember { mutableStateOf(0.75f) }
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -56,7 +56,7 @@ fun ToStartView(toStartAction: () -> Unit) {
                 },
                 modifier =
                     Modifier
-                        .background(AppUIColors.appBackground.copy(alpha = transparency), CircleShape)
+                        .background(AppUIColors.searchChromeBackground.copy(alpha = transparency), CircleShape)
                         .onPointerEvent(
                             eventType = PointerEventType.Enter,
                             onEvent = {
@@ -65,7 +65,7 @@ fun ToStartView(toStartAction: () -> Unit) {
                         ).onPointerEvent(
                             eventType = PointerEventType.Exit,
                             onEvent = {
-                                transparency = 0.5f
+                                transparency = 0.75f
                             },
                         ),
             ) {
@@ -75,7 +75,9 @@ fun ToStartView(toStartAction: () -> Unit) {
                     modifier =
                         Modifier
                             .size(xLarge),
-                    tint = AppUIColors.importantColor.copy(alpha = transparency),
+                    // Keep the glyph at full token contrast; only the circular surface softens
+                    // while idle so the affordance remains visible in both themes.
+                    tint = AppUIColors.searchPrimary,
                 )
             }
         }

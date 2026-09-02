@@ -160,6 +160,12 @@ class MacAppWindowManager(
         MacAppUtils.bringToFront(bubbleWindowTitle, showDockIcon(getCurrentMainWindowInfo().show))
     }
 
+    override suspend fun hideSearchWindowAndRestoreFocus() {
+        val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
+        MacAppUtils.searchToBack(prevAppId)
+        hideSearchWindow()
+    }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int) -> Boolean,

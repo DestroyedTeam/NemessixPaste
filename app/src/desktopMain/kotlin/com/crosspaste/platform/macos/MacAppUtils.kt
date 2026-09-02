@@ -71,6 +71,8 @@ object MacAppUtils {
 
     fun checkAccessibilityPermissions(): Boolean = INSTANCE.checkAccessibilityPermissions()
 
+    fun isReduceMotionEnabled(): Boolean = INSTANCE.isReduceMotionEnabled()
+
     fun saveIconByExt(
         ext: String,
         path: String,

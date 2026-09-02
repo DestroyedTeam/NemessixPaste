@@ -1,10 +1,7 @@
 package com.crosspaste.ui.paste.side.preview
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Text
@@ -21,15 +18,11 @@ import com.crosspaste.paste.item.getFilePaths
 import com.crosspaste.paste.item.isInDownloads
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.ui.base.MultiFileIcon
-import com.crosspaste.ui.paste.FileBottomSolid
 import com.crosspaste.ui.paste.FileDisplayInfo
 import com.crosspaste.ui.paste.PasteDataScope
 import com.crosspaste.ui.paste.getFileDisplayInfo
-import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize
-import com.crosspaste.ui.theme.AppUISize.huge
 import com.crosspaste.ui.theme.AppUISize.medium
-import com.crosspaste.ui.theme.AppUISize.tiny
 import com.crosspaste.utils.ioDispatcher
 import com.crosspaste.utils.isVideoFile
 import com.crosspaste.utils.safeIsDirectory
@@ -65,14 +58,14 @@ fun PasteDataScope.FilesSidePreviewView() {
             }
     }
 
+    val subtitle =
+        listOfNotNull(
+            if (isInDownloads) copywriter.getText("in_downloads") else null,
+            fileDisplayInfo?.subtitle?.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
+
     SidePasteLayoutView(
-        pasteBottomContent = {
-            FilesPreviewBottomBar(
-                copywriter = copywriter,
-                fileDisplayInfo = fileDisplayInfo,
-                isInDownloads = isInDownloads,
-            )
-        },
+        metadata = listOfNotNull(fileDisplayInfo?.title, subtitle.takeIf(String::isNotEmpty)),
     ) {
         FilesPreviewMainBox(
             filePaths = filePaths,
@@ -94,39 +87,13 @@ private fun rememberSingleVideoPath(
     }
 
 @Composable
-private fun FilesPreviewBottomBar(
-    copywriter: GlobalCopywriter,
-    fileDisplayInfo: FileDisplayInfo?,
-    isInDownloads: Boolean,
-) {
-    val subtitle =
-        listOfNotNull(
-            if (isInDownloads) copywriter.getText("in_downloads") else null,
-            fileDisplayInfo?.subtitle?.takeIf { it.isNotEmpty() },
-        ).joinToString(" · ")
-    FileBottomSolid(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .height(huge)
-                .background(AppUIColors.topBackground)
-                .padding(tiny),
-        title = fileDisplayInfo?.title,
-        subtitle = subtitle,
-    )
-}
-
-@Composable
 private fun PasteDataScope.FilesPreviewMainBox(
     filePaths: List<Path>,
     fileCount: Long,
     singleVideoPath: Path?,
 ) {
     Box(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(bottom = huge),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
         if (singleVideoPath != null) {

@@ -216,6 +216,13 @@ abstract class DesktopAppWindowManager(
         _searchWindowInfo.value = _searchWindowInfo.value.copy(show = false)
     }
 
+    /**
+     * Dismisses the recall shelf without pasting and restores the application that
+     * owned focus when the shelf was invoked. This is intentionally distinct from
+     * [hideSearchWindow]: callers such as Escape must not strand focus in CrossPaste.
+     */
+    abstract suspend fun hideSearchWindowAndRestoreFocus()
+
     fun hideSearchWindowPreview() {
         _searchWindowInfo.update { current ->
             if (current.show && current.trigger == WindowTrigger.PREVIEW) {

@@ -19,6 +19,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PasteSelectionViewModelTest {
@@ -32,6 +33,8 @@ class PasteSelectionViewModelTest {
             override val convertTerm: (String) -> List<String> = { listOf() }
             override val tagList: StateFlow<List<PasteTag>> = MutableStateFlow(listOf())
             override val searchResults: StateFlow<List<PasteData>> = resultsFlow
+
+            override fun retrySearch() = Unit
         }
 
     private val appWindowManager = mockk<DesktopAppWindowManager>(relaxed = true)
@@ -44,8 +47,7 @@ class PasteSelectionViewModelTest {
         (0 until count).map { mockk<PasteData>(relaxed = true) }
 
     /**
-     * Helper to get selectedIndexes via flow collection rather than .value,
-     * because the combine uses WhileSubscribed which requires active subscription.
+     * Helper keeps the tests agnostic to whether the state is collected by Compose.
      */
     private suspend fun PasteSelectionViewModel.awaitSelectedIndexes(): List<Int> = selectedIndexes.first()
 
@@ -60,15 +62,26 @@ class PasteSelectionViewModelTest {
     }
 
     @Test
-    fun `initial focused element is PASTE_LIST`() {
+    fun `initial focused element is search input for type-first recall`() {
         val vm = createVm()
-        assertEquals(FocusedElement.PASTE_LIST, vm.focusedElement.value)
+        assertEquals(FocusedElement.SEARCH_INPUT, vm.focusedElement.value)
     }
 
     @Test
     fun `setFocusedElement changes focused element`() {
         val vm = createVm()
-        vm.setFocusedElement(FocusedElement.SEARCH_INPUT)
+        vm.setFocusedElement(FocusedElement.COMMAND)
+        assertEquals(FocusedElement.COMMAND, vm.focusedElement.value)
+    }
+
+    @Test
+    fun `focus requests update mode before asynchronous focus delivery`() {
+        val vm = createVm()
+
+        vm.requestPasteListFocus()
+        assertEquals(FocusedElement.PASTE_LIST, vm.focusedElement.value)
+
+        vm.requestSearchInputFocus()
         assertEquals(FocusedElement.SEARCH_INPUT, vm.focusedElement.value)
     }
 
@@ -270,5 +283,26 @@ class PasteSelectionViewModelTest {
 
             // Should fall back to [0] since 4 >= 3
             assertEquals(listOf(0), vm.awaitSelectedIndexes())
+
+            // The private navigation source must be normalized too; otherwise this would
+            // continue from the stale index 4 and jump straight to the last item (2).
+            vm.selectNext()
+            assertEquals(listOf(1), vm.awaitSelectedIndexes())
         }
+
+    @Test
+    fun `selection normalization keeps only valid indexes and always has an anchor`() {
+        assertEquals(listOf(1, 2), normalizeSelectedIndexes(listOf(-1, 1, 2, 5), resultSize = 3))
+        assertEquals(listOf(0), normalizeSelectedIndexes(listOf(4), resultSize = 3))
+        assertEquals(listOf(0), normalizeSelectedIndexes(emptyList(), resultSize = 0))
+    }
+
+    @Test
+    fun `paste snapshot resolves directly from current results`() {
+        val previous = createMockResults(2)
+        val current = createMockResults(2)
+
+        assertSame(previous[0], selectedPasteDataSnapshot(previous, listOf(0)).single())
+        assertSame(current[0], selectedPasteDataSnapshot(current, listOf(0)).single())
+    }
 }

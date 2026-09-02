@@ -121,8 +121,13 @@ object CreatePasteItemHelper {
         identifiers: List<String> = listOf(),
         rtf: String,
         extraInfo: JsonObject? = null,
+        rawBytes: ByteArray? = null,
     ): RtfPasteItem {
-        val rtfBytes = rtf.encodeToByteArray()
+        // Desktop RTF capture can retain a byte-exact transport payload in extraInfo. In that
+        // case identity must also follow the original bytes: decoding arbitrary ANSI bytes as
+        // UTF-8 can collapse distinct inputs to the same replacement-character String/hash.
+        // Callers without raw bytes retain the legacy UTF-8 String identity unchanged.
+        val rtfBytes = rawBytes ?: rtf.encodeToByteArray()
         val hash = codecsUtils.hash(rtfBytes)
         val size = rtfBytes.size.toLong()
         return RtfPasteItem(

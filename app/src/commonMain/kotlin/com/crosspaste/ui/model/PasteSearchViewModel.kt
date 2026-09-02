@@ -16,6 +16,13 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
+enum class PasteSearchState {
+    SEARCHING,
+    LOADING_MORE,
+    READY,
+    ERROR,
+}
+
 abstract class PasteSearchViewModel : ViewModel() {
 
     companion object {
@@ -43,6 +50,10 @@ abstract class PasteSearchViewModel : ViewModel() {
     private val _loadAll = MutableStateFlow(false)
 
     val loadAll: StateFlow<Boolean> = _loadAll.asStateFlow()
+
+    private val _searchState = MutableStateFlow(PasteSearchState.READY)
+
+    val searchState: StateFlow<PasteSearchState> = _searchState.asStateFlow()
 
     abstract val convertTerm: (String) -> List<String>
 
@@ -77,17 +88,57 @@ abstract class PasteSearchViewModel : ViewModel() {
 
     abstract val searchResults: StateFlow<List<PasteData>>
 
+    abstract fun retrySearch()
+
+    protected fun updateSearchState(state: PasteSearchState) {
+        _searchState.value = state
+    }
+
+    /**
+     * Marks a user-visible query transition before the debounced database request starts.
+     * Marketing/demo search models can resolve synchronously and override this hook.
+     */
+    protected open fun onSearchRequested() {
+        updateSearchState(PasteSearchState.SEARCHING)
+    }
+
+    /** Keeps already-resolved results actionable while only the result limit is expanding. */
+    protected open fun onLoadMoreRequested() {
+        updateSearchState(PasteSearchState.LOADING_MORE)
+    }
+
+    /** Prevents an older database flow from resolving a newer, still-debouncing query. */
+    protected fun isCurrentSearchRequest(params: SearchParams): Boolean {
+        val currentBaseParams = _searchBaseParams.value
+        return params ==
+            SearchParams(
+                searchTerms = convertTerm(_inputSearch.value),
+                pasteTypeList = currentBaseParams.pasteTypeList,
+                sort = currentBaseParams.sort,
+                tag = currentBaseParams.tag,
+                limit = currentBaseParams.limit,
+            )
+    }
+
     fun updateInputSearch(input: String) {
+        val currentBaseParams = _searchBaseParams.value
+        val changesRequest =
+            input != _inputSearch.value || currentBaseParams.limit != QUERY_BATCH_SIZE
+        when {
+            changesRequest -> onSearchRequested()
+            _searchState.value == PasteSearchState.ERROR -> retrySearch()
+        }
         _inputSearch.value = input
         pendingLoadJob?.cancel()
         _searchBaseParams.value =
-            _searchBaseParams.value.copy(
+            currentBaseParams.copy(
                 limit = QUERY_BATCH_SIZE,
             )
         _loadAll.value = false
     }
 
     fun switchSort() {
+        onSearchRequested()
         _searchBaseParams.value =
             _searchBaseParams.value.copy(
                 sort = !_searchBaseParams.value.sort,
@@ -95,9 +146,14 @@ abstract class PasteSearchViewModel : ViewModel() {
     }
 
     fun updatePasteType(pasteTypeList: List<Int>) {
+        val currentBaseParams = _searchBaseParams.value
+        val changesRequest =
+            pasteTypeList != currentBaseParams.pasteTypeList ||
+                currentBaseParams.limit != QUERY_BATCH_SIZE
+        if (changesRequest) onSearchRequested()
         pendingLoadJob?.cancel()
         _searchBaseParams.value =
-            _searchBaseParams.value.copy(
+            currentBaseParams.copy(
                 pasteTypeList = pasteTypeList,
                 limit = QUERY_BATCH_SIZE,
             )
@@ -105,24 +161,26 @@ abstract class PasteSearchViewModel : ViewModel() {
     }
 
     fun updateTag(tag: Long?) {
+        val currentBaseParams = _searchBaseParams.value
+        val nextTag = if (currentBaseParams.tag != tag) tag else null
+        val changesRequest =
+            nextTag != currentBaseParams.tag || currentBaseParams.limit != QUERY_BATCH_SIZE
+        when {
+            changesRequest -> onSearchRequested()
+            _searchState.value == PasteSearchState.ERROR -> retrySearch()
+        }
         pendingLoadJob?.cancel()
         _searchBaseParams.value =
-            if (_searchBaseParams.value.tag != tag) {
-                _searchBaseParams.value.copy(
-                    tag = tag,
-                    limit = QUERY_BATCH_SIZE,
-                )
-            } else {
-                _searchBaseParams.value.copy(
-                    tag = null,
-                    limit = QUERY_BATCH_SIZE,
-                )
-            }
+            currentBaseParams.copy(
+                tag = nextTag,
+                limit = QUERY_BATCH_SIZE,
+            )
         _loadAll.value = false
     }
 
     fun tryAddLimit() {
         if (_loadAll.value) return
+        if (_searchState.value != PasteSearchState.READY) return
         if (pendingLoadJob?.isActive == true) return
 
         pendingLoadJob =
@@ -132,8 +190,9 @@ abstract class PasteSearchViewModel : ViewModel() {
                     delay(LOAD_MORE_THROTTLE_MS - elapsed)
                 }
 
-                if (!_loadAll.value) {
+                if (!_loadAll.value && _searchState.value == PasteSearchState.READY) {
                     lastLoadTime = dateUtils.nowEpochMilliseconds()
+                    onLoadMoreRequested()
                     _searchBaseParams.value =
                         _searchBaseParams.value.copy(
                             limit = _searchBaseParams.value.limit + QUERY_BATCH_SIZE,
@@ -149,10 +208,21 @@ abstract class PasteSearchViewModel : ViewModel() {
     }
 
     fun resetSearch() {
+        val currentBaseParams = _searchBaseParams.value
+        val changesRequest =
+            _inputSearch.value.isNotEmpty() ||
+                currentBaseParams.pasteTypeList.isNotEmpty() ||
+                !currentBaseParams.sort ||
+                currentBaseParams.tag != null ||
+                currentBaseParams.limit != QUERY_BATCH_SIZE
+        when {
+            changesRequest -> onSearchRequested()
+            _searchState.value == PasteSearchState.ERROR -> retrySearch()
+        }
         _inputSearch.value = ""
         pendingLoadJob?.cancel()
         _searchBaseParams.value =
-            _searchBaseParams.value.copy(
+            currentBaseParams.copy(
                 pasteTypeList = listOf(),
                 sort = true,
                 tag = null,

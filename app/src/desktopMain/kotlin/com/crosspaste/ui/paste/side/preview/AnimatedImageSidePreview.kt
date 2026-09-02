@@ -11,28 +11,57 @@ import androidx.compose.ui.geometry.Size
 import com.crosspaste.app.UserAttentionService
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.base.TransparentBackground
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import okio.Path
 
 @Composable
 fun BoxScope.AnimatedImageSidePreview(
     imagePath: Path,
+    pasteHash: String,
+    pasteSize: Long,
     targetSizePx: Size,
     smartImageDisplayStrategy: SmartImageDisplayStrategy,
     userAttentionService: UserAttentionService,
+    isSearchWindowVisible: Boolean,
+    isScrolling: Boolean,
+    isCurrentItemVisible: Boolean,
 ) {
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     // The side preview is mounted only inside the search window
     // (see SideSearchWindowContent), so we gate solely on that surface — the
     // main window's visibility is irrelevant here, and watching it would keep
     // the frame loop running while the GIF is not actually on screen.
     val isAttentive by userAttentionService.isSearchWindowVisible.collectAsState()
+    val isSearchSurfaceVisible = isSearchWindowVisible && isAttentive
+    val shouldCompose = shouldComposeAnimatedPreview(isSearchSurfaceVisible, isCurrentItemVisible)
+    val isPlaying =
+        shouldPlayAnimatedPreview(
+            isSearchWindowVisible = isSearchSurfaceVisible,
+            isScrolling = isScrolling,
+            isCurrentItemVisible = isCurrentItemVisible,
+            isReducedMotion = reducedMotion,
+        )
+    val shouldStartDecoder =
+        shouldStartAnimatedDecoder(
+            isSearchWindowVisible = isSearchSurfaceVisible,
+            isScrolling = isScrolling,
+            isCurrentItemVisible = isCurrentItemVisible,
+        )
 
     TransparentBackground(modifier = Modifier.matchParentSize())
 
+    if (!shouldCompose) {
+        return
+    }
+
     SkiaAnimatedImageView(
         path = imagePath,
+        pasteHash = pasteHash,
+        pasteSize = pasteSize,
         targetSizePx = targetSizePx,
         smartImageDisplayStrategy = smartImageDisplayStrategy,
-        isPlaying = isAttentive,
+        isPlaying = isPlaying,
+        shouldStartDecoder = shouldStartDecoder,
         modifier = Modifier.fillMaxSize().clipToBounds(),
     )
 }

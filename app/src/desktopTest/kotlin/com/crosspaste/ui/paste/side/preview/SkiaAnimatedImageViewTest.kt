@@ -13,6 +13,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import okio.Path.Companion.toPath
+import org.jetbrains.skia.impl.Stats
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -73,6 +75,16 @@ class SkiaAnimatedImageViewTest {
     }
 
     @Test
+    fun `decoder key changes when content at the same path changes`() {
+        val path = "/tmp/animated.gif".toPath()
+        val first = animatedImageDecoderKey(path, pasteHash = "first", pasteSize = 10L)
+
+        assertEquals(first, animatedImageDecoderKey(path, pasteHash = "first", pasteSize = 10L))
+        assertFalse(first == animatedImageDecoderKey(path, pasteHash = "second", pasteSize = 10L))
+        assertFalse(first == animatedImageDecoderKey(path, pasteHash = "first", pasteSize = 11L))
+    }
+
+    @Test
     fun `frameDurationMs clamps null duration to the minimum floor`() {
         assertEquals(MIN_FRAME_DURATION_MS, frameDurationMs(null))
     }
@@ -105,6 +117,96 @@ class SkiaAnimatedImageViewTest {
         assertEquals(100, frameDurationMs(100))
         assertEquals(1_000, frameDurationMs(1_000))
     }
+
+    @Test
+    fun `codec creation closes temporary encoded data and leaves codec usable`() {
+        val gifBytes =
+            Base64.getDecoder().decode(
+                "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            )
+        val statsWereEnabled = Stats.enabled
+        Stats.enabled = true
+        val encodedDataBefore = Stats.allocated["Data"] ?: 0
+
+        val codec = skiaCodecFromBytes(gifBytes)
+        try {
+            // A leaked Data wrapper increments this count until a nondeterministic Cleaner pass.
+            assertEquals(encodedDataBefore, Stats.allocated["Data"] ?: 0)
+            // Closing the temporary Data is valid because Codec retains its own native reference.
+            assertEquals(1, codec.frameCount)
+            codec.readPixels().close()
+        } finally {
+            codec.close()
+            Stats.enabled = statsWereEnabled
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `failed first frame reports failure without publishing an empty bitmap`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val events = mutableListOf<String>()
+            val decoder =
+                FakeFrameDecoder(
+                    events = events,
+                    frameCount = 1,
+                    failedFrames = setOf(0),
+                )
+            var readyCount = 0
+            var failedCount = 0
+
+            val decoderLoaded =
+                loadAndRunAnimationLoop(
+                    loadDecoder = { decoder },
+                    isPlaying = { true },
+                    awaitPlaying = {},
+                    onReady = { _, _ -> readyCount++ },
+                    onFailed = { failedCount++ },
+                )
+
+            assertTrue(decoderLoaded)
+            assertEquals(0, readyCount)
+            assertEquals(1, failedCount)
+            assertEquals(2, events.count { it == "buffer.close" })
+            assertEquals(1, events.count { it == "decoder.close" })
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `decoder acquired after cancellation is closed before animation ownership transfer`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val events = mutableListOf<String>()
+            val loadStarted = CompletableDeferred<Unit>()
+            val loadUnblock = CompletableDeferred<Unit>()
+            val decoder = FakeFrameDecoder(events = events, frameCount = 1)
+
+            val job =
+                launch {
+                    loadAndRunAnimationLoop(
+                        loadDecoder = {
+                            loadStarted.complete(Unit)
+                            loadUnblock.await()
+                            decoder
+                        },
+                        isPlaying = { true },
+                        awaitPlaying = {},
+                        onReady = { _, _ -> },
+                        onFailed = {},
+                    )
+                }
+
+            loadStarted.await()
+            job.cancel()
+            yield()
+            assertFalse("decoder.close" in events)
+
+            loadUnblock.complete(Unit)
+            job.join()
+
+            assertEquals(1, events.count { it == "decoder.close" })
+            assertEquals(0, events.count { it == "buffer.close" })
+            assertEquals("decoder.close", events.last())
+        }
 
     // --- runAnimationLoop close-ordering regression (commit bb9a3819) ---
     //
@@ -314,6 +416,7 @@ private class FakeFrameDecoder(
     private val events: MutableList<String>,
     override val frameCount: Int,
     private val blockingFrames: Map<Int, BlockingFrame> = emptyMap(),
+    private val failedFrames: Set<Int> = emptySet(),
 ) : FrameDecoder {
     override val srcSize: Size = Size(1f, 1f)
 
@@ -337,7 +440,7 @@ private class FakeFrameDecoder(
             }
         }
         events += "decode.end($index)"
-        return true
+        return index !in failedFrames
     }
 
     override fun close() {

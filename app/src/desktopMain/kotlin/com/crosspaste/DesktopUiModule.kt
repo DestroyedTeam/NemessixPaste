@@ -49,7 +49,10 @@ import com.crosspaste.ui.devices.DeviceScopeFactory
 import com.crosspaste.ui.devices.SyncScopeFactory
 import com.crosspaste.ui.settings.DesktopStoragePathManager
 import com.crosspaste.ui.settings.StoragePathManager
+import com.crosspaste.ui.theme.DesktopReducedMotionDetector
+import com.crosspaste.ui.theme.DesktopReducedMotionPreferenceReader
 import com.crosspaste.ui.theme.DesktopThemeDetector
+import com.crosspaste.ui.theme.ReducedMotionPreferenceReader
 import com.crosspaste.ui.theme.ThemeDetector
 import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
 import com.github.kwhat.jnativehook.mouse.NativeMouseListener
@@ -105,6 +108,8 @@ fun desktopUiModule(): Module =
         single<StoragePathManager> { DesktopStoragePathManager() }
         single<SyncScopeFactory> { DesktopSyncScopeFactory() }
         single<ThemeDetector> { DesktopThemeDetector(get()) }
+        single<ReducedMotionPreferenceReader> { DesktopReducedMotionPreferenceReader(get()) }
+        single { DesktopReducedMotionDetector(get()) }
         single<UISupport> {
             DesktopUISupport(
                 get(),

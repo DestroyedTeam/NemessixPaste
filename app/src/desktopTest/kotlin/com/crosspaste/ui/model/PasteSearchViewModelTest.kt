@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -39,6 +40,8 @@ class PasteSearchViewModelTest {
         }
         override val tagList: StateFlow<List<PasteTag>> = MutableStateFlow(listOf())
         override val searchResults: StateFlow<List<PasteData>> = MutableStateFlow(listOf())
+
+        override fun retrySearch() = Unit
     }
 
     @BeforeTest
@@ -67,6 +70,16 @@ class PasteSearchViewModelTest {
         vm.updateInputSearch("hello")
         assertEquals("hello", vm.inputSearch.value)
         assertEquals(PasteSearchViewModel.QUERY_BATCH_SIZE, vm.searchBaseParams.value.limit)
+        assertEquals(PasteSearchState.SEARCHING, vm.searchState.value)
+    }
+
+    @Test
+    fun `resetting an already default query does not leave search pending`() {
+        val vm = TestSearchViewModel()
+
+        vm.resetSearch()
+
+        assertEquals(PasteSearchState.READY, vm.searchState.value)
     }
 
     @Test
@@ -134,6 +147,16 @@ class PasteSearchViewModelTest {
     }
 
     @Test
+    fun `selecting All tag when already on All does not leave search pending`() {
+        val vm = TestSearchViewModel()
+
+        vm.updateTag(null)
+
+        assertNull(vm.searchBaseParams.value.tag)
+        assertEquals(PasteSearchState.READY, vm.searchState.value)
+    }
+
+    @Test
     fun `checkLoadAll sets loadAll when size below limit`() {
         val vm = TestSearchViewModel()
         // limit defaults to QUERY_BATCH_SIZE (50)
@@ -186,6 +209,34 @@ class PasteSearchViewModelTest {
         // limit should not change when loadAll is true
         assertEquals(limitBefore, vm.searchBaseParams.value.limit)
     }
+
+    @Test
+    fun `tryAddLimit distinguishes pagination from a replacement search`() =
+        runTest {
+            val vm = TestSearchViewModel()
+
+            vm.tryAddLimit()
+            advanceUntilIdle()
+
+            assertEquals(PasteSearchState.LOADING_MORE, vm.searchState.value)
+            assertEquals(
+                PasteSearchViewModel.QUERY_BATCH_SIZE * 2,
+                vm.searchBaseParams.value.limit,
+            )
+        }
+
+    @Test
+    fun `tryAddLimit cannot turn a replacement search into actionable pagination`() =
+        runTest {
+            val vm = TestSearchViewModel()
+            vm.updateInputSearch("replacement")
+
+            vm.tryAddLimit()
+            advanceUntilIdle()
+
+            assertEquals(PasteSearchState.SEARCHING, vm.searchState.value)
+            assertEquals(PasteSearchViewModel.QUERY_BATCH_SIZE, vm.searchBaseParams.value.limit)
+        }
 
     @Test
     fun `QUERY_BATCH_SIZE is 50`() {

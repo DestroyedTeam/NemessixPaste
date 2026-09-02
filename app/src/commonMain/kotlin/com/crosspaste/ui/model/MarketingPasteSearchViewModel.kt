@@ -22,4 +22,17 @@ class MarketingPasteSearchViewModel(
 
     override val searchResults: StateFlow<List<PasteData>> =
         MutableStateFlow(marketingPasteData.getPasteDataList())
+
+    override fun retrySearch() {
+        updateSearchState(PasteSearchState.READY)
+    }
+
+    override fun onSearchRequested() {
+        updateSearchState(PasteSearchState.READY)
+    }
+
+    override fun onLoadMoreRequested() {
+        // Marketing data is an in-memory fixed list; there is no asynchronous next page.
+        updateSearchState(PasteSearchState.READY)
+    }
 }

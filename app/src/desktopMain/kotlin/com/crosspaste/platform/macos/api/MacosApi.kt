@@ -97,6 +97,8 @@ interface MacosApi : Library {
 
     fun checkAccessibilityPermissions(): Boolean
 
+    fun isReduceMotionEnabled(): Boolean
+
     fun saveIconByExt(
         ext: String,
         path: String,

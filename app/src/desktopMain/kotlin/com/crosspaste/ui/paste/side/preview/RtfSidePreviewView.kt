@@ -7,7 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,6 +17,7 @@ import com.crosspaste.paste.item.PasteItemReader
 import com.crosspaste.paste.item.RtfPasteItem
 import com.crosspaste.ui.LocalThemeState
 import com.crosspaste.ui.paste.PasteDataScope
+import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.small2X
 import com.crosspaste.utils.ColorAccessibility
 import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
@@ -31,18 +32,18 @@ fun PasteDataScope.RtfSidePreviewView() {
     val pasteItemReader = koinInject<PasteItemReader>()
     val rtfPasteItem = getPasteItem(RtfPasteItem::class)
 
-    val backgroundColor by remember(pasteData.id) {
-        mutableStateOf(Color(rtfPasteItem.getBackgroundColor()))
-    }
+    // Background is metadata and is deliberately excluded from the content hash. Read it from
+    // the current item on every recomposition so a same-content metadata edit is reflected.
+    val backgroundColor = Color(rtfPasteItem.getBackgroundColor())
 
-    val themeBackground = MaterialTheme.colorScheme.background
+    val themeBackground = AppUIColors.searchCardBackground
     val rtfBackground =
         if (backgroundColor == Color.Transparent) {
             themeBackground
         } else {
             backgroundColor.compositeOver(themeBackground)
         }
-    val isDark by remember(pasteData.id) { mutableStateOf(ColorAccessibility.isDarkColor(rtfBackground)) }
+    val isDark = ColorAccessibility.isDarkColor(rtfBackground)
     val richTextColor =
         if (isDark == LocalThemeState.current.isCurrentThemeDark) {
             MaterialTheme.colorScheme.onBackground
@@ -50,20 +51,41 @@ fun PasteDataScope.RtfSidePreviewView() {
             MaterialTheme.colorScheme.background
         }
 
-    val charCount by remember(pasteData.id) { mutableStateOf(pasteItemReader.getText(rtfPasteItem).length) }
+    val previewKey =
+        remember(rtfPasteItem.hash, rtfPasteItem.size) {
+            richTextPreviewCacheKey(rtfPasteItem)
+        }
+
+    val richTextPreviewResult by produceState<RichTextPreviewResult?>(
+        initialValue = null,
+        key1 = previewKey,
+        key2 = pasteItemReader,
+    ) {
+        value = null
+        value =
+            RichTextPreviewResult(
+                key = previewKey,
+                preview = SidePreviewCaches.getRichTextPreview(rtfPasteItem, pasteItemReader),
+            )
+    }
+
+    val richTextPreview = richTextPreviewResult?.takeIf { it.key == previewKey }?.preview
+    val charCount = richTextPreview?.charCount ?: 0
 
     SidePasteLayoutView(
-        pasteBottomContent = {
-            BottomGradient(
-                text = copywriter.getText("character_count", "$charCount"),
-                backgroundColor = rtfBackground,
-            )
-        },
+        metadata = listOf(copywriter.getText("character_count", "$charCount")),
     ) {
-        val state = remember { RichTextState() }
+        val state =
+            remember(rtfPasteItem.hash, rtfPasteItem.size) {
+                RichTextState()
+            }
 
-        LaunchedEffect(rtfPasteItem.hash) {
-            pasteItemReader.getPreviewHtml(rtfPasteItem)?.let { state.setHtml(it) }
+        LaunchedEffect(rtfPasteItem.hash, rtfPasteItem.size, richTextPreview?.previewHtml) {
+            if (richTextPreview == null) {
+                state.setHtml("")
+                return@LaunchedEffect
+            }
+            state.setHtml(richTextPreview.previewHtml.orEmpty())
         }
 
         RichText(

@@ -7,6 +7,17 @@ import Network
 import QuickLookThumbnailing
 import Security
 
+@_cdecl("isReduceMotionEnabled")
+public func isReduceMotionEnabled() -> Bool {
+    if Thread.isMainThread {
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    return DispatchQueue.main.sync {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+}
+
 @_cdecl("getPasteboardChangeCount")
 public func getPasteboardChangeCount(currentChangeCount: Int,
                                      isRemote: UnsafeMutablePointer<Bool>,

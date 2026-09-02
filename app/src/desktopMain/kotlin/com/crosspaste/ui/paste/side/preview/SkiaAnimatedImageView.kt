@@ -1,10 +1,13 @@
 package com.crosspaste.ui.paste.side.preview
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,11 +29,15 @@ import com.composables.icons.materialsymbols.rounded.Broken_image
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.theme.AppUISize.gigantic
 import com.crosspaste.ui.theme.AppUISize.tiny
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import com.crosspaste.utils.extension
 import com.crosspaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okio.Path
@@ -52,8 +59,27 @@ private val animatedImageExtensions: Set<String> = setOf("gif")
 
 fun Path.isAnimatedImage(): Boolean = extension.lowercase() in animatedImageExtensions
 
+internal data class AnimatedImageDecoderKey(
+    val path: Path,
+    val pasteHash: String,
+    val pasteSize: Long,
+)
+
+internal fun animatedImageDecoderKey(
+    path: Path,
+    pasteHash: String,
+    pasteSize: Long,
+): AnimatedImageDecoderKey = AnimatedImageDecoderKey(path, pasteHash, pasteSize)
+
 internal fun frameDurationMs(rawDurationMs: Int?): Int =
     (rawDurationMs ?: MIN_FRAME_DURATION_MS).coerceAtLeast(MIN_FRAME_DURATION_MS)
+
+internal fun skiaCodecFromBytes(bytes: ByteArray): Codec =
+    Data.makeFromBytes(bytes).use { encodedData ->
+        // Codec retains the encoded SkData it needs. Close this temporary JVM/native wrapper
+        // deterministically instead of leaving an entire GIF payload for the Cleaner to reclaim.
+        Codec.makeFromData(encodedData)
+    }
 
 // Abstraction over Skia's Codec so [runAnimationLoop] can be exercised in tests
 // without a real GIF on disk. Production wires it to [SkiaCodecDecoder].
@@ -100,13 +126,17 @@ internal suspend fun runAnimationLoop(
     isPlaying: () -> Boolean,
     awaitPlaying: suspend () -> Unit,
     onReady: (ImageBitmap, Size) -> Unit,
+    onFailed: () -> Unit = {},
 ) {
     try {
         val bitmaps = Array(2) { decoder.newBuffer() }
         try {
             // Prime frame 0 before publishing Ready so the first paint is the
             // real first frame, not an empty bitmap.
-            decoder.decodeFrame(bitmaps[0], 0)
+            if (!decoder.decodeFrame(bitmaps[0], 0)) {
+                onFailed()
+                return
+            }
 
             var frameIndex = 0
             var frontIndex = 0
@@ -141,6 +171,51 @@ internal suspend fun runAnimationLoop(
     }
 }
 
+/**
+ * Acquires a decoder without leaving a cancellation gap between native allocation and
+ * [runAnimationLoop]'s ownership `finally`.
+ *
+ * `withContext` normally has prompt cancellation when dispatching its result back to the caller.
+ * A decoder created on the IO dispatcher could therefore be discarded if the tile leaves the
+ * viewport at exactly that boundary. The non-cancellable acquisition records the native resource
+ * in [unownedDecoder], then the caller context is checked before ownership is transferred to
+ * [runAnimationLoop].
+ *
+ * Returns false only when [loadDecoder] could not create a decoder. A successfully started
+ * animation normally runs until its coroutine is cancelled.
+ */
+internal suspend fun loadAndRunAnimationLoop(
+    loadDecoder: suspend () -> FrameDecoder?,
+    isPlaying: () -> Boolean,
+    awaitPlaying: suspend () -> Unit,
+    onReady: (ImageBitmap, Size) -> Unit,
+    onFailed: () -> Unit,
+): Boolean {
+    var unownedDecoder: FrameDecoder? = null
+    try {
+        withContext(NonCancellable) {
+            unownedDecoder = loadDecoder()
+        }
+        currentCoroutineContext().ensureActive()
+
+        val decoder = unownedDecoder ?: return false
+        // No suspension occurs between this transfer and runAnimationLoop entering its outer
+        // try/finally, so exactly one owner is responsible for close().
+        unownedDecoder = null
+        runAnimationLoop(
+            decoder = decoder,
+            isPlaying = isPlaying,
+            awaitPlaying = awaitPlaying,
+            onReady = onReady,
+            onFailed = onFailed,
+        )
+        return true
+    } finally {
+        // Covers cancellation/failure after native construction but before ownership transfer.
+        unownedDecoder?.close()
+    }
+}
+
 private sealed interface FrameState {
     data object Loading : FrameState
 
@@ -155,33 +230,48 @@ private sealed interface FrameState {
 @Composable
 fun SkiaAnimatedImageView(
     path: Path,
+    pasteHash: String,
+    pasteSize: Long,
     targetSizePx: Size,
     smartImageDisplayStrategy: SmartImageDisplayStrategy,
     isPlaying: Boolean,
+    shouldStartDecoder: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var frameState by remember(path) { mutableStateOf<FrameState>(FrameState.Loading) }
-    val playing by rememberUpdatedState(isPlaying)
-
-    LaunchedEffect(path) {
-        val decoder =
-            withContext(ioDispatcher) {
-                runCatching { SkiaCodecDecoder.load(path) }
-                    .onFailure { logger.warn(it) { "Failed to decode animated image: $path" } }
-                    .getOrNull()
-            }
-
-        if (decoder == null) {
-            frameState = FrameState.Failed
-            return@LaunchedEffect
+    val decoderKey =
+        remember(path, pasteHash, pasteSize) {
+            animatedImageDecoderKey(path, pasteHash, pasteSize)
         }
+    var frameState by remember(decoderKey) { mutableStateOf<FrameState>(FrameState.Loading) }
+    val playing by rememberUpdatedState(isPlaying)
+    val startDecoder by rememberUpdatedState(shouldStartDecoder)
 
-        runAnimationLoop(
-            decoder = decoder,
-            isPlaying = { playing },
-            awaitPlaying = { snapshotFlow { playing }.first { it } },
-            onReady = { bitmap, size -> frameState = FrameState.Ready(bitmap, size) },
-        )
+    LaunchedEffect(decoderKey) {
+        // LazyRow can compose offscreen or while scrolling. Do not read the GIF
+        // bytes, allocate a Codec, or decode frame 0 until this tile is actually
+        // eligible to start. Once loaded, this effect is kept alive for scroll
+        // changes and [playing] pauses the frame loop instead of destroying it.
+        snapshotFlow { startDecoder }.first { it }
+
+        val decoderLoaded =
+            loadAndRunAnimationLoop(
+                loadDecoder = {
+                    withContext(ioDispatcher) {
+                        runCatching { SkiaCodecDecoder.load(decoderKey.path) }
+                            .onFailure {
+                                logger.warn(it) { "Failed to decode animated image: ${decoderKey.path}" }
+                            }.getOrNull()
+                    }
+                },
+                isPlaying = { playing },
+                awaitPlaying = { snapshotFlow { playing }.first { it } },
+                onReady = { bitmap, size -> frameState = FrameState.Ready(bitmap, size) },
+                onFailed = { frameState = FrameState.Failed },
+            )
+
+        if (!decoderLoaded) {
+            frameState = FrameState.Failed
+        }
     }
 
     when (val current = frameState) {
@@ -236,7 +326,7 @@ private class SkiaCodecDecoder(
     companion object {
         fun load(path: Path): SkiaCodecDecoder {
             val bytes = path.toFile().readBytes()
-            return SkiaCodecDecoder(Codec.makeFromData(Data.makeFromBytes(bytes)))
+            return SkiaCodecDecoder(skiaCodecFromBytes(bytes))
         }
     }
 }
@@ -251,15 +341,25 @@ private class SkiaBitmapBuffer(
 
 @Composable
 private fun LoadingIndicator() {
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     Row(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(gigantic),
-            strokeWidth = tiny,
-        )
+        if (reducedMotion) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(gigantic)
+                        .border(tiny, MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        } else {
+            CircularProgressIndicator(
+                modifier = Modifier.size(gigantic),
+                strokeWidth = tiny,
+            )
+        }
     }
 }
 

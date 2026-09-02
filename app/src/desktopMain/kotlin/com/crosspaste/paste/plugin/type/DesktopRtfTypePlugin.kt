@@ -13,18 +13,31 @@ import com.crosspaste.paste.item.PasteItemProperties.BACKGROUND
 import com.crosspaste.paste.item.RtfPasteItem
 import com.crosspaste.paste.toPasteDataFlavor
 import com.crosspaste.utils.HtmlColorUtils
+import com.crosspaste.utils.getCodecsUtils
 import com.crosspaste.utils.getRtfUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
 import java.io.InputStream
 
 class DesktopRtfTypePlugin : RtfTypePlugin {
 
-    private val logger = KotlinLogging.logger {}
-
     companion object {
         const val RTF_ID = "text/rtf"
+
+        /**
+         * Lossless copy of the original clipboard bytes.
+         *
+         * RTF is a byte-oriented format whose `\\ansicpg` declaration controls high-byte text.
+         * The existing [RtfPasteItem.rtf] field remains the legacy UTF-8-decoded String used by
+         * preview/search. When that conversion is lossy, keeping the raw payload in versioned
+         * metadata preserves exact paste-back bytes without changing that field or the stored-data
+         * schema. Valid UTF-8 needs no duplicate because encoding the legacy String is already
+         * byte-exact.
+         */
+        const val RAW_RTF_BASE64_V1 = "rawRtfBase64V1"
 
         val RTF_DATA_FLAVOR =
             DataFlavor(
@@ -33,6 +46,39 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
             )
 
         private val rtfUtils = getRtfUtils()
+
+        private val codecsUtils = getCodecsUtils()
+
+        private val logger = KotlinLogging.logger {}
+
+        /**
+         * Resolves the bytes used by every outbound RTF path (clipboard and temporary-file open).
+         *
+         * Raw capture metadata is accepted only while its byte identity still matches the item.
+         * Content edits retain ordinary metadata, so falling back to UTF-8 here prevents stale raw
+         * bytes from overriding an edited RTF String.
+         */
+        internal fun resolveTransportBytes(pasteItem: RtfPasteItem): ByteArray {
+            val encoded =
+                runCatching {
+                    pasteItem.extraInfo
+                        ?.get(RAW_RTF_BASE64_V1)
+                        ?.jsonPrimitive
+                        ?.contentOrNull
+                }.getOrNull() ?: return pasteItem.rtf.encodeToByteArray()
+
+            return runCatching { codecsUtils.base64Decode(encoded) }
+                .onFailure { error ->
+                    logger.warn(error) { "Ignoring invalid $RAW_RTF_BASE64_V1 metadata" }
+                }.getOrNull()
+                ?.takeIf { rawBytes ->
+                    // Invalid UTF-8 bytes are decoded with the replacement character, so distinct
+                    // raw streams can share a preview String. Bind metadata to raw identity too.
+                    rawBytes.size.toLong() == pasteItem.size &&
+                        codecsUtils.hash(rawBytes) == pasteItem.hash &&
+                        rawBytes.toString(Charsets.UTF_8) == pasteItem.rtf
+                } ?: pasteItem.rtf.encodeToByteArray()
+        }
     }
 
     override fun getPasteType(): PasteType = PasteType.RTF_TYPE
@@ -66,12 +112,24 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
         if (transferData is InputStream) {
             val rtfBytes = transferData.use { it.readBytes() }
             val rtf = rtfBytes.toString(Charsets.UTF_8)
-            val html =
-                rtfUtils.rtfToHtml(rtf) ?: run {
-                    logger.warn { "Failed to convert RTF to HTML for pasteId=$pasteId itemIndex=$itemIndex" }
-                    return
+            // Avoid storing the same payload twice. Besides the database cost, a 55-64 MiB
+            // ASCII RTF plus its Base64 duplicate exceeds the 128 MiB WebSocket logical-message
+            // limit even though it passes the configured 64 MiB non-file item limit. Raw metadata
+            // is necessary only when the legacy UTF-8 String cannot recreate the original bytes.
+            val rawRtfBase64 =
+                if (rtfBytes.contentEquals(rtf.encodeToByteArray())) {
+                    null
+                } else {
+                    codecsUtils.base64Encode(rtfBytes)
                 }
-            val background = HtmlColorUtils.getBackgroundColor(html) ?: Color.Transparent
+            val html = rtfUtils.rtfToHtml(rtf)
+            if (html == null) {
+                // Preview derivation must not decide whether the original clipboard payload is
+                // retained. A valid producer-specific RTF stream can exceed Swing's parser even
+                // though another application can paste it correctly.
+                logger.warn { "Failed to convert RTF to HTML for pasteId=$pasteId itemIndex=$itemIndex" }
+            }
+            val background = html?.let(HtmlColorUtils::getBackgroundColor) ?: Color.Transparent
             val update: (PasteItem) -> PasteItem = { pasteItem ->
                 createRtfPasteItem(
                     identifiers = pasteItem.identifiers,
@@ -81,8 +139,10 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
                             pasteItem.extraInfo,
                             update = {
                                 put(BACKGROUND, background.toArgb())
+                                rawRtfBase64?.let { put(RAW_RTF_BASE64_V1, it) }
                             },
                         ),
+                    rawBytes = rtfBytes,
                 )
             }
             pasteCollector.updateCollectItem(itemIndex, this::class, update)
@@ -95,7 +155,7 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
         map: MutableMap<PasteDataFlavor, Any>,
     ) {
         pasteItem as RtfPasteItem
-        val currentRtf = pasteItem.rtf
-        map[RTF_DATA_FLAVOR.toPasteDataFlavor()] = currentRtf.byteInputStream()
+        map[RTF_DATA_FLAVOR.toPasteDataFlavor()] =
+            resolveTransportBytes(pasteItem).inputStream()
     }
 }

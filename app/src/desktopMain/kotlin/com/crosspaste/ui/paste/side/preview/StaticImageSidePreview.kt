@@ -1,10 +1,13 @@
 package com.crosspaste.ui.paste.side.preview
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.base.TransparentBackground
 import com.crosspaste.ui.theme.AppUISize.gigantic
 import com.crosspaste.ui.theme.AppUISize.tiny
+import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import okio.Path
 
 @Composable
@@ -46,6 +50,7 @@ fun BoxScope.StaticImageSidePreview(
     imageLoader: ImageLoader,
     platformContext: PlatformContext,
 ) {
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     val requestSize =
         remember(targetSizePx, intSize) {
             if (intSize != null && intSize.width > 0 && intSize.height > 0) {
@@ -59,13 +64,13 @@ fun BoxScope.StaticImageSidePreview(
         }
 
     val request =
-        remember(pasteFileCoordinate, requestSize) {
+        remember(pasteFileCoordinate, requestSize, reducedMotion) {
             ImageRequest
                 .Builder(platformContext)
                 .data(ImageItem(pasteFileCoordinate, false))
                 .size(width = requestSize.width.toInt(), height = requestSize.height.toInt())
                 .precision(Precision.INEXACT)
-                .crossfade(true)
+                .crossfade(!reducedMotion)
                 .build()
         }
 
@@ -100,15 +105,25 @@ fun BoxScope.StaticImageSidePreview(
 
 @Composable
 private fun StaticLoadingIndicator() {
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     Row(
         modifier = Modifier.fillMaxSize(),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(gigantic),
-            strokeWidth = tiny,
-        )
+        if (reducedMotion) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(gigantic)
+                        .border(tiny, MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        } else {
+            CircularProgressIndicator(
+                modifier = Modifier.size(gigantic),
+                strokeWidth = tiny,
+            )
+        }
     }
 }
 

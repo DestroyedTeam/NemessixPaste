@@ -33,6 +33,11 @@ class TestWindowManager(
 
     override suspend fun focusBubbleWindow() {}
 
+    override suspend fun hideSearchWindowAndRestoreFocus() {
+        bringToBack(toPaste = false)
+        hideSearchWindow()
+    }
+
     fun saveActiveAppInfo(appName: String?) {
         if (mockOS.currentApp != "CrossPaste") {
             prevApp.value = mockOS.currentApp

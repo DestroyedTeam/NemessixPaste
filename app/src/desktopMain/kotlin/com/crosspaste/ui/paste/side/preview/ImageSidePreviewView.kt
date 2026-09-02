@@ -1,10 +1,7 @@
 package com.crosspaste.ui.paste.side.preview
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
@@ -19,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
 import coil3.ImageLoader
 import coil3.PlatformContext
 import com.crosspaste.app.UserAttentionService
@@ -32,22 +28,20 @@ import com.crosspaste.paste.item.getFilePaths
 import com.crosspaste.paste.item.isInDownloads
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
-import com.crosspaste.ui.base.ImageFileFormat
-import com.crosspaste.ui.base.ImageFileSize
-import com.crosspaste.ui.base.ImageInfoLabel
-import com.crosspaste.ui.base.ImageResolution
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.paste.PasteDataScope
 import com.crosspaste.ui.theme.AppUISize.medium
-import com.crosspaste.ui.theme.AppUISize.small2X
-import com.crosspaste.ui.theme.AppUISize.tiny3X
 import com.crosspaste.utils.extension
 import com.crosspaste.utils.getFileUtils
 import org.koin.compose.koinInject
 import java.awt.image.BufferedImage
 
 @Composable
-fun PasteDataScope.ImageSidePreviewView() {
+fun PasteDataScope.ImageSidePreviewView(
+    isSearchWindowVisible: Boolean,
+    isScrolling: Boolean,
+    isCurrentItemVisible: Boolean,
+) {
     val copywriter = koinInject<GlobalCopywriter>()
     val imageHandler = koinInject<ImageHandler<BufferedImage>>()
     val platformContext = koinInject<PlatformContext>()
@@ -68,6 +62,14 @@ fun PasteDataScope.ImageSidePreviewView() {
 
     val safeIndex = index.coerceIn(filePaths.indices)
     val imagePath = filePaths[safeIndex]
+    val imageMetadataRequestKey =
+        remember(imagePath, pasteData.hash, pasteData.size) {
+            ImagePreviewMetadataRequestKey(
+                imagePath = imagePath,
+                pasteHash = pasteData.hash,
+                pasteSize = pasteData.size,
+            )
+        }
 
     val pasteFileCoordinate =
         remember(pasteData.id, imagePath) {
@@ -81,18 +83,49 @@ fun PasteDataScope.ImageSidePreviewView() {
             Size(targetUiSize.width.toPx(), targetUiSize.height.toPx())
         }
 
-    val intSize by produceState<IntSize?>(initialValue = null, key1 = imagePath) {
-        value = imageHandler.readSize(imagePath)
+    val imageMetadataResult by produceState<ImagePreviewMetadataResult?>(
+        initialValue = null,
+        key1 = imageMetadataRequestKey,
+        key2 = imageHandler,
+        key3 = fileUtils,
+    ) {
+        value = null
+        value =
+            ImagePreviewMetadataResult(
+                requestKey = imageMetadataRequestKey,
+                metadata =
+                    SidePreviewCaches.getImageMetadata(
+                        requestKey = imageMetadataRequestKey,
+                        imageHandler = imageHandler,
+                        fileUtils = fileUtils,
+                    ),
+            )
     }
 
-    val fileSize by produceState(initialValue = 0L, key1 = imagePath) {
-        value = fileUtils.getFileSize(imagePath)
-    }
+    val imageMetadata =
+        imageMetadataResult
+            ?.takeIf { it.requestKey == imageMetadataRequestKey }
+            ?.metadata
+    val intSize = imageMetadata?.intSize
+    val fileSize = imageMetadata?.fileSize ?: 0L
 
     val fileFormat = remember(imagePath) { imagePath.extension }
+    val imageProperties =
+        listOfNotNull(
+            fileFormat.takeIf(String::isNotBlank)?.uppercase(),
+            intSize
+                ?.takeIf { it.width > 0 && it.height > 0 }
+                ?.let { "${it.width} × ${it.height}" },
+            fileSize.takeIf { it > 0 }?.let(fileUtils::formatBytes),
+        ).joinToString(" · ")
+    val metadata =
+        listOfNotNull(
+            if (isInDownloads) copywriter.getText("in_downloads") else null,
+            imageProperties.takeIf(String::isNotEmpty),
+        )
 
     SidePasteLayoutView(
-        pasteBottomContent = {},
+        metadata = metadata,
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -101,9 +134,14 @@ fun PasteDataScope.ImageSidePreviewView() {
             if (imagePath.isAnimatedImage()) {
                 AnimatedImageSidePreview(
                     imagePath = imagePath,
+                    pasteHash = pasteData.hash,
+                    pasteSize = pasteData.size,
                     targetSizePx = targetSizePx,
                     smartImageDisplayStrategy = smartImageDisplayStrategy,
                     userAttentionService = userAttentionService,
+                    isSearchWindowVisible = isSearchWindowVisible,
+                    isScrolling = isScrolling,
+                    isCurrentItemVisible = isCurrentItemVisible,
                 )
             } else {
                 StaticImageSidePreview(
@@ -118,14 +156,6 @@ fun PasteDataScope.ImageSidePreviewView() {
             }
 
             ImageCountBadge(imageCount)
-
-            ImageInfoLabels(
-                isInDownloads = isInDownloads,
-                fileFormat = fileFormat,
-                intSize = intSize,
-                fileSize = fileSize,
-                copywriter = copywriter,
-            )
         }
     }
 }
@@ -141,35 +171,5 @@ private fun BoxScope.ImageCountBadge(imageCount: Long) {
                 .padding(top = medium, end = medium),
     ) {
         Text(label)
-    }
-}
-
-@Composable
-private fun BoxScope.ImageInfoLabels(
-    isInDownloads: Boolean,
-    fileFormat: String,
-    intSize: IntSize?,
-    fileSize: Long,
-    copywriter: GlobalCopywriter,
-) {
-    Column(
-        modifier =
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = small2X),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(tiny3X),
-    ) {
-        if (isInDownloads) {
-            ImageInfoLabel(text = copywriter.getText("in_downloads"))
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(tiny3X, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(tiny3X),
-        ) {
-            ImageFileFormat(format = fileFormat)
-            ImageResolution(imageSize = intSize)
-            ImageFileSize(fileSize = fileSize)
-        }
     }
 }

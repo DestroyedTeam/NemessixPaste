@@ -10,10 +10,11 @@ import com.crosspaste.paste.PasteData
 import com.crosspaste.paste.PasteType
 import com.crosspaste.paste.item.ColorPasteItem
 import com.crosspaste.paste.item.PasteFiles
-import com.crosspaste.paste.item.PasteRtf
+import com.crosspaste.paste.item.RtfPasteItem
 import com.crosspaste.paste.item.UpdatePasteItemHelper
 import com.crosspaste.paste.item.UrlPasteItem
 import com.crosspaste.paste.item.getFilePaths
+import com.crosspaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.Platform
 import com.crosspaste.utils.extension
@@ -221,11 +222,11 @@ class DesktopUISupport(
             actionScope.launch {
                 val fileName = "${pasteData.id}.rtf"
                 val filePath = userDataPathProvider.resolve(fileName, AppFileType.TEMP)
-                if (!fileUtils.existFile(filePath)) {
-                    pasteData.getPasteItem(PasteRtf::class)?.let {
-                        fileUtils.writeFile(filePath) { sink ->
-                            sink.writeUtf8(it.rtf)
-                        }
+                pasteData.getPasteItem(RtfPasteItem::class)?.let { rtfPasteItem ->
+                    // Rewrite on every open: the paste item may have been edited since a temp
+                    // file with the same paste-data id was first created.
+                    fileUtils.writeFile(filePath) { sink ->
+                        sink.write(DesktopRtfTypePlugin.resolveTransportBytes(rtfPasteItem))
                     }
                 }
                 Desktop.getDesktop().browse(filePath.toFile().toURI())

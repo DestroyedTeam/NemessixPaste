@@ -1,23 +1,31 @@
 package com.crosspaste.ui.search.side
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -30,13 +38,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Add
@@ -48,13 +65,19 @@ import com.crosspaste.paste.PasteTag
 import com.crosspaste.paste.PasteTag.Companion.createDefaultPasteTag
 import com.crosspaste.ui.LocalSearchWindowInfoState
 import com.crosspaste.ui.base.PasteContextMenuView
+import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchViewModel
+import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.paste.PasteTagScope
 import com.crosspaste.ui.paste.createPasteTagScope
+import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.medium
 import com.crosspaste.ui.theme.AppUISize.tiny
+import com.crosspaste.ui.theme.AppUISize.tiny2X
+import com.crosspaste.ui.theme.AppUISize.tiny2XRoundedCornerShape
 import com.crosspaste.ui.theme.AppUISize.tiny3X
 import com.crosspaste.ui.theme.AppUISize.xxLarge
+import com.crosspaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
@@ -67,6 +90,7 @@ fun SearchTagsView() {
     val copywriter = koinInject<GlobalCopywriter>()
     val pasteTagDao = koinInject<PasteTagDao>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
+    val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val tagMenuService = koinInject<DesktopPasteTagMenuService>()
 
     val searchWindowInfo = LocalSearchWindowInfoState.current
@@ -75,78 +99,175 @@ fun SearchTagsView() {
     val editingMap by PasteTagScope.isEditingMap
 
     var newTag by remember { mutableStateOf<PasteTag?>(null) }
+    var showTags by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
     val dragState = rememberTagDragState(tagList)
+    val density = LocalDensity.current
 
     LaunchedEffect(searchWindowInfo.show) {
         newTag = null
+        showTags = false
         PasteTagScope.resetEditing()
     }
 
-    LazyRow(
-        state = lazyListState,
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(tiny),
-        verticalAlignment = Alignment.CenterVertically,
+    val selectedTagName = tagList.firstOrNull { it.id == searchBaseParams.tag }?.name
+
+    Box(
+        modifier = Modifier.width(SearchShelfCommandGeometry.tagWidth),
+        contentAlignment = Alignment.Center,
     ) {
-        itemsIndexed(dragState.displayList, key = { _, item -> item.id }) { _, tag ->
-            SearchTagItem(
-                tag = tag,
-                isSelected = tag.id == searchBaseParams.tag,
-                isDragging = dragState.isDragging(tag.id),
-                isEditing = editingMap[tag.id] == true,
-                dragOffsetX = { dragState.dragOffsetX },
-                contextMenuItemsFor = tagMenuService::menuItemsProvider,
-                onTagClick = { pasteSearchViewModel.updateTag(tag.id) },
-                onSubmitName = { name ->
-                    if (name.isBlank()) {
-                        pasteTagDao.deletePasteTagBlock(tag.id)
-                    } else {
-                        pasteTagDao.updatePasteTagName(tag.id, name)
-                    }
-                },
-                onDragStart = { initialDrift -> dragState.startDrag(tag.id, initialDrift.x) },
-                onDragMove = { deltaX -> dragState.handleDragMove(deltaX, lazyListState.layoutInfo) },
-                onDragEnd = {
-                    dragState.finalizeDrag(tagList)?.let { finalOrder ->
-                        scope.launch { pasteTagDao.updatePasteTagsSortOrder(finalOrder) }
-                    }
-                },
-                onDragCancel = { dragState.cancelDrag(tagList) },
-            )
-        }
-
-        newTag?.let {
-            item {
-                NewTagChip(
-                    tag = it,
-                    onSubmit = { name ->
-                        newTag = null
-                        if (!name.isBlank()) {
-                            pasteTagDao.createPasteTag(name, it.color)
-                        }
-                        PasteTagScope.resetEditing()
+        OutlinedButton(
+            onClick = { showTags = true },
+            modifier =
+                Modifier
+                    .width(SearchShelfCommandGeometry.tagWidth)
+                    .height(28.dp)
+                    .testTag("uios.tag-filter")
+                    .onFocusEvent {
+                        if (it.isFocused) pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND)
                     },
-                )
-            }
+            border = BorderStroke(1.dp, AppUIColors.searchDivider),
+            colors =
+                ButtonDefaults.outlinedButtonColors(
+                    containerColor = AppUIColors.searchFieldBackground,
+                    contentColor = AppUIColors.searchOnSurface,
+                ),
+            shape = SearchShelfShapes.commandControl,
+            contentPadding = PaddingValues(horizontal = tiny2X, vertical = tiny3X),
+        ) {
+            Text(
+                text =
+                    copywriter.getText(
+                        "tag_filter",
+                        selectedTagName ?: copywriter.getText("all"),
+                    ),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
-        item {
-            AddTagChip(
-                onClick = {
-                    if (appControl.isCreateTagEnabled()) {
-                        scope.launch {
-                            newTag =
-                                createDefaultPasteTag(
-                                    name = copywriter.getText("unnamed"),
-                                    maxSortOrder = pasteTagDao.getMaxSortOrder(),
-                                )
-                            PasteTagScope.resetEditing()
+        if (showTags) {
+            Popup(
+                alignment = Alignment.TopEnd,
+                offset = IntOffset(0, with(density) { 40.dp.roundToPx() }),
+                onDismissRequest = {
+                    showTags = false
+                    newTag = null
+                    PasteTagScope.resetEditing()
+                },
+                properties =
+                    PopupProperties(
+                        focusable = true,
+                        dismissOnBackPress = true,
+                        dismissOnClickOutside = true,
+                    ),
+            ) {
+                LazyRow(
+                    state = lazyListState,
+                    modifier =
+                        Modifier
+                            .width(420.dp)
+                            .height(48.dp)
+                            .clip(tiny2XRoundedCornerShape)
+                            .background(AppUIColors.searchChromeBackground)
+                            .border(
+                                width = 1.dp,
+                                color = AppUIColors.searchDivider,
+                                shape = tiny2XRoundedCornerShape,
+                            ).padding(horizontal = tiny2X),
+                    horizontalArrangement = Arrangement.spacedBy(tiny),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item(key = "all_tags_filter") {
+                        AssistChip(
+                            onClick = {
+                                pasteSearchViewModel.updateTag(null)
+                                showTags = false
+                            },
+                            label = { Text(copywriter.getText("all")) },
+                            modifier = Modifier.height(xxLarge),
+                            border =
+                                BorderStroke(
+                                    1.dp,
+                                    if (searchBaseParams.tag == null) {
+                                        AppUIColors.searchPrimary
+                                    } else {
+                                        AppUIColors.searchDivider
+                                    },
+                                ),
+                            colors =
+                                AssistChipDefaults.assistChipColors(
+                                    containerColor = AppUIColors.searchFieldBackground,
+                                    labelColor = AppUIColors.searchOnSurface,
+                                ),
+                        )
+                    }
+
+                    itemsIndexed(dragState.displayList, key = { _, item -> item.id }) { _, tag ->
+                        SearchTagItem(
+                            tag = tag,
+                            isSelected = tag.id == searchBaseParams.tag,
+                            isDragging = dragState.isDragging(tag.id),
+                            isEditing = editingMap[tag.id] == true,
+                            dragOffsetX = { dragState.dragOffsetX },
+                            contextMenuItemsFor = tagMenuService::menuItemsProvider,
+                            onTagClick = {
+                                pasteSearchViewModel.updateTag(tag.id)
+                                showTags = false
+                            },
+                            onSubmitName = { name ->
+                                if (name.isBlank()) {
+                                    pasteTagDao.deletePasteTagBlock(tag.id)
+                                } else {
+                                    pasteTagDao.updatePasteTagName(tag.id, name)
+                                }
+                            },
+                            onDragStart = { initialDrift -> dragState.startDrag(tag.id, initialDrift.x) },
+                            onDragMove = { deltaX -> dragState.handleDragMove(deltaX, lazyListState.layoutInfo) },
+                            onDragEnd = {
+                                dragState.finalizeDrag(tagList)?.let { finalOrder ->
+                                    scope.launch { pasteTagDao.updatePasteTagsSortOrder(finalOrder) }
+                                }
+                            },
+                            onDragCancel = { dragState.cancelDrag(tagList) },
+                        )
+                    }
+
+                    newTag?.let {
+                        item {
+                            NewTagChip(
+                                tag = it,
+                                onSubmit = { name ->
+                                    newTag = null
+                                    if (!name.isBlank()) {
+                                        pasteTagDao.createPasteTag(name, it.color)
+                                    }
+                                    PasteTagScope.resetEditing()
+                                },
+                            )
                         }
                     }
-                },
-            )
+
+                    item {
+                        AddTagChip(
+                            onClick = {
+                                if (appControl.isCreateTagEnabled()) {
+                                    scope.launch {
+                                        newTag =
+                                            createDefaultPasteTag(
+                                                name = copywriter.getText("unnamed"),
+                                                maxSortOrder = pasteTagDao.getMaxSortOrder(),
+                                            )
+                                        PasteTagScope.resetEditing()
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -223,11 +344,16 @@ private fun AddTagChip(onClick: () -> Unit) {
                 imageVector = MaterialSymbols.Rounded.Add,
                 contentDescription = "Add",
                 modifier = Modifier.size(medium),
-                tint = MaterialTheme.colorScheme.primary,
+                tint = AppUIColors.searchSecondary,
             )
         },
         modifier = Modifier.height(xxLarge),
-        border = null,
+        border = BorderStroke(1.dp, AppUIColors.searchDivider),
+        colors =
+            AssistChipDefaults.assistChipColors(
+                containerColor = AppUIColors.searchFieldBackground,
+                labelColor = AppUIColors.searchOnSurface,
+            ),
         shape = CircleShape,
     )
 }
@@ -237,7 +363,7 @@ private fun Modifier.tagDragVisuals(
     isDragging: Boolean,
     dragOffsetX: () -> Float,
 ): Modifier {
-    val backgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val backgroundColor = AppUIColors.searchFieldBackground
     return this
         .zIndex(if (isDragging) 1f else 0f)
         .graphicsLayer {
