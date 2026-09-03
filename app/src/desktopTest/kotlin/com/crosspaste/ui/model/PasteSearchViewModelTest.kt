@@ -215,6 +215,8 @@ class PasteSearchViewModelTest {
         runTest {
             val vm = TestSearchViewModel()
 
+            val replacementFingerprint = vm.currentRequestFingerprint()
+
             vm.tryAddLimit()
             advanceUntilIdle()
 
@@ -223,6 +225,7 @@ class PasteSearchViewModelTest {
                 PasteSearchViewModel.QUERY_BATCH_SIZE * 2,
                 vm.searchBaseParams.value.limit,
             )
+            assertEquals(replacementFingerprint, vm.currentRequestFingerprint())
         }
 
     @Test
@@ -292,6 +295,34 @@ class PasteSearchViewModelTest {
             vm.updateInputSearch("")
             runCurrent()
             assertEquals(emptyList(), emissions.last().searchTerms)
+            job.cancel()
+        }
+
+    @Test
+    fun `raw input fingerprint invalidates an older normalized-equivalent request`() =
+        runTest {
+            val vm = TestSearchViewModel()
+            val requests = mutableListOf<SearchRequestEnvelope>()
+            val job = backgroundScope.launch { vm.searchRequests.collect { requests += it } }
+            runCurrent()
+
+            vm.updateInputSearch("query")
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS)
+            runCurrent()
+            val oldRequest = requests.last()
+            assertTrue(vm.isCurrentSearchRequest(oldRequest))
+
+            // Both strings normalize to the same SearchParams. The raw fingerprint must still
+            // reject the old request immediately, before the new debounced request is emitted.
+            vm.updateInputSearch("query ")
+            assertFalse(vm.isCurrentSearchRequest(oldRequest))
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS)
+            runCurrent()
+
+            val newRequest = requests.last()
+            assertEquals(listOf("query"), newRequest.params.searchTerms)
+            assertEquals("query ", newRequest.fingerprint.rawInput)
+            assertTrue(vm.isCurrentSearchRequest(newRequest))
             job.cancel()
         }
 }

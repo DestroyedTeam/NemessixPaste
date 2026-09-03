@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,9 +19,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.crosspaste.app.DesktopAppWindowManager
+import com.crosspaste.app.WindowTrigger
 import com.crosspaste.platform.Platform
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.LocalSearchWindowInfoState
@@ -34,9 +37,14 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
-fun SideSearchWindowContent() {
+internal fun SideSearchWindowContent(
+    sessionState: SearchShelfSessionState,
+    openSessionId: Long,
+    onHistoryNavigation: (SearchNavigationDirection) -> Unit,
+) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val viewModel = koinInject<PasteSelectionViewModel>()
     val searchViewModel = koinInject<PasteSearchViewModel>()
@@ -50,13 +58,12 @@ fun SideSearchWindowContent() {
     val shelfTypography = remember { Typography() }
     var isPrimaryModifierPressed by remember { mutableStateOf(false) }
     var isShiftPressed by remember { mutableStateOf(false) }
-    var interactionMode by remember { mutableStateOf(SearchShelfInteractionMode.RECALL) }
+    val windowInfo = LocalWindowInfo.current
 
     LaunchedEffect(searchWindowInfo.show) {
         if (searchWindowInfo.show) {
             isPrimaryModifierPressed = false
             isShiftPressed = false
-            interactionMode = SearchShelfInteractionMode.RECALL
         }
     }
 
@@ -104,12 +111,14 @@ fun SideSearchWindowContent() {
                         },
                     ).handleSideWindowKeys(
                         isMacos = isMacos,
+                        isWindowFocused = { windowInfo.isWindowFocused },
                         viewModel = viewModel,
                         scope = scope,
-                        interactionMode = { interactionMode },
-                        onHistoryNavigation = {
-                            interactionMode = SearchShelfInteractionMode.RECALL
+                        interactionMode = { sessionState.interactionMode.value },
+                        onSearchInputIntent = {
+                            sessionState.arm(openSessionId)
                         },
+                        onHistoryNavigation = onHistoryNavigation,
                         pasteActionsEnabled = {
                             canPasteSearchResults(
                                 searchState = searchViewModel.searchState.value,
@@ -121,9 +130,26 @@ fun SideSearchWindowContent() {
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 SideSearchInputView(
-                    isSearchInteractionMode = interactionMode == SearchShelfInteractionMode.SEARCH_INPUT,
-                    onSearchInputEdited = {
-                        interactionMode = SearchShelfInteractionMode.SEARCH_INPUT
+                    isSearchInteractionMode =
+                        sessionState.interactionMode.value == SearchShelfInteractionMode.SEARCH_INPUT,
+                    isPreview = searchWindowInfo.trigger == WindowTrigger.PREVIEW,
+                    onSearchInputPointerIntent = {
+                        viewModel.setFocusedElement(FocusedElement.SEARCH_INPUT)
+                        sessionState.arm(openSessionId)
+                    },
+                    onSearchInputChanged = { input ->
+                        // BasicTextField can receive a trailing IME edit from the global shortcut
+                        // after focus moves here. Without an in-window text KeyDown, keep recall
+                        // mode and leave the query untouched.
+                        if (
+                            sessionState.shouldAcceptInputChange(
+                                expectedSessionId = openSessionId,
+                                isWindowFocused = windowInfo.isWindowFocused,
+                                focusedElement = viewModel.focusedElement.value,
+                            )
+                        ) {
+                            searchViewModel.updateInputSearch(input)
+                        }
                     },
                 )
                 SidePasteboardContentView(
@@ -182,6 +208,137 @@ internal enum class SearchShelfInteractionMode {
     RECALL,
     SEARCH_INPUT,
 }
+
+internal enum class SearchNavigationDirection {
+    PREVIOUS,
+    NEXT,
+}
+
+/** Session-bound input gate owned by SearchWindow, outside the pausable native window content. */
+internal class SearchShelfSessionState {
+    private val nextSessionId = AtomicLong(0)
+    private val currentSessionId = AtomicLong(0)
+    private val armedSessionId = AtomicLong(0)
+
+    val interactionMode: MutableState<SearchShelfInteractionMode> =
+        mutableStateOf(SearchShelfInteractionMode.RECALL)
+
+    /** Allocate a candidate without mutating the active session during speculative composition. */
+    fun reserveSession(interactive: Boolean): Long = if (interactive) nextSessionId.incrementAndGet() else 0L
+
+    /** Commit only from Compose SideEffect, after the composition that owns this id succeeds. */
+    fun commitSession(sessionId: Long) {
+        if (currentSessionId.getAndSet(sessionId) == sessionId) return
+        armedSessionId.set(0L)
+        interactionMode.value = SearchShelfInteractionMode.RECALL
+    }
+
+    fun isCurrent(expectedSessionId: Long): Boolean =
+        expectedSessionId > 0 && currentSessionId.get() == expectedSessionId
+
+    fun currentSessionId(): Long = currentSessionId.get()
+
+    fun arm(expectedSessionId: Long): Boolean {
+        if (!isCurrent(expectedSessionId)) return false
+        armedSessionId.set(expectedSessionId)
+        interactionMode.value = SearchShelfInteractionMode.SEARCH_INPUT
+        return true
+    }
+
+    fun recall(expectedSessionId: Long) {
+        if (!isCurrent(expectedSessionId)) return
+        armedSessionId.set(0L)
+        interactionMode.value = SearchShelfInteractionMode.RECALL
+    }
+
+    fun shouldAcceptInputChange(
+        expectedSessionId: Long,
+        isWindowFocused: Boolean,
+        focusedElement: FocusedElement,
+    ): Boolean =
+        shouldAcceptSearchInputChange(
+            expectedSessionId = expectedSessionId,
+            currentSessionId = currentSessionId.get(),
+            armedSessionId = armedSessionId.get(),
+            interactionMode = interactionMode.value,
+            isWindowFocused = isWindowFocused,
+            focusedElement = focusedElement,
+        )
+}
+
+internal fun isPlainPasteShortcut(
+    isMacos: Boolean,
+    key: Key,
+    isCtrlPressed: Boolean,
+    isMetaPressed: Boolean,
+    isShiftPressed: Boolean,
+    isAltPressed: Boolean,
+): Boolean {
+    if (key != Key.V || isShiftPressed || isAltPressed) return false
+    return if (isMacos) {
+        isMetaPressed && !isCtrlPressed
+    } else {
+        isCtrlPressed && !isMetaPressed
+    }
+}
+
+/**
+ * Arms search only for an unmodified key-down that originates after this window owns focus.
+ *
+ * Shift is intentionally allowed for uppercase input. Ctrl/Command chords are not text intent:
+ * in particular, the global shortcut that opened the shelf must not arm a trailing IME edit.
+ * Standalone modifier presses are ignored, while dead keys and editing keys remain valid so IME
+ * and composed input do not depend on a printable UTF-16 code point being available yet.
+ */
+internal fun shouldStartSearchInput(
+    eventType: KeyEventType,
+    key: Key,
+    isMacos: Boolean,
+    isCtrlPressed: Boolean,
+    isMetaPressed: Boolean,
+    isShiftPressed: Boolean,
+    isAltPressed: Boolean,
+    isWindowFocused: Boolean,
+    focusedElement: FocusedElement,
+): Boolean {
+    val hasNoCommandModifier = !isCtrlPressed && !isMetaPressed
+    val isPlainPaste =
+        isPlainPasteShortcut(
+            isMacos = isMacos,
+            key = key,
+            isCtrlPressed = isCtrlPressed,
+            isMetaPressed = isMetaPressed,
+            isShiftPressed = isShiftPressed,
+            isAltPressed = isAltPressed,
+        )
+    return eventType == KeyEventType.KeyDown &&
+        isWindowFocused &&
+        focusedElement == FocusedElement.SEARCH_INPUT &&
+        (hasNoCommandModifier || isPlainPaste) &&
+        key != Key.ShiftLeft &&
+        key != Key.ShiftRight &&
+        key != Key.CtrlLeft &&
+        key != Key.CtrlRight &&
+        key != Key.MetaLeft &&
+        key != Key.MetaRight &&
+        key != Key.AltLeft &&
+        key != Key.AltRight
+}
+
+internal fun shouldAcceptSearchInputChange(
+    expectedSessionId: Long,
+    currentSessionId: Long,
+    armedSessionId: Long,
+    interactionMode: SearchShelfInteractionMode,
+    isWindowFocused: Boolean,
+    focusedElement: FocusedElement,
+): Boolean =
+    expectedSessionId > 0 &&
+        expectedSessionId == currentSessionId &&
+        expectedSessionId == armedSessionId &&
+        interactionMode == SearchShelfInteractionMode.SEARCH_INPUT &&
+        isWindowFocused &&
+        focusedElement == FocusedElement.SEARCH_INPUT
 
 /**
  * Resolves the shelf's keyboard-first commands without consuming ordinary text input.
@@ -264,10 +421,12 @@ private fun Modifier.handleSideWindowQuickPaste(
  */
 private fun Modifier.handleSideWindowKeys(
     isMacos: Boolean,
+    isWindowFocused: () -> Boolean,
     viewModel: PasteSelectionViewModel,
     scope: kotlinx.coroutines.CoroutineScope,
     interactionMode: () -> SearchShelfInteractionMode,
-    onHistoryNavigation: () -> Unit,
+    onSearchInputIntent: () -> Unit,
+    onHistoryNavigation: (SearchNavigationDirection) -> Unit,
     pasteActionsEnabled: () -> Boolean,
     onDismiss: suspend () -> Unit,
 ): Modifier =
@@ -297,15 +456,32 @@ private fun Modifier.handleSideWindowKeys(
                 true
             }
             SideWindowKeyAction.SELECT_PREVIOUS -> {
-                onHistoryNavigation()
-                viewModel.selectPrev()
+                onHistoryNavigation(SearchNavigationDirection.PREVIOUS)
                 true
             }
             SideWindowKeyAction.SELECT_NEXT -> {
-                onHistoryNavigation()
-                viewModel.selectNext()
+                onHistoryNavigation(SearchNavigationDirection.NEXT)
                 true
             }
-            null -> false
+            null -> {
+                if (
+                    shouldStartSearchInput(
+                        eventType = event.type,
+                        key = event.key,
+                        isMacos = isMacos,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isMetaPressed = event.isMetaPressed,
+                        isShiftPressed = event.isShiftPressed,
+                        isAltPressed = event.isAltPressed,
+                        isWindowFocused = isWindowFocused(),
+                        focusedElement = viewModel.focusedElement.value,
+                    )
+                ) {
+                    // Do not consume the event: the focused BasicTextField and active IME must
+                    // still receive the very first intentional character.
+                    onSearchInputIntent()
+                }
+                false
+            }
         }
     }

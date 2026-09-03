@@ -56,10 +56,11 @@ class GeneralPasteSearchViewModel(
             // input path has already exposed SEARCHING for that user action, so suppressing this
             // emission would leave the shelf stuck in SEARCHING with no request able to resolve
             // it. MutableStateFlow already suppresses exact raw-input/base-param no-ops.
-            searchParams,
+            searchRequests,
             retryGeneration,
-        ) { params, _ -> params }
-            .flatMapLatest { params ->
+        ) { request, _ -> request }
+            .flatMapLatest { request ->
+                val params = request.params
                 logger.info { "to searchPasteDataFlow $params" }
                 flow {
                     emitAll(
@@ -77,7 +78,7 @@ class GeneralPasteSearchViewModel(
                     // mutator before its debounced params arrive here.
                     if (
                         searchState.value != PasteSearchState.LOADING_MORE ||
-                        !isCurrentSearchRequest(params)
+                        !isCurrentSearchRequest(request)
                     ) {
                         updateSearchState(PasteSearchState.SEARCHING)
                     }
@@ -86,7 +87,7 @@ class GeneralPasteSearchViewModel(
                     // deleted items (pasteState != -1). isValid() only catches items that
                     // became invalid after the query returned (e.g., concurrent deletion
                     // or corrupted content), which is rare.
-                    if (isCurrentSearchRequest(params)) {
+                    if (isCurrentSearchRequest(request)) {
                         checkLoadAll(pasteDataList.size)
                     }
                     // distinctBy: id is the table's primary key, so healthy SQL can't
@@ -104,14 +105,15 @@ class GeneralPasteSearchViewModel(
                     // Flow emission is synchronous with stateIn's collector: publish the matching
                     // result value before enabling paste actions. This removes the otherwise-small
                     // READY-with-old-results window between independent StateFlows.
-                    emit(pasteDataList)
-                    if (isCurrentSearchRequest(params)) {
+                    if (isCurrentSearchRequest(request)) {
+                        emit(pasteDataList)
+                        markSearchResolved(request.fingerprint)
                         updateSearchState(PasteSearchState.READY)
                     }
                 }.catch { error ->
                     if (error is CancellationException) throw error
                     logger.error(error) { "Failed to search clipboard history" }
-                    if (isCurrentSearchRequest(params)) {
+                    if (isCurrentSearchRequest(request)) {
                         updateSearchState(PasteSearchState.ERROR)
                     }
                 }
@@ -122,6 +124,7 @@ class GeneralPasteSearchViewModel(
             )
 
     override fun retrySearch() {
+        clearResolvedSearchRequest()
         updateSearchState(PasteSearchState.SEARCHING)
         retryGeneration.update { generation -> generation + 1 }
     }

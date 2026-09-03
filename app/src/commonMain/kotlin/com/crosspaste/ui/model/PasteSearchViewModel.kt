@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
@@ -55,6 +56,11 @@ abstract class PasteSearchViewModel : ViewModel() {
 
     val searchState: StateFlow<PasteSearchState> = _searchState.asStateFlow()
 
+    private val _resolvedRequestFingerprint = MutableStateFlow<SearchRequestFingerprint?>(null)
+
+    val resolvedRequestFingerprint: StateFlow<SearchRequestFingerprint?> =
+        _resolvedRequestFingerprint.asStateFlow()
+
     abstract val convertTerm: (String) -> List<String>
 
     @Volatile
@@ -64,7 +70,7 @@ abstract class PasteSearchViewModel : ViewModel() {
     private val dateUtils = getDateUtils()
 
     @OptIn(FlowPreview::class)
-    val searchParams =
+    internal val searchRequests =
         combine(
             // Clearing the query should reveal the recent history without waiting. Keep a
             // short debounce for non-empty input so rapid typing only starts the latest search.
@@ -75,14 +81,26 @@ abstract class PasteSearchViewModel : ViewModel() {
         ) { inputSearch, searchBaseParams ->
             val searchTerms = convertTerm(inputSearch)
 
-            SearchParams(
-                searchTerms = searchTerms,
-                pasteTypeList = searchBaseParams.pasteTypeList,
-                sort = searchBaseParams.sort,
-                tag = searchBaseParams.tag,
-                limit = searchBaseParams.limit,
+            SearchRequestEnvelope(
+                fingerprint =
+                    SearchRequestFingerprint(
+                        rawInput = inputSearch,
+                        pasteTypeList = searchBaseParams.pasteTypeList.toList(),
+                        sort = searchBaseParams.sort,
+                        tag = searchBaseParams.tag,
+                    ),
+                params =
+                    SearchParams(
+                        searchTerms = searchTerms,
+                        pasteTypeList = searchBaseParams.pasteTypeList,
+                        sort = searchBaseParams.sort,
+                        tag = searchBaseParams.tag,
+                        limit = searchBaseParams.limit,
+                    ),
             )
         }
+
+    val searchParams = searchRequests.map { request -> request.params }
 
     abstract val tagList: StateFlow<List<PasteTag>>
 
@@ -99,6 +117,7 @@ abstract class PasteSearchViewModel : ViewModel() {
      * Marketing/demo search models can resolve synchronously and override this hook.
      */
     protected open fun onSearchRequested() {
+        clearResolvedSearchRequest()
         updateSearchState(PasteSearchState.SEARCHING)
     }
 
@@ -107,10 +126,21 @@ abstract class PasteSearchViewModel : ViewModel() {
         updateSearchState(PasteSearchState.LOADING_MORE)
     }
 
-    /** Prevents an older database flow from resolving a newer, still-debouncing query. */
-    protected fun isCurrentSearchRequest(params: SearchParams): Boolean {
+    fun currentRequestFingerprint(): SearchRequestFingerprint {
         val currentBaseParams = _searchBaseParams.value
-        return params ==
+        return SearchRequestFingerprint(
+            rawInput = _inputSearch.value,
+            pasteTypeList = currentBaseParams.pasteTypeList.toList(),
+            sort = currentBaseParams.sort,
+            tag = currentBaseParams.tag,
+        )
+    }
+
+    /** Prevents an older database flow from resolving a newer, still-debouncing query. */
+    internal fun isCurrentSearchRequest(request: SearchRequestEnvelope): Boolean {
+        val currentBaseParams = _searchBaseParams.value
+        return request.fingerprint == currentRequestFingerprint() &&
+            request.params ==
             SearchParams(
                 searchTerms = convertTerm(_inputSearch.value),
                 pasteTypeList = currentBaseParams.pasteTypeList,
@@ -118,6 +148,14 @@ abstract class PasteSearchViewModel : ViewModel() {
                 tag = currentBaseParams.tag,
                 limit = currentBaseParams.limit,
             )
+    }
+
+    protected fun markSearchResolved(fingerprint: SearchRequestFingerprint) {
+        _resolvedRequestFingerprint.value = fingerprint
+    }
+
+    protected fun clearResolvedSearchRequest() {
+        _resolvedRequestFingerprint.value = null
     }
 
     fun updateInputSearch(input: String) {

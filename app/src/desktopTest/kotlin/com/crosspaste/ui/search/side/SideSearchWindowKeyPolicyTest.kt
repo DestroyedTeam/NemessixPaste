@@ -2,8 +2,10 @@ package com.crosspaste.ui.search.side
 
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import com.crosspaste.ui.SearchNavigationReplayQueue
 import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchState
+import com.crosspaste.ui.model.SearchRequestFingerprint
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
 import kotlin.test.Test
@@ -140,6 +142,182 @@ class SideSearchWindowKeyPolicyTest {
     }
 
     @Test
+    fun `only focused plain key down arms search input`() {
+        assertTrue(searchInputIntent())
+        assertTrue(searchInputIntent(key = Key.Backspace))
+        assertFalse(searchInputIntent(isWindowFocused = false))
+        assertFalse(searchInputIntent(eventType = KeyEventType.KeyUp))
+        assertFalse(searchInputIntent(key = Key.ShiftLeft))
+        assertFalse(searchInputIntent(focusedElement = FocusedElement.PASTE_LIST))
+    }
+
+    @Test
+    fun `plain paste arms search but opener and non-platform chords do not`() {
+        assertTrue(searchInputIntent(key = Key.V, isMacos = true, isMetaPressed = true))
+        assertTrue(searchInputIntent(key = Key.V, isMacos = false, isCtrlPressed = true))
+
+        assertFalse(
+            searchInputIntent(
+                key = Key.V,
+                isMacos = true,
+                isMetaPressed = true,
+                isShiftPressed = true,
+            ),
+        )
+        assertFalse(searchInputIntent(key = Key.V, isMacos = true, isCtrlPressed = true))
+        assertFalse(searchInputIntent(key = Key.V, isMacos = false, isMetaPressed = true))
+        assertFalse(searchInputIntent(key = Key.V, isMacos = false, isCtrlPressed = true, isAltPressed = true))
+    }
+
+    @Test
+    fun `session gate rejects stale unfocused and wrong-focus changes`() {
+        val state = SearchShelfSessionState()
+        val session = state.reserveSession(interactive = true)
+
+        // A reservation from a composition that is later abandoned must not replace/disarm the
+        // committed session. Only SideEffect calls commitSession after a successful composition.
+        assertFalse(state.isCurrent(session))
+        state.commitSession(session)
+
+        assertFalse(state.shouldAcceptInputChange(session, true, FocusedElement.SEARCH_INPUT))
+        assertTrue(state.arm(session))
+        assertTrue(state.shouldAcceptInputChange(session, true, FocusedElement.SEARCH_INPUT))
+        assertFalse(state.shouldAcceptInputChange(session, false, FocusedElement.SEARCH_INPUT))
+        assertFalse(state.shouldAcceptInputChange(session, true, FocusedElement.PASTE_LIST))
+
+        val abandonedSession = state.reserveSession(interactive = true)
+        assertTrue(state.isCurrent(session))
+        assertTrue(state.shouldAcceptInputChange(session, true, FocusedElement.SEARCH_INPUT))
+        assertFalse(state.isCurrent(abandonedSession))
+
+        val nextSession = state.reserveSession(interactive = true)
+        state.commitSession(nextSession)
+        assertFalse(state.shouldAcceptInputChange(session, true, FocusedElement.SEARCH_INPUT))
+        assertFalse(state.shouldAcceptInputChange(nextSession, true, FocusedElement.SEARCH_INPUT))
+    }
+
+    @Test
+    fun `pointer press arms interactive shelf but not preview`() {
+        assertTrue(shouldStartSearchInputFromPointer(isPreview = false))
+        assertFalse(shouldStartSearchInputFromPointer(isPreview = true))
+    }
+
+    @Test
+    fun `replacement navigation queue is bounded ordered and request isolated`() {
+        val firstRequest = fingerprint("b")
+        val nextRequest = fingerprint("ba")
+        val queue = SearchNavigationReplayQueue(capacity = 2)
+
+        assertNull(
+            queue.onNavigation(
+                1,
+                firstRequest,
+                resolvedFingerprint = null,
+                PasteSearchState.SEARCHING,
+                SearchNavigationDirection.NEXT,
+            ),
+        )
+        queue.onNavigation(
+            1,
+            firstRequest,
+            resolvedFingerprint = null,
+            PasteSearchState.SEARCHING,
+            SearchNavigationDirection.PREVIOUS,
+        )
+        queue.onNavigation(
+            1,
+            firstRequest,
+            resolvedFingerprint = null,
+            PasteSearchState.SEARCHING,
+            SearchNavigationDirection.NEXT,
+        )
+        assertEquals(
+            listOf(SearchNavigationDirection.PREVIOUS, SearchNavigationDirection.NEXT),
+            queue
+                .onReady(
+                    1,
+                    firstRequest,
+                    resolvedFingerprint = firstRequest,
+                    PasteSearchState.READY,
+                )?.directions,
+        )
+
+        queue.onNavigation(1, firstRequest, null, PasteSearchState.SEARCHING, SearchNavigationDirection.NEXT)
+        queue.isolate(1, nextRequest)
+        assertEquals(0, queue.pendingCount())
+        queue.onNavigation(1, nextRequest, null, PasteSearchState.SEARCHING, SearchNavigationDirection.NEXT)
+        queue.isolate(2, nextRequest)
+        assertEquals(0, queue.pendingCount())
+    }
+
+    @Test
+    fun `ready navigation drains queued directions before the current key exactly once`() {
+        val request = fingerprint("ready-race")
+        val queue = SearchNavigationReplayQueue()
+
+        assertNull(
+            queue.onNavigation(
+                sessionId = 1,
+                requestedFingerprint = request,
+                resolvedFingerprint = null,
+                searchState = PasteSearchState.SEARCHING,
+                direction = SearchNavigationDirection.NEXT,
+            ),
+        )
+
+        // READY can become visible to the key handler before the Compose effect that normally
+        // replays the queued key. The next key must atomically drain the old key and append itself.
+        assertEquals(
+            com.crosspaste.ui.SearchNavigationReplay(
+                resetToTop = true,
+                directions =
+                    listOf(
+                        SearchNavigationDirection.NEXT,
+                        SearchNavigationDirection.NEXT,
+                    ),
+            ),
+            queue.onNavigation(
+                sessionId = 1,
+                requestedFingerprint = request,
+                resolvedFingerprint = request,
+                searchState = PasteSearchState.READY,
+                direction = SearchNavigationDirection.NEXT,
+            ),
+        )
+        assertNull(
+            queue.onReady(
+                sessionId = 1,
+                requestedFingerprint = request,
+                resolvedFingerprint = request,
+                searchState = PasteSearchState.READY,
+            ),
+        )
+    }
+
+    @Test
+    fun `first live key owns reset when it isolates request before compose effect`() {
+        val previousRequest = fingerprint("old")
+        val liveRequest = fingerprint("new")
+        val queue = SearchNavigationReplayQueue()
+        queue.isolate(sessionId = 1, fingerprint = previousRequest)
+
+        val replay =
+            queue.onNavigation(
+                sessionId = 1,
+                requestedFingerprint = liveRequest,
+                resolvedFingerprint = liveRequest,
+                searchState = PasteSearchState.READY,
+                direction = SearchNavigationDirection.NEXT,
+            )
+
+        assertEquals(true, replay?.resetToTop)
+        assertEquals(listOf(SearchNavigationDirection.NEXT), replay?.directions)
+        // The request effect arrives later. Because the key already established the scope, it
+        // must not perform a second reset that would erase the move from index zero to index one.
+        assertFalse(queue.isolate(sessionId = 1, fingerprint = liveRequest))
+    }
+
+    @Test
     fun `command and nested editor focus retain their own keyboard semantics`() {
         listOf(FocusedElement.COMMAND, FocusedElement.INLINE_EDITOR).forEach { focusedElement ->
             listOf(
@@ -183,4 +361,35 @@ class SideSearchWindowKeyPolicyTest {
         assertNull(searchFieldStatusKey(PasteSearchState.LOADING_MORE))
         assertEquals("search_status_error", searchFieldStatusKey(PasteSearchState.ERROR))
     }
+
+    private fun searchInputIntent(
+        eventType: KeyEventType = KeyEventType.KeyDown,
+        key: Key = Key.B,
+        isMacos: Boolean = true,
+        isCtrlPressed: Boolean = false,
+        isMetaPressed: Boolean = false,
+        isShiftPressed: Boolean = false,
+        isAltPressed: Boolean = false,
+        isWindowFocused: Boolean = true,
+        focusedElement: FocusedElement = FocusedElement.SEARCH_INPUT,
+    ): Boolean =
+        shouldStartSearchInput(
+            eventType = eventType,
+            key = key,
+            isMacos = isMacos,
+            isCtrlPressed = isCtrlPressed,
+            isMetaPressed = isMetaPressed,
+            isShiftPressed = isShiftPressed,
+            isAltPressed = isAltPressed,
+            isWindowFocused = isWindowFocused,
+            focusedElement = focusedElement,
+        )
+
+    private fun fingerprint(input: String): SearchRequestFingerprint =
+        SearchRequestFingerprint(
+            rawInput = input,
+            pasteTypeList = emptyList(),
+            sort = true,
+            tag = null,
+        )
 }

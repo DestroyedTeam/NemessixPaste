@@ -28,12 +28,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -182,9 +186,12 @@ internal fun searchFieldStatusKey(state: PasteSearchState): String? =
     if (state == PasteSearchState.ERROR) "search_status_error" else null
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 fun SideSearchInputView(
     isSearchInteractionMode: Boolean,
-    onSearchInputEdited: () -> Unit,
+    isPreview: Boolean,
+    onSearchInputPointerIntent: () -> Unit,
+    onSearchInputChanged: (String) -> Unit,
 ) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val copywriter = koinInject<GlobalCopywriter>()
@@ -208,12 +215,6 @@ fun SideSearchInputView(
     val showSearchFocusRing = isSearchFocused && isSearchInteractionMode
 
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(searchWindowInfo.show) {
-        if (searchWindowInfo.show) {
-            pasteSearchViewModel.resetSearch()
-        }
-    }
 
     LaunchedEffect(Unit) {
         pasteSelectionViewModel.uiEvent.collect { event ->
@@ -287,6 +288,16 @@ fun SideSearchInputView(
                         ).testTag("uios.search-input")
                         .semantics {
                             if (searchStatus != null) stateDescription = searchStatus
+                        }.onPointerEvent(
+                            eventType = PointerEventType.Press,
+                            pass = PointerEventPass.Initial,
+                        ) {
+                            if (shouldStartSearchInputFromPointer(isPreview)) {
+                                // Initial pass runs before focus transfer. Do not consume: the
+                                // TextField must still receive the press and place its caret.
+                                pasteSelectionViewModel.setFocusedElement(FocusedElement.SEARCH_INPUT)
+                                onSearchInputPointerIntent()
+                            }
                         }.focusRequester(searchFocusRequester)
                         .onFocusEvent {
                             isSearchFocused = it.isFocused
@@ -304,10 +315,7 @@ fun SideSearchInputView(
                         tint = AppUIColors.searchSecondary,
                     )
                 },
-                onValueChange = {
-                    onSearchInputEdited()
-                    pasteSearchViewModel.updateInputSearch(it)
-                },
+                onValueChange = onSearchInputChanged,
                 keyboardOptions = KeyboardOptions.Default.copy(autoCorrectEnabled = true),
                 visualTransformation = VisualTransformation.None,
                 placeholder = {
@@ -405,3 +413,5 @@ fun SideSearchInputView(
         }
     }
 }
+
+internal fun shouldStartSearchInputFromPointer(isPreview: Boolean): Boolean = !isPreview

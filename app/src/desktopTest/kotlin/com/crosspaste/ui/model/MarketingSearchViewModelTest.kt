@@ -1,14 +1,24 @@
 package com.crosspaste.ui.model
 
+import com.crosspaste.paste.PasteData
+import com.crosspaste.ui.SearchNavigationReplayQueue
+import com.crosspaste.ui.search.side.SearchNavigationDirection
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -96,4 +106,39 @@ class MarketingSearchViewModelTest {
         val terms = convertTerm("banana apple banana cherry apple")
         assertEquals(listOf("banana", "apple", "cherry"), terms)
     }
+
+    @Test
+    fun `marketing search resolves exact request so first down can move from top`() =
+        runTest {
+            val marketingPasteData = mockk<MarketingPasteData>()
+            every { marketingPasteData.getPasteDataList() } returns
+                listOf(mockk<PasteData>(relaxed = true), mockk(relaxed = true))
+            val viewModel = MarketingPasteSearchViewModel(marketingPasteData)
+
+            assertEquals(viewModel.currentRequestFingerprint(), viewModel.resolvedRequestFingerprint.value)
+            advanceUntilIdle()
+            assertEquals(PasteSearchState.READY, viewModel.searchState.value)
+            assertEquals(viewModel.currentRequestFingerprint(), viewModel.resolvedRequestFingerprint.value)
+
+            viewModel.updateInputSearch("query")
+            assertEquals(PasteSearchState.SEARCHING, viewModel.searchState.value)
+            assertNull(viewModel.resolvedRequestFingerprint.value)
+            advanceTimeBy(PasteSearchViewModel.SEARCH_DEBOUNCE_MS)
+            runCurrent()
+
+            val request = viewModel.currentRequestFingerprint()
+            assertEquals(PasteSearchState.READY, viewModel.searchState.value)
+            assertEquals(request, viewModel.resolvedRequestFingerprint.value)
+
+            val firstDown =
+                SearchNavigationReplayQueue().onNavigation(
+                    sessionId = 1,
+                    requestedFingerprint = request,
+                    resolvedFingerprint = viewModel.resolvedRequestFingerprint.value,
+                    searchState = viewModel.searchState.value,
+                    direction = SearchNavigationDirection.NEXT,
+                )
+            assertEquals(true, firstDown?.resetToTop)
+            assertEquals(listOf(SearchNavigationDirection.NEXT), firstDown?.directions)
+        }
 }

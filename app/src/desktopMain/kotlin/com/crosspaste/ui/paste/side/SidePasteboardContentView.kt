@@ -79,8 +79,6 @@ import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -126,8 +124,6 @@ fun SidePasteboardContentView(
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
     val reducedMotion = LocalSearchShelfReducedMotion.current
-    val inputSearch by pasteSearchViewModel.inputSearch.collectAsState()
-    val searchBaseParams by pasteSearchViewModel.searchBaseParams.collectAsState()
     val searchResult by pasteSearchViewModel.searchResults.collectAsState()
     val searchState by pasteSearchViewModel.searchState.collectAsState()
     val selectedIndexes by pasteSelectionViewModel.selectedIndexes.collectAsState()
@@ -164,35 +160,6 @@ fun SidePasteboardContentView(
                 .mapNotNull { itemInfo ->
                     itemInfo.index.takeIf { it < searchResult.size }
                 }.toSet()
-        }
-    }
-
-    // Reset selection when the window opens so it matches the freshly recreated
-    // scroll state above. Modifier state is tracked at the root so the focused
-    // search field cannot hide Ctrl+1..9 or Shift from the paste list.
-    LaunchedEffect(searchWindowInfo.show) {
-        if (searchWindowInfo.show) {
-            pasteSelectionViewModel.initSelectIndex()
-        }
-    }
-
-    // Reset selection to the first match and scroll to the top whenever the search query or any
-    // filter changes (term, sort, type, or tag). Input is debounced, so the matching results
-    // arrive a moment after the params change: re-assert once they land so the first item is
-    // selected and scrolled into view. This also covers the case where nothing matches.
-    LaunchedEffect(
-        inputSearch,
-        searchBaseParams.sort,
-        searchBaseParams.pasteTypeList,
-        searchBaseParams.tag,
-    ) {
-        if (searchWindowInfo.show) {
-            pasteSelectionViewModel.initSelectIndex()
-            searchListState.scrollToItem(0)
-            // Wait for the debounced query to produce its new result set, then pin to the top.
-            snapshotFlow { searchResult }.drop(1).first()
-            pasteSelectionViewModel.initSelectIndex()
-            searchListState.scrollToItem(0)
         }
     }
 

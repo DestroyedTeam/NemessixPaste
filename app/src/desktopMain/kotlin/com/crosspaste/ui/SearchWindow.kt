@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -17,7 +18,12 @@ import com.crosspaste.app.WindowTrigger
 import com.crosspaste.platform.Platform
 import com.crosspaste.platform.macos.MacAppUtils
 import com.crosspaste.ui.DesktopContext.SearchWindowContext
+import com.crosspaste.ui.model.PasteSearchState
+import com.crosspaste.ui.model.PasteSearchViewModel
 import com.crosspaste.ui.model.PasteSelectionViewModel
+import com.crosspaste.ui.model.SearchRequestFingerprint
+import com.crosspaste.ui.search.side.SearchNavigationDirection
+import com.crosspaste.ui.search.side.SearchShelfSessionState
 import com.crosspaste.ui.search.side.SideSearchWindowContent
 import com.crosspaste.ui.theme.DesktopReducedMotionDetector
 import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
@@ -36,11 +42,16 @@ import kotlin.time.Duration.Companion.milliseconds
 @Composable
 fun SearchWindow(windowIcon: Painter?) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
+    val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val platform = koinInject<Platform>()
     val reducedMotionDetector = koinInject<DesktopReducedMotionDetector>()
     val searchWindowInfo by appWindowManager.searchWindowInfo.collectAsState()
     val reducedMotion by reducedMotionDetector.reducedMotion.collectAsState()
+    val inputSearch by pasteSearchViewModel.inputSearch.collectAsState()
+    val searchBaseParams by pasteSearchViewModel.searchBaseParams.collectAsState()
+    val searchState by pasteSearchViewModel.searchState.collectAsState()
+    val resolvedRequestFingerprint by pasteSearchViewModel.resolvedRequestFingerprint.collectAsState()
 
     val isMac = remember { platform.isMacos() }
 
@@ -54,6 +65,23 @@ fun SearchWindow(windowIcon: Painter?) {
         }
 
     val logger = remember { KotlinLogging.logger("SearchWindow") }
+    val searchShelfSessionState = remember { SearchShelfSessionState() }
+    val openSessionId =
+        remember(searchWindowInfo.show, searchWindowInfo.trigger) {
+            searchShelfSessionState.reserveSession(
+                interactive = searchWindowInfo.show && searchWindowInfo.trigger != WindowTrigger.PREVIEW,
+            )
+        }
+    // Reserving an id is harmless during speculative composition. Only a successfully committed
+    // composition may replace the active input session and disarm its gate.
+    SideEffect {
+        searchShelfSessionState.commitSession(openSessionId)
+    }
+    val navigationReplayQueue = remember { SearchNavigationReplayQueue() }
+    val requestFingerprint =
+        remember(inputSearch, searchBaseParams) {
+            pasteSearchViewModel.currentRequestFingerprint()
+        }
 
     // AtomicBoolean instead of mutableStateOf: this flag is read from the AWT EDT thread
     // in the WindowAdapter callback, so it needs thread-safe access rather than Compose snapshot state.
@@ -81,6 +109,11 @@ fun SearchWindow(windowIcon: Painter?) {
 
     LaunchedEffect(searchWindowInfo.show, searchWindowInfo.trigger) {
         if (searchWindowInfo.show) {
+            searchShelfSessionState.recall(openSessionId)
+            // Clear any prior query from the outer composition, which remains active while the
+            // native Window content is hidden. The child show effect cannot reliably observe a
+            // reopen and must not leave a stale query armed for a trailing IME edit.
+            pasteSearchViewModel.resetSearch()
             ignoreFocusLoss.set(true)
             if (searchWindowInfo.trigger != WindowTrigger.PREVIEW) {
                 // Reset selection and scroll before an interactive window paints. Preview must
@@ -101,6 +134,32 @@ fun SearchWindow(windowIcon: Painter?) {
             delay(1000.milliseconds)
         }
         ignoreFocusLoss.set(false)
+    }
+
+    LaunchedEffect(openSessionId, requestFingerprint) {
+        // A key event can observe the ViewModel's new fingerprint before collectAsState triggers
+        // this effect. Do not let a stale effect reclaim the queue, and do not reset after that
+        // key already isolated/applied the new request.
+        val fingerprintIsCurrent =
+            pasteSearchViewModel.currentRequestFingerprint() == requestFingerprint
+        val newlyIsolated =
+            fingerprintIsCurrent && navigationReplayQueue.isolate(openSessionId, requestFingerprint)
+        if (newlyIsolated && searchShelfSessionState.isCurrent(openSessionId)) {
+            pasteSelectionViewModel.resetToTop()
+        }
+    }
+
+    LaunchedEffect(openSessionId, requestFingerprint, resolvedRequestFingerprint, searchState) {
+        val replay =
+            navigationReplayQueue.onReady(
+                sessionId = openSessionId,
+                requestedFingerprint = requestFingerprint,
+                resolvedFingerprint = resolvedRequestFingerprint,
+                searchState = searchState,
+            )
+        if (replay != null && searchShelfSessionState.isCurrent(openSessionId)) {
+            pasteSelectionViewModel.applyReplay(replay)
+        }
     }
 
     Window(
@@ -134,6 +193,7 @@ fun SearchWindow(windowIcon: Painter?) {
                 object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent) {
                         logger.info { "Search window gained focus" }
+                        searchShelfSessionState.recall(searchShelfSessionState.currentSessionId())
                         pasteSelectionViewModel.requestSearchInputFocus()
                     }
 
@@ -160,10 +220,123 @@ fun SearchWindow(windowIcon: Painter?) {
 
         SearchWindowContext(searchWindowInfo) {
             CompositionLocalProvider(LocalSearchShelfReducedMotion provides reducedMotion) {
-                SideSearchWindowContent()
+                SideSearchWindowContent(
+                    sessionState = searchShelfSessionState,
+                    openSessionId = openSessionId,
+                    onHistoryNavigation = { direction ->
+                        searchShelfSessionState.recall(openSessionId)
+                        if (searchShelfSessionState.isCurrent(openSessionId)) {
+                            navigationReplayQueue
+                                .onNavigation(
+                                    sessionId = openSessionId,
+                                    requestedFingerprint = pasteSearchViewModel.currentRequestFingerprint(),
+                                    resolvedFingerprint = pasteSearchViewModel.resolvedRequestFingerprint.value,
+                                    searchState = pasteSearchViewModel.searchState.value,
+                                    direction = direction,
+                                )?.let(pasteSelectionViewModel::applyReplay)
+                        }
+                    },
+                )
             }
         }
     }
+}
+
+internal data class SearchNavigationReplay(
+    val resetToTop: Boolean,
+    val directions: List<SearchNavigationDirection>,
+)
+
+internal class SearchNavigationReplayQueue(
+    private val capacity: Int = 16,
+) {
+    private var sessionId: Long = 0
+    private var fingerprint: SearchRequestFingerprint? = null
+    private val pending = ArrayDeque<SearchNavigationDirection>()
+
+    init {
+        require(capacity > 0)
+    }
+
+    fun isolate(
+        sessionId: Long,
+        fingerprint: SearchRequestFingerprint,
+    ): Boolean {
+        if (this.sessionId == sessionId && this.fingerprint == fingerprint) return false
+        pending.clear()
+        this.sessionId = sessionId
+        this.fingerprint = fingerprint
+        return true
+    }
+
+    fun onNavigation(
+        sessionId: Long,
+        requestedFingerprint: SearchRequestFingerprint,
+        resolvedFingerprint: SearchRequestFingerprint?,
+        searchState: PasteSearchState,
+        direction: SearchNavigationDirection,
+    ): SearchNavigationReplay? {
+        if (sessionId <= 0) return null
+        val newlyIsolated = isolate(sessionId, requestedFingerprint)
+
+        val resultMatchesRequest = resolvedFingerprint == requestedFingerprint
+        if (
+            resultMatchesRequest &&
+            (searchState == PasteSearchState.READY || searchState == PasteSearchState.LOADING_MORE)
+        ) {
+            val queued = drain()
+            return SearchNavigationReplay(
+                // If the live key saw a new request before the Compose request effect, this is
+                // the one owner of both the reset and navigation. The later effect observes the
+                // established scope and must not move the selection back to zero.
+                resetToTop = newlyIsolated || queued.isNotEmpty(),
+                directions = queued + direction,
+            )
+        }
+
+        if (searchState == PasteSearchState.SEARCHING || searchState == PasteSearchState.READY) {
+            if (pending.size == capacity) pending.removeFirst()
+            pending.addLast(direction)
+        }
+        return null
+    }
+
+    fun onReady(
+        sessionId: Long,
+        requestedFingerprint: SearchRequestFingerprint,
+        resolvedFingerprint: SearchRequestFingerprint?,
+        searchState: PasteSearchState,
+    ): SearchNavigationReplay? {
+        if (
+            searchState != PasteSearchState.READY ||
+            this.sessionId != sessionId ||
+            this.fingerprint != requestedFingerprint ||
+            resolvedFingerprint != requestedFingerprint ||
+            pending.isEmpty()
+        ) {
+            return null
+        }
+        return SearchNavigationReplay(resetToTop = true, directions = drain())
+    }
+
+    internal fun pendingCount(): Int = pending.size
+
+    private fun drain(): List<SearchNavigationDirection> =
+        buildList(pending.size) {
+            while (pending.isNotEmpty()) add(pending.removeFirst())
+        }
+}
+
+private fun PasteSelectionViewModel.applyNavigation(direction: SearchNavigationDirection) {
+    when (direction) {
+        SearchNavigationDirection.PREVIOUS -> selectPrev()
+        SearchNavigationDirection.NEXT -> selectNext()
+    }
+}
+
+private fun PasteSelectionViewModel.applyReplay(replay: SearchNavigationReplay) {
+    if (replay.resetToTop) resetToTop()
+    replay.directions.forEach(::applyNavigation)
 }
 
 @Composable
