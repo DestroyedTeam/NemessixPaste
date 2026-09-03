@@ -717,10 +717,9 @@ data class JbrDetails(
 // Downloads the pinned libcrypto binaries (openssl.yaml) and stages each at
 // openssl/<target>/<runtime lib name>. conveyor.conf adds those files as bare
 // per-machine inputs; Conveyor moves shared libraries from inputs into the JVM
-// lib directory (= skiko.library.path) and signs them — the same directory the
-// skiko/tesseract natives land in. Packaging-only: dev/test resolve libcrypto
-// from the environment and never run this task. The checksum chain ends at the
-// downloaded file; the staging step is a local lossless copy.
+// native-library directory and signs them. Packaging-only: dev/test resolve
+// libcrypto from the environment and never run this task. The checksum chain
+// ends at the downloaded file; the staging step is a local lossless copy.
 tasks.register("prepareOpenSslLibs") {
     group = "build"
     description = "Download pinned libcrypto binaries and stage them per platform for Conveyor bundling."
@@ -770,13 +769,14 @@ tasks.register("prepareOpenSslLibs") {
 // `desktopRun`, every hot-reload entry point) stage the current platform's
 // pinned libcrypto first — JBR-style automatic download — and point the run
 // JVM at it through the crosspaste.libcrypto.path override, so pairing v3
-// works in development without a system OpenSSL. Only DEVELOPMENT runs are
-// wired: packaged builds and tests are unaffected, and `-PappEnv=PRODUCTION`
-// or BETA runs resolve the bundled library, which ignores overrides. An
-// explicit override — `-Dcrosspaste.libcrypto.path=...` on the Gradle
-// invocation, or CROSSPASTE_LIBCRYPTO_PATH in the environment — wins over the
-// staged library and skips the download entirely, so an offline machine with
-// its own libcrypto still starts.
+// works in development without a system OpenSSL. The same current-platform
+// staging task is also reused below by macOS Compose native packaging. Only
+// DEVELOPMENT run tasks receive the override; `-PappEnv=PRODUCTION` or BETA
+// resolves the bundled library and ignores overrides. An explicit override —
+// `-Dcrosspaste.libcrypto.path=...` on the Gradle invocation, or
+// CROSSPASTE_LIBCRYPTO_PATH in the environment — wins for development runs and
+// skips the download entirely, so an offline machine with its own libcrypto
+// still starts.
 val devRunAppEnv: String = project.findProperty("appEnv")?.toString() ?: "DEVELOPMENT"
 val devLibcryptoPropertyOverride: String? = System.getProperty("crosspaste.libcrypto.path")
 val devLibcryptoOverridden: Boolean =
@@ -803,7 +803,7 @@ val prepareDevOpenSslLib =
     tasks.register("prepareDevOpenSslLib") {
         group = "build"
         description =
-            "Download and stage the pinned libcrypto for the current platform so development runs can load it."
+            "Download and stage the pinned libcrypto for current-platform runs and native packaging."
 
         val openSslYamlFile = project.projectDir.resolve("openssl.yaml")
         val openSslDir = project.projectDir.resolve("openssl")
@@ -928,6 +928,52 @@ fun currentOpenSslTarget(): String? {
         os.isLinux -> "linux-$arch"
         os.isWindows && arch == "x64" -> "windows-x64"
         else -> null
+    }
+}
+
+// Compose's macOS `createDistributable` consumes the jlink image under
+// build/compose/tmp/main/runtime. Conveyor already stages the same pinned
+// binary for release inputs, but the local Compose packaging path used by the
+// NemessixPaste installer does not. Add the library to the runtime image before
+// jpackage signs/copies it into Contents/runtime/Contents/Home/lib. Keeping this
+// as a final action of createRuntimeImage makes the library part of that task's
+// output snapshot rather than mutating another task's output afterward.
+if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+    val packagedMacOpenSslLib =
+        layout.buildDirectory.file("compose/tmp/main/runtime/lib/libcrypto.3.dylib")
+    val packagedOpenSslLicense =
+        layout.buildDirectory.file("compose/tmp/main/runtime/legal/openssl/LICENSE.txt")
+    val openSslLicense = layout.projectDirectory.file("third-party/licenses/openssl/LICENSE.txt")
+    val currentMacOpenSslLib =
+        providers.provider {
+            devOpenSslLibFile
+                ?: throw GradleException(
+                    "openssl.yaml has no libcrypto binary for this macOS architecture " +
+                        "(os.arch=${System.getProperty("os.arch")})",
+                )
+        }
+
+    tasks.matching { it.name == "createRuntimeImage" }.configureEach {
+        dependsOn(prepareDevOpenSslLib)
+        inputs.file(currentMacOpenSslLib)
+        inputs.file(openSslLicense)
+        outputs.file(packagedMacOpenSslLib)
+        outputs.file(packagedOpenSslLicense)
+
+        doLast {
+            val sourceLib = currentMacOpenSslLib.get()
+            val destinationLib = packagedMacOpenSslLib.get().asFile
+            val destinationLicense = packagedOpenSslLicense.get().asFile
+
+            destinationLib.parentFile.mkdirs()
+            sourceLib.copyTo(destinationLib, overwrite = true)
+            if (sha256Hex(sourceLib) != sha256Hex(destinationLib)) {
+                throw GradleException("Packaged macOS libcrypto does not match its pinned staged input")
+            }
+
+            destinationLicense.parentFile.mkdirs()
+            openSslLicense.asFile.copyTo(destinationLicense, overwrite = true)
+        }
     }
 }
 

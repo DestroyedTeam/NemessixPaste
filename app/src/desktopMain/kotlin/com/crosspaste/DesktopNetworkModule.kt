@@ -413,10 +413,9 @@ internal fun resolveDesktopPairingBackend(
  * PRODUCTION/BETA, [LibCryptoResolution.Environment] in DEVELOPMENT/TEST.
  *
  * Conveyor moves the bare library inputs (conveyor.conf, pinned in
- * app/openssl.yaml) into the packaged JVM's native-library directory — the
- * same directory `skiko.library.path` points at and [AppPathProvider.pasteAppExePath]
- * resolves on every platform (macOS `runtime/Contents/Home/lib`, Windows
- * `bin`, Linux `runtime/lib`).
+ * app/openssl.yaml) into the packaged JVM's native-library directory, which
+ * [AppPathProvider.pasteAppExePath] resolves on every platform (macOS
+ * `runtime/Contents/Home/lib`, Windows `bin`, Linux `runtime/lib`).
  */
 internal fun desktopLibcryptoResolution(
     appEnv: AppEnv,

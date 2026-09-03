@@ -240,14 +240,7 @@ class MacosAppPathProvider : AppPathProvider {
         throw IllegalStateException("Could not find app path")
     }
 
-    private fun getAppExePath(): Path =
-        getAppJarPath()
-            .noOptionParent
-            .resolve("runtime")
-            .resolve("Contents")
-            .resolve("Home")
-            .resolve("lib")
-            .normalized()
+    private fun getAppExePath(): Path = resolveMacosRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path {
         val appSupportRoot =
@@ -265,6 +258,18 @@ class MacosAppPathProvider : AppPathProvider {
         appFileType: AppFileType,
     ): Path = pathProvider.resolve(fileName, appFileType)
 }
+
+/**
+ * Resolves the native-library directory from the JVM that is actually running
+ * the packaged app. Deriving it from `compose.application.resources.dir` is
+ * incorrect on macOS: resources live below `Contents/app/resources`, while the
+ * packaged runtime is a sibling at `Contents/runtime/Contents/Home`.
+ */
+internal fun resolveMacosRuntimeLibraryPath(javaHome: String): Path =
+    javaHome
+        .toPath()
+        .resolve("lib")
+        .normalized()
 
 class LinuxAppPathProvider : AppPathProvider {
 
