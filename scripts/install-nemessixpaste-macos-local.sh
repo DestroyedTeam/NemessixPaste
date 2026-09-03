@@ -21,6 +21,8 @@ readonly LEGACY_DISABLED_LAUNCH_AGENT="${DISABLED_LAUNCH_AGENTS_DIRECTORY}/${LEG
 readonly LEGACY_LAUNCH_AGENT_BACKUP_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Legacy LaunchAgents"
 readonly LEGACY_APP_SUPPORT="${HOME}/Library/Application Support/CrossPaste"
 readonly CURRENT_APP_SUPPORT="${HOME}/Library/Application Support/NemessixPaste"
+readonly LEGACY_APP_CONFIG="${LEGACY_APP_SUPPORT}/appConfig.json"
+readonly CURRENT_APP_CONFIG="${CURRENT_APP_SUPPORT}/appConfig.json"
 readonly ROLLBACK_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Previous"
 readonly ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
 readonly LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -62,7 +64,8 @@ outside /Applications as a one-version rollback for Keychain authorization issue
 
 --verify-only builds/signs/verifies an isolated staging copy and exits before
 stopping any process or changing /Applications. It also runs the isolated
-legacy-LaunchAgent relocation/rollback self-test without touching ~/Library.
+LaunchAgent lifecycle and relocation/rollback self-tests without touching
+~/Library. --no-launch never starts a RunAtLoad LaunchAgent.
 EOF
 }
 
@@ -665,6 +668,118 @@ retain_previous_bundle_for_rollback() {
     rollback_staging=""
 }
 
+read_auto_start_preference() {
+    local config_path="${1:-}"
+    if [[ -n "$config_path" ]]; then
+        :
+    elif [[ -f "$CURRENT_APP_CONFIG" ]]; then
+        config_path="$CURRENT_APP_CONFIG"
+    elif [[ -f "$LEGACY_APP_CONFIG" ]]; then
+        config_path="$LEGACY_APP_CONFIG"
+    else
+        /usr/bin/printf 'unknown\n'
+        return 0
+    fi
+    /usr/bin/python3 - "$config_path" <<'PY'
+import json
+import sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as source:
+        value = json.load(source).get("enableAutoStartUp")
+except (OSError, UnicodeError, json.JSONDecodeError, AttributeError):
+    value = None
+print("enabled" if value is True else "disabled" if value is False else "unknown")
+PY
+}
+
+current_launch_agent_matches_expected() {
+    local plist_path="${1:-$CURRENT_LAUNCH_AGENT}"
+    [[ -f "$plist_path" && ! -L "$plist_path" ]] || return 1
+    /usr/bin/python3 - "$plist_path" "$BUNDLE_ID" "${TARGET_APP}/Contents/MacOS/${APP_NAME}" <<'PY'
+import plistlib
+import sys
+expected = {
+    "Label": sys.argv[2],
+    "ProgramArguments": [sys.argv[3], "--minimize"],
+    "RunAtLoad": True,
+}
+try:
+    with open(sys.argv[1], "rb") as source:
+        actual = plistlib.load(source)
+except (OSError, plistlib.InvalidFileException):
+    raise SystemExit(1)
+raise SystemExit(0 if actual == expected else 1)
+PY
+}
+
+select_install_launch_mode() {
+    local launch_requested="$1"
+    local was_loaded="$2"
+    local preference="$3"
+    local plist_valid="$4"
+    if [[ "$launch_requested" != true ]]; then
+        /usr/bin/printf 'none\n'
+    elif [[ "$plist_valid" == true ]] && \
+        { [[ "$preference" == enabled ]] || [[ "$preference" == unknown && "$was_loaded" == true ]]; }; then
+        /usr/bin/printf 'bootstrap\n'
+    else
+        /usr/bin/printf 'open\n'
+    fi
+}
+
+select_restore_running_mode() {
+    local was_running="$1"
+    local agent_loaded="$2"
+    if [[ "$was_running" != true ]]; then
+        /usr/bin/printf 'none\n'
+    elif [[ "$agent_loaded" == true ]]; then
+        /usr/bin/printf 'wait\n'
+    else
+        /usr/bin/printf 'open\n'
+    fi
+}
+
+run_launch_agent_lifecycle_self_test() {
+    local root="${staging_dir}/launch-agent-lifecycle-self-test"
+    /bin/mkdir -p "$root"
+    /usr/bin/python3 - "$root" "$BUNDLE_ID" "${TARGET_APP}/Contents/MacOS/${APP_NAME}" <<'PY'
+import json
+import pathlib
+import plistlib
+import sys
+root = pathlib.Path(sys.argv[1])
+valid = {"Label": sys.argv[2], "ProgramArguments": [sys.argv[3], "--minimize"], "RunAtLoad": True}
+for name, value in {
+    "valid": valid,
+    "wrong-path": {**valid, "ProgramArguments": ["/tmp/wrong", "--minimize"]},
+    "extra-key": {**valid, "KeepAlive": True},
+}.items():
+    with (root / f"{name}.plist").open("wb") as output:
+        plistlib.dump(value, output)
+(root / "malformed.plist").write_text("invalid", encoding="utf-8")
+(root / "enabled.json").write_text(json.dumps({"enableAutoStartUp": True}), encoding="utf-8")
+(root / "disabled.json").write_text(json.dumps({"enableAutoStartUp": False}), encoding="utf-8")
+(root / "malformed.json").write_text("invalid", encoding="utf-8")
+PY
+    current_launch_agent_matches_expected "${root}/valid.plist"
+    ! current_launch_agent_matches_expected "${root}/wrong-path.plist"
+    ! current_launch_agent_matches_expected "${root}/extra-key.plist"
+    ! current_launch_agent_matches_expected "${root}/malformed.plist"
+    [[ "$(read_auto_start_preference "${root}/enabled.json")" == enabled ]]
+    [[ "$(read_auto_start_preference "${root}/disabled.json")" == disabled ]]
+    [[ "$(read_auto_start_preference "${root}/malformed.json")" == unknown ]]
+    [[ "$(read_auto_start_preference "${root}/missing.json")" == unknown ]]
+    [[ "$(select_install_launch_mode false true enabled true)" == none ]]
+    [[ "$(select_install_launch_mode true false enabled true)" == bootstrap ]]
+    [[ "$(select_install_launch_mode true true unknown true)" == bootstrap ]]
+    [[ "$(select_install_launch_mode true true disabled true)" == open ]]
+    [[ "$(select_install_launch_mode true false enabled false)" == open ]]
+    [[ "$(select_restore_running_mode true true)" == wait ]]
+    [[ "$(select_restore_running_mode true false)" == open ]]
+    [[ "$(select_restore_running_mode false true)" == none ]]
+    /bin/rm -rf "$root"
+}
+
 bootout_launch_agent() {
     local label="$1"
     local plist_path="$2"
@@ -682,21 +797,24 @@ is_launch_agent_loaded() {
 }
 
 bootstrap_launch_agent_if_needed() {
-    local was_loaded="$1"
+    local should_be_loaded="$1"
     local label="$2"
     local plist_path="$3"
-    if [[ "$was_loaded" == true && -f "$plist_path" ]]; then
-        if is_launch_agent_loaded "$label"; then
-            return 0
-        fi
-        if ! /bin/launchctl bootstrap "gui/$(id -u)" "$plist_path" 2>/dev/null; then
-            echo "Failed to restore loaded LaunchAgent ${label} from ${plist_path}." >&2
-            return 1
-        fi
-        if ! is_launch_agent_loaded "$label"; then
-            echo "LaunchAgent ${label} did not become loaded after rollback." >&2
-            return 1
-        fi
+    [[ "$should_be_loaded" == true ]] || return 0
+    if [[ ! -f "$plist_path" ]]; then
+        echo "Cannot load LaunchAgent ${label}; plist is missing: ${plist_path}" >&2
+        return 1
+    fi
+    if is_launch_agent_loaded "$label"; then
+        return 0
+    fi
+    if ! /bin/launchctl bootstrap "gui/$(id -u)" "$plist_path" 2>/dev/null; then
+        echo "Failed to load LaunchAgent ${label} from ${plist_path}." >&2
+        return 1
+    fi
+    if ! is_launch_agent_loaded "$label"; then
+        echo "LaunchAgent ${label} did not become loaded after bootstrap." >&2
+        return 1
     fi
 }
 
@@ -780,14 +898,20 @@ verify_launched_bundle_readiness() {
 
 restore_previous_runtime_state() {
     local restore_failed=false
+    local current_agent_loaded=false
+    local legacy_agent_loaded=false
+    local restore_mode
 
     bootstrap_launch_agent_if_needed "$current_agent_was_loaded" "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT" || restore_failed=true
     bootstrap_launch_agent_if_needed "$legacy_agent_was_loaded" "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT" || restore_failed=true
+    is_launch_agent_loaded "$BUNDLE_ID" && current_agent_loaded=true
+    is_launch_agent_loaded "$LEGACY_BUNDLE_ID" && legacy_agent_loaded=true
 
     # A single user-data lock means these apps should not both have been live.
     # Prefer restoring the current branded app if an unusual state says both.
     if [[ "$current_was_running" == true && -d "$TARGET_APP" ]]; then
-        if ! /usr/bin/open "$TARGET_APP" 2>/dev/null; then
+        restore_mode="$(select_restore_running_mode true "$current_agent_loaded")"
+        if [[ "$restore_mode" == open ]] && ! /usr/bin/open "$TARGET_APP" 2>/dev/null; then
             echo "Failed to relaunch ${TARGET_APP} during rollback." >&2
             restore_failed=true
         elif ! wait_for_bundle_process "$APP_NAME" "$TARGET_APP"; then
@@ -795,7 +919,8 @@ restore_previous_runtime_state() {
             restore_failed=true
         fi
     elif [[ "$legacy_was_running" == true && -d "$LEGACY_APP" ]]; then
-        if ! /usr/bin/open "$LEGACY_APP" 2>/dev/null; then
+        restore_mode="$(select_restore_running_mode true "$legacy_agent_loaded")"
+        if [[ "$restore_mode" == open ]] && ! /usr/bin/open "$LEGACY_APP" 2>/dev/null; then
             echo "Failed to relaunch ${LEGACY_APP} during rollback." >&2
             restore_failed=true
         elif ! wait_for_bundle_process "$LEGACY_APP_NAME" "$LEGACY_APP"; then
@@ -967,10 +1092,12 @@ verify_signed_app "$staged_app" "$packaged_entitlements"
 
 if [[ "$verify_only" == true ]]; then
     run_launch_agent_transaction_self_test
+    run_launch_agent_lifecycle_self_test
     run_precommit_rollback_self_test
     run_launch_services_parser_self_test
     echo "Verified isolated ${APP_NAME} staging bundle (no installed app was changed)."
     echo "Verified isolated legacy LaunchAgent relocation and rollback."
+    echo "Verified isolated LaunchAgent lifecycle decisions."
     echo "Verified isolated pre-commit application replacement rollback."
     echo "Verified isolated LaunchServices registration parser and target invariants."
     exit 0
@@ -1017,7 +1144,28 @@ else
     exit 1
 fi
 
-if [[ "$launch" == true ]]; then
+current_plist_valid=false
+current_launch_agent_matches_expected && current_plist_valid=true
+launch_mode="$(
+    select_install_launch_mode \
+        "$launch" \
+        "$current_agent_was_loaded" \
+        "$(read_auto_start_preference)" \
+        "$current_plist_valid"
+)"
+if [[ "$launch_mode" == bootstrap ]]; then
+    if is_launch_agent_loaded "$BUNDLE_ID" ||
+        is_bundle_process_running "$APP_NAME" "$TARGET_APP" ||
+        is_bundle_process_running "$LEGACY_APP_NAME" "$LEGACY_APP"; then
+        echo "NemessixPaste restarted concurrently; refusing to bootstrap a second instance." >&2
+        exit 1
+    fi
+    for app_support in "$LEGACY_APP_SUPPORT" "$CURRENT_APP_SUPPORT"; do
+        [[ ! -f "${app_support}/app.lock" ]] || verify_data_lock_available "${app_support}/app.lock"
+    done
+    bootstrap_launch_agent_if_needed true "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
+    verify_launched_bundle_readiness "$APP_NAME" "$TARGET_APP"
+elif [[ "$launch_mode" == open ]]; then
     if ! /usr/bin/open -n "$TARGET_APP"; then
         echo "LaunchServices refused to open ${TARGET_APP}." >&2
         exit 1
