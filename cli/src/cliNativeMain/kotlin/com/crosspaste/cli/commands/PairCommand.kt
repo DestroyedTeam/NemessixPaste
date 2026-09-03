@@ -162,7 +162,7 @@ internal class PairCommand(
                 }
         if (candidates.isEmpty()) {
             echo(
-                "Error: No devices available for pairing. Make sure CrossPaste is running " +
+                "Error: No devices available for pairing. Make sure NemessixPaste is running " +
                     "on the other device and both are on the same network.",
                 err = true,
             )

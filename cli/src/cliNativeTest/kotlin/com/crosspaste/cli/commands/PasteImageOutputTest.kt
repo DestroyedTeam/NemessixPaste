@@ -299,7 +299,7 @@ class PasteImageOutputTest {
     @Test
     fun sixelBackendUnavailableStopsFetchingAndSurfacesTheServerMessage() =
         runTest {
-            val remedy = "Image decoding is unavailable: install libgl1 and libegl1, then restart CrossPaste."
+            val remedy = "Image decoding is unavailable: install libgl1 and libegl1, then restart NemessixPaste."
             var fetches = 0
             val (emitted, notes) =
                 renderer(

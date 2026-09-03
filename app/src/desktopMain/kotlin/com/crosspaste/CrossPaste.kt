@@ -82,47 +82,44 @@ class CrossPaste {
 
     companion object {
 
-        private val appEnvUtils = getAppEnvUtils()
+        private val appEnvUtils by lazy { getAppEnvUtils() }
 
-        private val appEnv = appEnvUtils.getCurrentAppEnv()
+        private val appEnv by lazy { appEnvUtils.getCurrentAppEnv() }
 
-        private val platform = getPlatformUtils().platform
+        private val platform by lazy { getPlatformUtils().platform }
 
-        private val appPathProvider = DesktopAppPathProvider(platform)
+        private val appPathProvider by lazy { DesktopAppPathProvider(platform) }
 
-        private val deviceUtils = DesktopDeviceUtils(platform)
+        private val deviceUtils by lazy { DesktopDeviceUtils(platform) }
 
         private val localeUtils = DesktopLocaleUtils
 
-        private val configFilePersist =
+        private val configFilePersist by lazy {
             FilePersist.createOneFilePersist(
                 appPathProvider.resolve("appConfig.json", AppFileType.USER),
             )
+        }
 
-        private val metadataFilePersist =
+        private val metadataFilePersist by lazy {
             FilePersist.createOneFilePersist(
                 appPathProvider.resolve(".metadata", AppFileType.USER),
             )
-
-        init {
-            DesktopBootstrap.preClassLoad(
-                appPathProvider = appPathProvider,
-                metadataFilePersist = metadataFilePersist,
-                configFilePersist = configFilePersist,
-            )
         }
 
-        private val appMetadataRepository =
+        private val appMetadataRepository by lazy {
             AppMetadataRepository(metadataFilePersist, deviceUtils)
+        }
 
-        private val configManager =
+        private val configManager by lazy {
             DesktopConfigManager(configFilePersist, localeUtils)
+        }
 
-        private val crossPasteLogger =
+        private val crossPasteLogger by lazy {
             DesktopCrossPasteLogger(
-                appPathProvider.resolve("crosspaste.log", AppFileType.LOG).toString(),
+                appPathProvider.resolve("nemessixpaste.log", AppFileType.LOG).toString(),
                 configManager,
             )
+        }
 
         private val logger: KLogger = KotlinLogging.logger {}
 
@@ -294,23 +291,53 @@ class CrossPaste {
                     if (headless) {
                         val runningPid = readRunningPid()?.let { " (pid $it)" }.orEmpty()
                         System.err.println(
-                            "Error: another CrossPaste instance is already running$runningPid. " +
-                                "Only one CrossPaste process (desktop app or headless daemon) can run per user.",
+                            "Error: another NemessixPaste instance is already running$runningPid. " +
+                                "Only one NemessixPaste process (desktop app or headless daemon) can run per user.",
                         )
                         exitProcess(1)
                     }
                     exitProcess(0)
                 }
             }.onFailure { e ->
-                logger.error(e) { "cant start crosspaste" }
+                logger.error(e) { "Cannot start NemessixPaste" }
                 if (headless) {
                     // exitProcess(1) triggers the headless shutdown hook (registered
                     // once the lock was acquired), which runs the full cleanup chain;
                     // before lock acquisition there is nothing to clean up.
-                    System.err.println("Error: CrossPaste failed to start in headless mode: ${e.message}")
+                    System.err.println("Error: NemessixPaste failed to start in headless mode: ${e.message}")
                     exitProcess(1)
                 }
-                exitProcess(0)
+                showStartupFailureDialog(e)
+                exitProcess(1)
+            }
+        }
+
+        private fun showStartupFailureDialog(error: Throwable) {
+            val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName.orEmpty()
+            val message =
+                "NemessixPaste could not start.\n\n$detail\n\n" +
+                    "The existing clipboard data was left in place.\n\n" +
+                    "Local development builds use a build-bound signature. If macOS asked for " +
+                    "access to the login keychain, reopen NemessixPaste and approve that request; " +
+                    "the installer never creates or unlocks a separate keychain."
+            System.err.println(message)
+            if (headless) return
+
+            runCatching {
+                val showDialog =
+                    Runnable {
+                        javax.swing.JOptionPane.showMessageDialog(
+                            null,
+                            message,
+                            "NemessixPaste",
+                            javax.swing.JOptionPane.ERROR_MESSAGE,
+                        )
+                    }
+                if (java.awt.EventQueue.isDispatchThread()) {
+                    showDialog.run()
+                } else {
+                    java.awt.EventQueue.invokeAndWait(showDialog)
+                }
             }
         }
 
@@ -564,12 +591,22 @@ class CrossPaste {
         @JvmStatic
         fun main(args: Array<String>) {
             headless = args.contains("--headless") || java.awt.GraphicsEnvironment.isHeadless()
-            DesktopBootstrap.preStart(logger)
-            initModule()
+            runCatching {
+                DesktopBootstrap.preClassLoad(
+                    appPathProvider = appPathProvider,
+                    metadataFilePersist = metadataFilePersist,
+                    configFilePersist = configFilePersist,
+                )
+                DesktopBootstrap.preStart(logger)
+                initModule()
+            }.onFailure { error ->
+                showStartupFailureDialog(error)
+                exitProcess(1)
+            }
 
-            logger.info { "Starting CrossPaste${if (headless) " (headless)" else ""}" }
+            logger.info { "Starting NemessixPaste${if (headless) " (headless)" else ""}" }
             runBlocking { startApplication() }
-            logger.info { "CrossPaste started" }
+            logger.info { "NemessixPaste started" }
 
             if (headless) {
                 runHeadless()

@@ -7,14 +7,14 @@ import kotlin.experimental.ExperimentalNativeApi
 /**
  * Platform-specific path provider for the CLI native binary.
  * Mirrors the exact path logic from the desktop app:
- * - macOS: ~/Library/Application Support/CrossPaste/
- * - Linux: ~/.local/share/.crosspaste/
- * - Windows: ~/.crosspaste/
+ * - macOS: ~/Library/Application Support/NemessixPaste/
+ * - Linux: ~/.local/share/.nemessixpaste/
+ * - Windows: ~/.nemessixpaste/
  */
 interface NativePlatformPathProvider {
 
     companion object {
-        const val CROSSPASTE_DIR_NAME = ".crosspaste"
+        const val USER_DATA_DIR_NAME = ".nemessixpaste"
 
         /**
          * Overrides the app user-data directory the CLI targets. Meant for
@@ -22,13 +22,20 @@ interface NativePlatformPathProvider {
          * for `./gradlew app:run`) so the CLI finds that instance's
          * cli-endpoint.json instead of the installed app's.
          */
-        const val USER_DATA_DIR_ENV = "CROSSPASTE_USER_DATA_DIR"
+        const val USER_DATA_DIR_ENV = "NEMESSIXPASTE_USER_DATA_DIR"
+
+        /** Accepted so existing development scripts do not stop resolving their target. */
+        const val LEGACY_USER_DATA_DIR_ENV = "CROSSPASTE_USER_DATA_DIR"
     }
 
     fun getDefaultUserDataPath(): Path
 }
 
-fun userDataDirOverride(): String? = getEnv(NativePlatformPathProvider.USER_DATA_DIR_ENV)?.takeIf { it.isNotBlank() }
+fun userDataDirOverride(): String? =
+    (
+        getEnv(NativePlatformPathProvider.USER_DATA_DIR_ENV)
+            ?: getEnv(NativePlatformPathProvider.LEGACY_USER_DATA_DIR_ENV)
+    )?.takeIf { it.isNotBlank() }
 
 @OptIn(ExperimentalNativeApi::class)
 fun createNativePlatformPathProvider(): NativePlatformPathProvider {
@@ -57,7 +64,7 @@ class MacosNativePlatformPathProvider : NativePlatformPathProvider {
 
     private val userHome = getHomeDir()
 
-    override fun getDefaultUserDataPath(): Path = "$userHome/Library/Application Support/CrossPaste".toPath()
+    override fun getDefaultUserDataPath(): Path = "$userHome/Library/Application Support/NemessixPaste".toPath()
 }
 
 class LinuxNativePlatformPathProvider : NativePlatformPathProvider {
@@ -65,12 +72,12 @@ class LinuxNativePlatformPathProvider : NativePlatformPathProvider {
     private val userHome = getHomeDir()
 
     override fun getDefaultUserDataPath(): Path =
-        "$userHome/.local/share/${NativePlatformPathProvider.CROSSPASTE_DIR_NAME}".toPath()
+        "$userHome/.local/share/${NativePlatformPathProvider.USER_DATA_DIR_NAME}".toPath()
 }
 
 class WindowsNativePlatformPathProvider : NativePlatformPathProvider {
 
     private val userHome = getEnv("USERPROFILE") ?: getHomeDir()
 
-    override fun getDefaultUserDataPath(): Path = "$userHome/${NativePlatformPathProvider.CROSSPASTE_DIR_NAME}".toPath()
+    override fun getDefaultUserDataPath(): Path = "$userHome/${NativePlatformPathProvider.USER_DATA_DIR_NAME}".toPath()
 }

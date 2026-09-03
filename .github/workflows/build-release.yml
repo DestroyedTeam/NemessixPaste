@@ -1,9 +1,24 @@
 name: "Build Package"
 
 on:
-  push:
-    tags:
-      - '[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Full release version x.y.z.<git-count>; obtain the count with git rev-list --count HEAD"
+        required: true
+        type: string
+
+# DestroyedTeam/NemessixPaste does not yet have the Apple/Conveyor signing
+# secrets required below. Keep package builds manual-only so pushing a version
+# tag cannot start a predictably failing release. A manual dispatch remains for
+# controlled provisioning tests and fails closed at the secret-dependent steps
+# until fork-owned credentials are configured. Artifacts stay private and no
+# external release/update channel is enabled.
+permissions:
+  contents: read
+
+env:
+  RELEASE_VERSION: ${{ inputs.release_version }}
 
 jobs:
   check-dylib-cache:
@@ -13,6 +28,24 @@ jobs:
       cache-hit-aarch64: ${{ steps.cache-check-aarch64.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          # RELEASE_VERSION ends in the exact `git rev-list --count HEAD`
+          # value, so a shallow checkout cannot validate it correctly.
+          fetch-depth: 0
+
+      - name: Set up Node.js for release input validation
+        uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+
+      # Validate the manual input before any platform spends time compiling.
+      # The full checkout in build-ubuntu later also verifies its revision
+      # component against the selected commit's exact git count.
+      - name: Validate release version input
+        run: node .github/scripts/validateAndUpdateVersion.js --check-only
+
+      - name: Verify fork release isolation
+        run: ./.github/scripts/check-fork-release-isolation.sh
 
       - name: check-dylib-cache-x86
         id: cache-check-x86
@@ -93,11 +126,11 @@ jobs:
 
       # Apple targets can only be compiled on a macOS host; the remaining CLI
       # targets are cross-compiled in build-ubuntu. The full version is taken
-      # from the git tag because validateAndUpdateVersion.js only rewrites the
-      # version file later, in build-ubuntu (an artifact is used instead of a
+      # from the validated manual release input; build-ubuntu later splits the
+      # same value into VERSION and REVISION (an artifact is used instead of a
       # cache because the binaries change on every release).
       - name: Build CLI binaries (macOS targets)
-        run: ./gradlew :cli:assembleDistMacosArm64 :cli:assembleDistMacosX64 "-PcliVersion=${GITHUB_REF_NAME}"
+        run: ./gradlew :cli:assembleDistMacosArm64 :cli:assembleDistMacosX64 "-PcliVersion=${RELEASE_VERSION}"
 
       - name: Upload macOS CLI binaries
         uses: actions/upload-artifact@v7
@@ -114,19 +147,9 @@ jobs:
       AUTH_KEY_FILE_PATH: ${{ github.workspace }}/AuthKey.p8
       BUILD_FULL_PLATFORM: true
       BUILD_MAIN_PATH: ${{ github.workspace }}/app/build/classes/kotlin/desktop/main
-      GITHUB_REF: ${{ github.ref }}
       ISSUER_ID: ${{ secrets.ISSUER_ID }}
       KEY_ID: ${{ secrets.KEY_ID }}
       MAC_SIGNING_KEY_FILE_PATH: ${{ github.workspace }}/developerID_application.p12
-      PRE_RELEASE: false
-      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-      WINDOWS_CLIENT_ID: ${{ secrets.WINDOWS_CLIENT_ID }}
-      WINDOWS_CLIENT_SECRET: ${{ secrets.WINDOWS_CLIENT_SECRET }}
-      WINDOWS_IDENTITY_NAME: ${{ secrets.WINDOWS_IDENTITY_NAME }}
-      WINDOWS_PUBLISHER: ${{ secrets.WINDOWS_PUBLISHER }}
-      WINDOWS_PUBLISHER_DISPLAY_NAME: ${{ secrets.WINDOWS_PUBLISHER_DISPLAY_NAME }}
-      WINDOWS_STORE_ID: ${{ secrets.WINDOWS_STORE_ID }}
-      WINDOWS_TENANT_ID: ${{ secrets.WINDOWS_TENANT_ID }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -146,21 +169,18 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install dependencies
-        run: npm install semver fs-extra axios
-
       - name: Validate and update version
         run: node .github/scripts/validateAndUpdateVersion.js
 
       - name: Set Revision
         run: |
           CALCULATED_REVISION=$(git rev-list --count HEAD)
-          if [ "$CALCULATED_REVISION" = "${{ env.REVISION }}" ]; then
+          if [ "$CALCULATED_REVISION" = "$REVISION" ]; then
             echo "Calculated revision matches the one in GitHub environment."
             echo -e "\nrevision=$CALCULATED_REVISION" >> app/src/desktopMain/resources/crosspaste-version.properties
             echo "Revision has been written to properties file."
           else
-            echo "Error: Calculated revision ($CALCULATED_REVISION) does not match the one in GitHub environment (${{ env.REVISION }})."
+            echo "Error: Calculated revision ($CALCULATED_REVISION) does not match the one in GitHub environment ($REVISION)."
             exit 1
           fi
 
@@ -235,14 +255,14 @@ jobs:
       # GitHub artifacts drop the executable bit; restore it or the packaged
       # mac CLI would ship unexecutable.
       - name: Restore CLI executable permissions
-        run: chmod +x cli/dist/*/crosspaste-cli
+        run: chmod +x cli/dist/*/nemessixpaste-cli
 
       # Same version source as the build-macos CLI step, so every platform's
       # CLI reports the identical full version by construction.
       - name: Build CLI binaries (Linux and Windows targets)
         run: >
           ./gradlew :cli:assembleDistLinuxX64 :cli:assembleDistLinuxArm64
-          :cli:assembleDistMingwX64 "-PcliVersion=${GITHUB_REF_NAME}"
+          :cli:assembleDistMingwX64 "-PcliVersion=${RELEASE_VERSION}"
 
       - name: Check Dylib Files
         run: |
@@ -289,13 +309,6 @@ jobs:
           signing_key: ${{ secrets.SIGNING_KEY }}
           agree_to_license: 1
 
-      # Snapshot the pure Conveyor site before later steps mutate output/
-      # (AppImage/extension get added, CheckSum deletes icon.svg/download.html).
-      # This copy is staged to a version-named OSS prefix; publishing it to the
-      # live CDN-served site/ prefix is a separate human-gated workflow (#4629).
-      - name: Stage update site for OSS mirror
-        run: cp -r output update-site
-
       - name: Package AppImage
         run: |
           chmod +x ./.github/scripts/package_appimage.sh
@@ -307,14 +320,13 @@ jobs:
       - name: Package Chrome extension zip
         run: |
           cd web/dist
-          zip -r "${{ github.workspace }}/output/crosspaste-chrome-extension-${{ env.VERSION }}.${{ env.REVISION }}.zip" .
+          zip -r "${{ github.workspace }}/output/nemessixpaste-chrome-extension-${{ env.VERSION }}.${{ env.REVISION }}.zip" .
 
       # Multi-arch Linux builds emit the apt repository as an output/debian/
       # directory tree instead of flat files at the site root. Surface the
-      # .debs at the top level for the versioned OSS dir and the GitHub
-      # Release, then drop the rest of the apt repo from output/: it lives on
-      # the update site (already snapshotted above), and its index metadata
-      # references debian/-relative paths, so flat copies of it are unusable.
+      # .debs at the top level of the private workflow artifact and drop the
+      # rest of the apt repository metadata, which is not published by this
+      # fork while its update infrastructure is disabled.
       - name: Flatten Linux debs
         run: |
           if [ -d output/debian ]; then
@@ -324,62 +336,27 @@ jobs:
 
       - name: CheckSum
         run: |
+          legacy_artifact="$(find . -maxdepth 2 -type f -iname 'crosspaste-*' -print -quit)"
+          if [ -n "$legacy_artifact" ]; then
+            echo "Unexpected legacy-branded release artifact: $legacy_artifact" >&2
+            exit 1
+          fi
           rm -f icon.svg download.html
           for f in *; do
             if [ -f "$f" ]; then shasum -a 256 "$f"; fi
           done > checksum.txt
         working-directory: ./output
 
-      - name: Setup ossutil
-        id: setup_ossutil
-        uses: manyuanrong/setup-ossutil@v3.0
+      # The repository is private and has no fork-owned public release/update
+      # endpoint. Keep packages inside GitHub Actions until that infrastructure
+      # and its signing identities are explicitly provisioned.
+      - name: Upload private NemessixPaste build artifacts
+        uses: actions/upload-artifact@v7
         with:
-          endpoint: "oss-cn-shenzhen.aliyuncs.com"
-          access-key-id: ${{ secrets.ALIYUN_ACCESSKEY_ID }}
-          access-key-secret: ${{ secrets.ALIYUN_ACCESSKEY_SECRET }}
-
-      - name: Upload release app
-        id: upload_release_app
-        run: |
-          echo "Uploading release app to OSS..."
-          ossutil cp -r output/ oss://crosspaste-desktop/${{ env.VERSION }}.${{ env.REVISION }}/
-
-      # Stage the Conveyor site to a version-named staging prefix (#4629). The
-      # build never touches the live site/ prefix that clients poll for
-      # updates: publish-release.yml copies staging to site/ when the GitHub
-      # Release is published (build is build, publish is publish). The
-      # packages/meta split is preserved so the publish step can copy packages
-      # first and flip metadata last, and Cache-Control is stamped per group
-      # here: packages are version-named and immutable, metadata must
-      # revalidate quickly through the CDN.
-      - name: Stage update site to OSS staging
-        run: |
-          mkdir update-site-meta
-          for f in metadata.properties appcast-*.rss crosspaste.appinstaller \
-                   InRelease Release Packages Packages.xz install.ps1; do
-            if compgen -G "update-site/$f" > /dev/null; then
-              mv update-site/$f update-site-meta/
-            fi
-          done
-          # Multi-arch builds nest the apt repository under debian/. Its index
-          # metadata must also revalidate quickly, while the version-named
-          # .debs inside stay immutable, so split it the same way.
-          if [ -d update-site/debian ]; then
-            (cd update-site && find debian -type f ! -name '*.deb') | while read -r f; do
-              mkdir -p "update-site-meta/$(dirname "$f")"
-              mv "update-site/$f" "update-site-meta/$f"
-            done
-          fi
-          # Drop any marker left by a previous run of this version first, so a
-          # re-run never exposes a "complete" flag over a half-re-uploaded
-          # staging prefix (|| true: the marker usually doesn't exist yet).
-          ossutil rm -f oss://crosspaste-desktop/site-staging/${{ env.VERSION }}.${{ env.REVISION }}/staging-complete || true
-          ossutil cp -r -f --meta "Cache-Control:public, max-age=2592000" update-site/ oss://crosspaste-desktop/site-staging/${{ env.VERSION }}.${{ env.REVISION }}/packages/
-          ossutil cp -r -f --meta "Cache-Control:public, max-age=300" update-site-meta/ oss://crosspaste-desktop/site-staging/${{ env.VERSION }}.${{ env.REVISION }}/meta/
-          # Written last: publish-release.yml refuses to publish a staging
-          # prefix that lacks this marker (i.e. an unfinished upload).
-          echo "${{ env.VERSION }}.${{ env.REVISION }}" > staging-complete
-          ossutil cp -f staging-complete oss://crosspaste-desktop/site-staging/${{ env.VERSION }}.${{ env.REVISION }}/staging-complete
+          name: nemessixpaste-${{ env.RELEASE_VERSION }}-packages
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
 
       # conveyor default cache directory is .conveyor/cache
       # Avoid caching it, causing Github space payment

@@ -13,7 +13,7 @@ versionProperties.load(
     ),
 )
 
-group = "com.crosspaste"
+group = "com.destroyedteam.nemessixpaste"
 version =
     checkNotNull(versionProperties.getProperty("version")) {
         "Missing 'version' in crosspaste-version.properties"
@@ -258,7 +258,7 @@ tasks.register<Zip>("packageExtension") {
                 versionProperties.getProperty("revision")?.takeIf { it.isNotBlank() }
                     ?: gitRevision()
                     ?: error("Cannot resolve revision for zip name")
-            "crosspaste-extension-$version.$rev.zip"
+            "nemessixpaste-extension-$version.$rev.zip"
         },
     )
     destinationDirectory.set(layout.buildDirectory.dir("distributions"))

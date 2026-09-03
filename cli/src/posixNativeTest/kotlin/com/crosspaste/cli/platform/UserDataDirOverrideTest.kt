@@ -10,34 +10,53 @@ import kotlin.test.assertNotEquals
 class UserDataDirOverrideTest {
 
     private val env = NativePlatformPathProvider.USER_DATA_DIR_ENV
+    private val legacyEnv = NativePlatformPathProvider.LEGACY_USER_DATA_DIR_ENV
 
     @OptIn(ExperimentalForeignApi::class)
-    private fun withEnv(
+    private fun withEnvOverrides(
         value: String?,
+        legacyValue: String?,
         block: () -> Unit,
     ) {
         val original = platform.posix.getenv(env)?.toKString()
-        if (value == null) {
-            platform.posix.unsetenv(env)
-        } else {
-            platform.posix.setenv(env, value, 1)
-        }
+        val originalLegacy = platform.posix.getenv(legacyEnv)?.toKString()
+        setOrUnset(env, value)
+        setOrUnset(legacyEnv, legacyValue)
         try {
             block()
         } finally {
-            if (original == null) {
-                platform.posix.unsetenv(env)
-            } else {
-                platform.posix.setenv(env, original, 1)
-            }
+            setOrUnset(env, original)
+            setOrUnset(legacyEnv, originalLegacy)
+        }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun setOrUnset(
+        name: String,
+        value: String?,
+    ) {
+        if (value == null) {
+            platform.posix.unsetenv(name)
+        } else {
+            platform.posix.setenv(name, value, 1)
         }
     }
 
     @Test
     fun envOverrideReplacesThePlatformDefault() {
-        withEnv("/tmp/crosspaste-dev-user") {
+        withEnvOverrides("/tmp/nemessixpaste-dev-user", null) {
             assertEquals(
-                "/tmp/crosspaste-dev-user".toPath(),
+                "/tmp/nemessixpaste-dev-user".toPath(),
+                createNativePlatformPathProvider().getDefaultUserDataPath(),
+            )
+        }
+    }
+
+    @Test
+    fun legacyEnvOverrideRemainsCompatible() {
+        withEnvOverrides(null, "/tmp/crosspaste-legacy-dev-user") {
+            assertEquals(
+                "/tmp/crosspaste-legacy-dev-user".toPath(),
                 createNativePlatformPathProvider().getDefaultUserDataPath(),
             )
         }
@@ -45,7 +64,7 @@ class UserDataDirOverrideTest {
 
     @Test
     fun blankOverrideIsIgnored() {
-        withEnv("  ") {
+        withEnvOverrides("  ", null) {
             assertNotEquals(
                 "  ".toPath(),
                 createNativePlatformPathProvider().getDefaultUserDataPath(),
@@ -55,9 +74,9 @@ class UserDataDirOverrideTest {
 
     @Test
     fun withoutTheEnvThePlatformDefaultIsUsed() {
-        withEnv(null) {
+        withEnvOverrides(null, null) {
             val path = createNativePlatformPathProvider().getDefaultUserDataPath().toString()
-            assertEquals(true, path.contains("CrossPaste") || path.contains(".crosspaste"))
+            assertEquals(true, path.contains("NemessixPaste") || path.contains(".nemessixpaste"))
         }
     }
 }

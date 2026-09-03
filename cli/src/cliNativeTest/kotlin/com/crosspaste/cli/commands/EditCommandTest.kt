@@ -49,10 +49,10 @@ class EditCommandTest {
 
     @Test
     fun tempFileExtensionFollowsThePasteType() {
-        assertEquals("crosspaste-edit-1.html", editTempFileName(1, "html"))
-        assertEquals("crosspaste-edit-2.rtf", editTempFileName(2, "rtf"))
-        assertEquals("crosspaste-edit-3.txt", editTempFileName(3, "text"))
-        assertEquals("crosspaste-edit-4.txt", editTempFileName(4, "link"))
+        assertEquals("nemessixpaste-edit-1.html", editTempFileName(1, "html"))
+        assertEquals("nemessixpaste-edit-2.rtf", editTempFileName(2, "rtf"))
+        assertEquals("nemessixpaste-edit-3.txt", editTempFileName(3, "text"))
+        assertEquals("nemessixpaste-edit-4.txt", editTempFileName(4, "link"))
     }
 
     @Test

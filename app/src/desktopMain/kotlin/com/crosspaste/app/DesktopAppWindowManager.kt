@@ -83,11 +83,11 @@ abstract class DesktopAppWindowManager(
 ) : AppWindowManager() {
 
     companion object {
-        private const val MAIN_WINDOW_TITLE: String = "CrossPaste"
+        private const val MAIN_WINDOW_TITLE: String = AppName
 
-        private const val SEARCH_WINDOW_TITLE = "CrossPaste Search"
+        private const val SEARCH_WINDOW_TITLE = "$AppName Search"
 
-        private const val BUBBLE_WINDOW_TITLE = "CrossPaste Editor"
+        private const val BUBBLE_WINDOW_TITLE = "$AppName Editor"
     }
 
     protected val logger: KLogger = KotlinLogging.logger {}
@@ -278,7 +278,12 @@ abstract class DesktopAppWindowManager(
         _searchWindowInfo.update { current -> current.copy(state = state) }
     }
 
-    abstract suspend fun focusSearchWindow(windowTrigger: WindowTrigger)
+    /**
+     * Requests platform focus for the recall shelf and reports whether content
+     * focus may be requested. macOS returns true only after native confirmation;
+     * the existing Windows/Linux implementations preserve their dispatched-focus behavior.
+     */
+    abstract suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean
 
     fun switchAlwaysOnTopMainWindow() {
         _alwaysOnTopMainWindow.value = !_alwaysOnTopMainWindow.value

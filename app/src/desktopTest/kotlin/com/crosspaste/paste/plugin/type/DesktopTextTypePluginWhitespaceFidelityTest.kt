@@ -26,7 +26,8 @@ class DesktopTextTypePluginWhitespaceFidelityTest {
 
     private companion object {
 
-        const val WHITESPACE_SENTINEL = " \tfoo  \n\nbar\t \n"
+        const val WHITESPACE_SENTINEL =
+            "\u00A0 \tfun main() {  \r\n\tprintln(\"a  b\")\r\n}\r\n\r\n\t \r\n"
     }
 
     @Suppress("unused")

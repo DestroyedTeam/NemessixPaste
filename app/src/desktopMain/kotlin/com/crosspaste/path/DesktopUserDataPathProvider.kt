@@ -3,10 +3,10 @@ package com.crosspaste.path
 import com.crosspaste.config.DevConfig
 import com.crosspaste.path.LinuxAppPathProvider.Companion.LOCAL
 import com.crosspaste.path.LinuxAppPathProvider.Companion.SHARE
-import com.crosspaste.path.PlatformUserDataPathProvider.Companion.CROSSPASTE_DIR_NAME
+import com.crosspaste.path.PlatformUserDataPathProvider.Companion.LEGACY_CROSSPASTE_DIR_NAME
+import com.crosspaste.path.PlatformUserDataPathProvider.Companion.USER_DATA_DIR_NAME
 import com.crosspaste.platform.Platform
 import com.crosspaste.utils.getAppEnvUtils
-import com.crosspaste.utils.getFileUtils
 import com.crosspaste.utils.getSystemProperty
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.runBlocking
@@ -56,7 +56,7 @@ class DevelopmentPlatformUserDataPathProvider : PlatformUserDataPathProvider {
 
 class TestPlatformUserDataPathProvider : PlatformUserDataPathProvider {
 
-    private val tempDir = createTempDirectory(CROSSPASTE_DIR_NAME)
+    private val tempDir = createTempDirectory(USER_DATA_DIR_NAME)
 
     override fun getUserDefaultStoragePath(): Path = tempDir.toOkioPath(normalize = true)
 }
@@ -67,35 +67,32 @@ class WindowsPlatformUserDataPathProvider : PlatformUserDataPathProvider {
 
     private val userHome: Path = systemProperty.get("user.home").toPath(normalize = true)
 
-    override fun getUserDefaultStoragePath(): Path = userHome.resolve(CROSSPASTE_DIR_NAME)
+    override fun getUserDefaultStoragePath(): Path =
+        resolveNemessixPasteUserDataDirectory(
+            destination = userHome.resolve(USER_DATA_DIR_NAME),
+            legacyCandidates = listOf(userHome.resolve(LEGACY_CROSSPASTE_DIR_NAME)),
+        )
 }
 
 class MacosPlatformUserDataPathProvider : PlatformUserDataPathProvider {
 
     private val systemProperty = getSystemProperty()
 
-    private val fileUtils = getFileUtils()
-
     private val userHome: Path = systemProperty.get("user.home").toPath(normalize = true)
 
     override fun getUserDefaultStoragePath(): Path {
-        val appSupportPath =
+        val appSupportRoot =
             userHome
                 .resolve("Library")
                 .resolve("Application Support")
-                .resolve("CrossPaste")
-        if (!fileUtils.existFile(appSupportPath)) {
-            fileUtils.createDir(appSupportPath).getOrThrow()
-        }
-        return appSupportPath
+        return resolveNemessixPasteUserDataDirectory(
+            destination = appSupportRoot.resolve("NemessixPaste"),
+            legacyCandidates = listOf(appSupportRoot.resolve("CrossPaste")),
+        )
     }
 }
 
 class LinuxPlatformUserDataPathProvider : PlatformUserDataPathProvider {
-
-    companion object {
-        val fileUtils = getFileUtils()
-    }
 
     private val logger = KotlinLogging.logger {}
 
@@ -108,19 +105,21 @@ class LinuxPlatformUserDataPathProvider : PlatformUserDataPathProvider {
     private val userHome: Path = systemProperty.get("user.home").toPath(normalize = true)
 
     override fun getUserDefaultStoragePath(): Path {
-        // Migrate from ~/.local/shard/.crosspaste to ~/.local/share/.crosspaste
-        val oldPath = userHome.resolve(LOCAL).resolve("shard").resolve(CROSSPASTE_DIR_NAME)
-        val newPath = userHome.resolve(LOCAL).resolve(SHARE).resolve(CROSSPASTE_DIR_NAME)
+        // Migrate the current upstream location and the historic shard typo without
+        // overwriting a NemessixPaste directory that has already been initialized.
+        val oldPath = userHome.resolve(LOCAL).resolve("shard").resolve(LEGACY_CROSSPASTE_DIR_NAME)
+        val legacyPath = userHome.resolve(LOCAL).resolve(SHARE).resolve(LEGACY_CROSSPASTE_DIR_NAME)
+        val newPath = userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME)
 
         if (!migrationChecked) {
-            runBlockingMigrationOnce(oldPath, newPath)
+            runBlockingMigrationOnce(listOf(legacyPath, oldPath), newPath)
         }
 
         return newPath
     }
 
     private fun runBlockingMigrationOnce(
-        oldPath: Path,
+        oldPaths: List<Path>,
         newPath: Path,
     ) {
         // double-check locking
@@ -130,21 +129,11 @@ class LinuxPlatformUserDataPathProvider : PlatformUserDataPathProvider {
             migrateLock.withLock {
                 if (migrationChecked) return@withLock
 
-                val oldExists = fileUtils.existFile(oldPath)
-                val newExists = fileUtils.existFile(newPath)
-
-                if (oldExists && !newExists) {
-                    runCatching {
-                        fileUtils.createDir(newPath)
-                        fileUtils.moveFile(oldPath, newPath)
-                    }.onFailure { e ->
-                        logger.error(e) { "Error migration from $oldPath move to $newPath" }
-                        runCatching {
-                            fileUtils.fileSystem.copy(oldPath, newPath)
-                        }.onFailure { e2 ->
-                            logger.error(e2) { "Error migration from $oldPath copy to $newPath" }
-                        }
-                    }
+                runCatching {
+                    resolveNemessixPasteUserDataDirectory(newPath, oldPaths)
+                }.onFailure { e ->
+                    logger.error(e) { "Error migrating legacy user data to $newPath" }
+                    throw e
                 }
 
                 migrationChecked = true

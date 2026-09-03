@@ -5,6 +5,48 @@ import com.crosspaste.platform.Platform
 import com.crosspaste.utils.getAppEnvUtils
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
+import okio.Path
+import java.io.File
+
+private const val MAC_APP_BUNDLE_SUFFIX = ".app"
+
+private val MAC_RESTART_HELPER_SCRIPT =
+    """
+    while /bin/kill -0 "${'$'}1" 2>/dev/null; do
+        /bin/sleep 0.2
+    done
+    exec /usr/bin/open "${'$'}2"
+    """.trimIndent()
+
+internal fun resolveMacAppBundlePath(appPath: Path): Path {
+    val bundlePath =
+        if (appPath.name == "Contents") {
+            requireNotNull(appPath.parent) { "macOS Contents path has no app bundle parent: $appPath" }
+        } else {
+            appPath
+        }
+    require(bundlePath.name.endsWith(MAC_APP_BUNDLE_SUFFIX, ignoreCase = true)) {
+        "macOS app path is not an app bundle: $appPath"
+    }
+    return bundlePath
+}
+
+internal fun macRestartHelperCommand(
+    pid: Long,
+    appPath: Path,
+): List<String> {
+    require(pid > 0) { "macOS restart PID must be positive: $pid" }
+    val bundlePath = resolveMacAppBundlePath(appPath)
+    return listOf(
+        "/usr/bin/nohup",
+        "/bin/sh",
+        "-c",
+        MAC_RESTART_HELPER_SCRIPT,
+        "nemessixpaste-restart-helper",
+        pid.toString(),
+        bundlePath.toString(),
+    )
+}
 
 class DesktopAppRestartService(
     platform: Platform,
@@ -37,31 +79,23 @@ class MacAppRestartService(
     private val appPathProvider: AppPathProvider,
 ) : AppRestartService {
 
-    companion object {
-        private const val SCRIPT = "start.sh"
-    }
-
     private val logger: KLogger = KotlinLogging.logger {}
 
     override fun restart(exitApplication: () -> Unit) {
         val pid = ProcessHandle.current().pid()
-        val appPath = appPathProvider.pasteAppPath
         val restartLogPath = appPathProvider.resolve("restart.log", AppFileType.LOG)
-        val scriptPath = appPath.resolve("Contents").resolve("bin").resolve(SCRIPT)
-        logger.info { "Restarting app script: $scriptPath\nwith args: $pid" }
-        val command =
-            listOf(
-                "bash",
-                scriptPath.toString(),
-                pid.toString(),
-            )
         runCatching {
+            val bundlePath = resolveMacAppBundlePath(appPathProvider.pasteAppPath)
+            require(bundlePath.toFile().isDirectory) { "macOS app bundle does not exist: $bundlePath" }
+            val command = macRestartHelperCommand(pid, bundlePath)
+            logger.info { "Restarting app bundle: $bundlePath after pid $pid exits" }
             val process =
                 ProcessBuilder(command)
+                    .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                     .redirectOutput(restartLogPath.toFile())
                     .redirectErrorStream(true)
                     .start()
-            logger.info { "restart process pid: ${process.pid()} active: ${process.isAlive}" }
+            logger.info { "restart helper pid: ${process.pid()} active: ${process.isAlive}" }
             exitApplication()
         }.onFailure { e ->
             logger.error(e) { "Failed to restart app" }
@@ -87,7 +121,7 @@ class WindowsAppRestartService(
         // Path to the application's executable file, passed to the restart script
         val exeFilePath =
             appPathProvider.pasteAppExePath
-                .resolve("CrossPaste.exe")
+                .resolve("$AppName.exe")
 
         logger.info { "Restarting app script: $scriptPath\n$exeFilePath\nwith args: $pid" }
         val command =

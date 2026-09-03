@@ -12,7 +12,7 @@ versionProperties.load(
     ),
 )
 
-group = "com.crosspaste"
+group = "com.destroyedteam.nemessixpaste"
 version = versionProperties.getProperty("version")
 
 plugins {

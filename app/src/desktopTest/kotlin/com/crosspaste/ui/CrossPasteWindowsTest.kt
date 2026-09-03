@@ -2,6 +2,8 @@ package com.crosspaste.ui
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class CrossPasteWindowsTest {
 
@@ -45,5 +47,29 @@ class CrossPasteWindowsTest {
         )
 
         assertEquals(emptyList(), actions)
+    }
+
+    @Test
+    fun renamedMacBundle_exposesPermissionRecoveryWhenShortcutPermissionIsMissing() {
+        assertTrue(
+            shouldShowAccessibilityRecoveryOnStartup(
+                isMacos = true,
+                firstLaunch = false,
+                accessibilityPermissions = false,
+            ),
+        )
+    }
+
+    @Test
+    fun startupFallback_doesNotOverrideNormalLaunchPaths() {
+        assertFalse(
+            shouldShowAccessibilityRecoveryOnStartup(true, firstLaunch = true, accessibilityPermissions = false),
+        )
+        assertFalse(
+            shouldShowAccessibilityRecoveryOnStartup(true, firstLaunch = false, accessibilityPermissions = true),
+        )
+        assertFalse(
+            shouldShowAccessibilityRecoveryOnStartup(false, firstLaunch = false, accessibilityPermissions = false),
+        )
     }
 }

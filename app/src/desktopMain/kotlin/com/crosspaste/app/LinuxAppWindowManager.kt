@@ -154,13 +154,14 @@ class LinuxAppWindowManager(
         hideMainWindow()
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger) {
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
         if (windowTrigger == WindowTrigger.SHORTCUT) {
             val xServerTime = lazyShortcutKeysAction.value.event?.`when`
             X11Api.bringToFront(searchWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
         } else {
             X11Api.bringToFront(searchWindow, source = NativeLong(1))
         }
+        return true
     }
 
     override suspend fun focusBubbleWindow() {

@@ -149,7 +149,7 @@ class PickCommand : CliktCommand(name = "pick") {
         } catch (e: CliClientException) {
             if (e.statusCode == 404 && !e.hasServerMessage) {
                 throw CliClientException(
-                    "the running CrossPaste app does not support pick's copy yet; " +
+                    "the running NemessixPaste app does not support pick's copy yet; " +
                         "update (or restart) the app.",
                 )
             }

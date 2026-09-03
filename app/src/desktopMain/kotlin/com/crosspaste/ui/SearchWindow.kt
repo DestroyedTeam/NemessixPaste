@@ -88,8 +88,15 @@ fun SearchWindow(windowIcon: Painter?) {
                 // Selection reset and focus must happen in the same turn. The scroll is a
                 // non-blocking request applied by LazyListState on its next measure pass.
                 pasteSelectionViewModel.resetToTop()
-                appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
-                pasteSelectionViewModel.requestSearchInputFocus()
+                val windowFocusConfirmed = appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
+                if (windowFocusConfirmed) {
+                    // On macOS this is reached only after the owned NSWindow is showing and
+                    // AppKit confirms it is key/active. Requesting Compose focus any earlier
+                    // can be silently discarded during the visible=true peer transition.
+                    pasteSelectionViewModel.requestSearchInputFocus()
+                } else {
+                    logger.warn { "Search window focus was not confirmed; input focus was deferred" }
+                }
             }
             delay(1000.milliseconds)
         }

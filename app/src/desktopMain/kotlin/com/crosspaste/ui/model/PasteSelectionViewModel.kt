@@ -42,11 +42,25 @@ class PasteSelectionViewModel(
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = listOf(0),
+            initialValue = normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size),
         )
 
     private val _uiEvent = MutableSharedFlow<UIEvent>()
     val uiEvent = _uiEvent.asSharedFlow()
+
+    init {
+        // Keep the private navigation source normalized as results are deleted, replaced, or
+        // temporarily emptied. Normalizing only the public derived flow would look correct until
+        // pagination made a formerly out-of-range stale index valid again and moved selection.
+        viewModelScope.launch {
+            searchViewModel.searchResults.collect { results ->
+                val normalized = normalizeSelectedIndexes(_selectedIndexes.value, results.size)
+                if (normalized != _selectedIndexes.value) {
+                    _selectedIndexes.value = normalized
+                }
+            }
+        }
+    }
 
     fun requestPasteListFocus() {
         _focusedElement.value = FocusedElement.PASTE_LIST
@@ -78,6 +92,14 @@ class PasteSelectionViewModel(
 
     fun setFocusedElement(focusedElement: FocusedElement) {
         _focusedElement.value = focusedElement
+    }
+
+    fun restorePasteListFocusAfterInlineEditor() {
+        // Saving a title is asynchronous. Restore recall focus only if the editor still owns
+        // logical focus; a command/search control selected while the save was in flight wins.
+        if (_focusedElement.compareAndSet(FocusedElement.INLINE_EDITOR, FocusedElement.PASTE_LIST)) {
+            viewModelScope.launch { _uiEvent.emit(RequestPasteListFocus) }
+        }
     }
 
     fun initSelectIndex() {
@@ -164,10 +186,18 @@ class PasteSelectionViewModel(
 internal fun normalizeSelectedIndexes(
     indexes: List<Int>,
     resultSize: Int,
-): List<Int> =
-    indexes
-        .filter { it >= 0 && it < resultSize }
-        .ifEmpty { listOf(0) }
+): List<Int> {
+    if (resultSize <= 0) return emptyList()
+
+    val validIndexes = indexes.filter { it in 0..<resultSize }
+    if (validIndexes.isNotEmpty()) return validIndexes
+
+    // If the selected tail item is deleted, keep navigation near that location rather than
+    // jumping all the way back to the newest item. A replacement query/open explicitly calls
+    // initSelectIndex/resetToTop and therefore still starts from the first available result.
+    val nearestRemainingIndex = indexes.lastOrNull()?.coerceIn(0, resultSize - 1) ?: 0
+    return listOf(nearestRemainingIndex)
+}
 
 internal fun selectedPasteDataSnapshot(
     results: List<PasteData>,

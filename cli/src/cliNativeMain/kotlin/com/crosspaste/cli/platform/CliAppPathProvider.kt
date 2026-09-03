@@ -7,6 +7,10 @@ import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.experimental.ExperimentalNativeApi
 
+internal const val LINUX_GUI_LAUNCHER_NAME: String = "nemessixpaste"
+
+internal fun resolveLinuxGuiLaunchTarget(appPath: Path): Path = appPath.resolve("bin").resolve(LINUX_GUI_LAUNCHER_NAME)
+
 /**
  * Provides application paths for the CLI binary, derived from the
  * executable's own location. The CLI ships as application payload
@@ -14,23 +18,23 @@ import kotlin.experimental.ExperimentalNativeApi
  * area of every package and channel.
  *
  * macOS (.app bundle):
- *   CrossPaste.app/                     ← appPath (launch via `open`)
+ *   NemessixPaste.app/                  ← appPath (launch via `open`)
  *     Contents/
  *       Resources/
- *         bin/crosspaste-cli            ← CLI binary (binDir)
- *       MacOS/CrossPaste                ← JVM launcher
+ *         bin/nemessixpaste-cli         ← CLI binary (binDir)
+ *       MacOS/NemessixPaste             ← JVM launcher
  *
- * Linux (deb: /usr/lib/crosspaste; tarball/AppImage: the extracted root):
+ * Linux (deb: /usr/lib/nemessixpaste; tarball/AppImage: the extracted root):
  *   <root>/                             ← appPath
- *     bin/crosspaste                    ← JVM launcher
+ *     bin/nemessixpaste                 ← JVM launcher
  *     lib/app/
- *       bin/crosspaste-cli              ← CLI binary (binDir)
+ *       bin/nemessixpaste-cli           ← CLI binary (binDir)
  *
  * Windows (installed MSIX tree or extracted portable zip):
  *   <root>/                             ← appPath
- *     bin/CrossPaste.exe                ← JVM launcher
+ *     bin/NemessixPaste.exe             ← JVM launcher
  *     app/
- *       bin/crosspaste-cli.exe          ← CLI binary (binDir)
+ *       bin/nemessixpaste-cli.exe       ← CLI binary (binDir)
  */
 class CliAppPathProvider {
 
@@ -57,7 +61,7 @@ class CliAppPathProvider {
             return current
         }
         return when (os) {
-            // Resources/bin/ → Resources/ → Contents/ → CrossPaste.app/
+            // Resources/bin/ → Resources/ → Contents/ → NemessixPaste.app/
             OsFamilyCompat.MACOSX -> up(binDir, 3)
             // lib/app/bin/ → lib/app/ → lib/ → <root>/
             OsFamilyCompat.LINUX -> up(binDir, 3)
@@ -73,8 +77,8 @@ class CliAppPathProvider {
     fun resolveGuiLaunchTarget(): Path =
         when (getPlatformOsFamily()) {
             OsFamilyCompat.MACOSX -> appPath
-            OsFamilyCompat.LINUX -> appPath.resolve("bin/crosspaste")
-            OsFamilyCompat.WINDOWS -> appPath.resolve("bin/CrossPaste.exe")
+            OsFamilyCompat.LINUX -> resolveLinuxGuiLaunchTarget(appPath)
+            OsFamilyCompat.WINDOWS -> appPath.resolve("bin/NemessixPaste.exe")
         }
 }
 

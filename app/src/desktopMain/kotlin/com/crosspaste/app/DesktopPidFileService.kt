@@ -15,7 +15,7 @@ class DesktopPidFileService(
     companion object {
         // The Windows native messaging bridge script locates this file via %~dp0,
         // so it must stay in the same directory as the script (pasteUserPath).
-        const val PID_FILE_NAME = "crosspaste.pid"
+        const val PID_FILE_NAME = "nemessixpaste.pid"
     }
 
     val pidFilePath: Path

@@ -46,6 +46,8 @@ class DesktopRtfTypePluginFidelityTest {
                 byteArrayOf(0xE8.toByte()) +
                 "}".encodeToByteArray()
         val UTF8_RTF_BYTES = "{\\rtf1\\ansi valid UTF-8 你好}".encodeToByteArray()
+        val WHITESPACE_RTF_BYTES =
+            "\t \r\n{\\rtf1\\ansi\\deff0 code\\tab  value\\line\\line end}\r\n \t".encodeToByteArray()
 
         const val EDITED_RTF = "{\\rtf1\\ansi edited}"
         const val LEGACY_RTF = "{\\rtf1\\ansi legacy-你好}"
@@ -125,6 +127,19 @@ class DesktopRtfTypePluginFidelityTest {
             assertEquals(codecsUtils.hash(UTF8_RTF_BYTES), captured.hash)
             assertEquals(UTF8_RTF_BYTES.size.toLong(), captured.size)
             assertContentEquals(UTF8_RTF_BYTES, produceRtfBytes(plugin, captured))
+        }
+
+    @Test
+    fun `RTF capture storage and paste-back preserve CRLF tabs blank lines and edge whitespace`() =
+        runTest {
+            val plugin = DesktopRtfTypePlugin()
+
+            val captured = captureRtf(plugin, WHITESPACE_RTF_BYTES)
+            val restored = assertIs<RtfPasteItem>(PasteItem.fromStoredJson(captured.toStoredJson()))
+
+            assertContentEquals(WHITESPACE_RTF_BYTES, captured.rtf.encodeToByteArray())
+            assertContentEquals(WHITESPACE_RTF_BYTES, restored.rtf.encodeToByteArray())
+            assertContentEquals(WHITESPACE_RTF_BYTES, produceRtfBytes(plugin, restored))
         }
 
     @Test

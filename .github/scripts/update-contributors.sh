@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="${1:-CrossPaste/crosspaste-desktop}"
+REPO="${1:-DestroyedTeam/NemessixPaste}"
 cd "$(dirname "$0")/../.."
 
 html=""

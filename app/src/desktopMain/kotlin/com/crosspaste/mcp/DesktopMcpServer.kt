@@ -30,7 +30,7 @@ class DesktopMcpServer(
                     Server(
                         serverInfo =
                             Implementation(
-                                name = "crosspaste-mcp-server",
+                                name = "nemessixpaste-mcp-server",
                                 version = "1.0.0",
                             ),
                         options =

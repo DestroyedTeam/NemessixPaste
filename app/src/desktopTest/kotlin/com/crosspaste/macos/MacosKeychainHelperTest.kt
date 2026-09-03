@@ -14,14 +14,15 @@ class MacosKeychainHelperTest {
         val platform = getPlatformUtils().platform
         assumeTrue(platform.isMacos(), "Test requires macOS")
 
-        MacosKeychainHelper.setPassword("com.crosspaste", "test", "test")
-        var password = MacosKeychainHelper.getPassword("com.crosspaste", "test")
+        val service = "com.destroyedteam.nemessixpaste.test"
+        MacosKeychainHelper.setPassword(service, "test", "test")
+        var password = MacosKeychainHelper.getPassword(service, "test")
         assertEquals("test", password)
-        MacosKeychainHelper.updatePassword("com.crosspaste", "test", "test1")
-        password = MacosKeychainHelper.getPassword("com.crosspaste", "test")
+        MacosKeychainHelper.updatePassword(service, "test", "test1")
+        password = MacosKeychainHelper.getPassword(service, "test")
         assertEquals("test1", password)
-        assertTrue(MacosKeychainHelper.deletePassword("com.crosspaste", "test"))
-        val password1 = MacosKeychainHelper.getPassword("com.crosspaste", "test")
+        assertTrue(MacosKeychainHelper.deletePassword(service, "test"))
+        val password1 = MacosKeychainHelper.getPassword(service, "test")
         assertEquals(null, password1)
     }
 }

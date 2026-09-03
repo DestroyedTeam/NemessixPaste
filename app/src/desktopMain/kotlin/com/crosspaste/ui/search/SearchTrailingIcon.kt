@@ -48,7 +48,6 @@ import com.crosspaste.ui.search.side.SearchShelfCommandGeometry
 import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUIFont.getFontWidth
 import com.crosspaste.ui.theme.AppUISize.small3X
-import com.crosspaste.ui.theme.AppUISize.tiny
 import com.crosspaste.ui.theme.AppUISize.tiny2X
 import com.crosspaste.ui.theme.AppUISize.tiny2XRoundedCornerShape
 import com.crosspaste.ui.theme.AppUISize.tiny3X
@@ -127,7 +126,7 @@ fun SearchTrailingIcon() {
             )
         }
 
-        Spacer(modifier = Modifier.width(tiny))
+        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.sortToTypeGap))
 
         OutlinedButton(
             onClick = {

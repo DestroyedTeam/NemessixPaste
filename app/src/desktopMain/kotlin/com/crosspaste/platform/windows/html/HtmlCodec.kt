@@ -6,7 +6,6 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.util.Arrays
 import java.util.Locale
 
 internal enum class EHTMLReadMode {
@@ -294,37 +293,7 @@ internal class HTMLCodec(
         private fun toPaddedString(
             n: Int,
             width: Int = PADDED_WIDTH,
-        ): String {
-            var string = "" + n
-            val len = string.length
-            if (n >= 0 && len < width) {
-                val array = CharArray(width - len)
-                Arrays.fill(array, '0')
-                string = String(array) + string
-            }
-            return string
-        }
-
-        private fun replaceFromIndex(
-            input: String,
-            index: Int,
-            oldValue: String = "\n",
-            newValue: String = "",
-        ): String {
-            // Check if the index is within the string's range
-            if (index !in 0..input.length) {
-                throw IllegalArgumentException("Index out of bounds")
-            }
-
-            // Extract the substring from the given index to the end of the string
-            val substring = input.substring(index)
-
-            // Perform the replacement in the extracted substring
-            val replacedSubstring = substring.replace(oldValue, newValue)
-
-            // Concatenate the original part of the string (before the index) with the replaced substring
-            return input.substring(0, index) + replacedSubstring
-        }
+        ): String = n.toString().padStart(width, '0')
 
         /**
          * convertToHTMLFormat adds the MS HTML clipboard header to byte array that
@@ -354,33 +323,30 @@ internal class HTMLCodec(
          * are vailid too.
          </HTML></HTML></HTML></HTML></HTML></HTML> */
         fun convertToHTMLFormat(html: String): ByteArray {
-            // Calculate section offsets
+            // CF_HTML offsets are byte offsets into UTF-8, not String character offsets. Keep the
+            // caller's HTML bytes entirely opaque: line-ending conversion, pretty-printing, or
+            // trimming here changes code blocks and other whitespace-sensitive rich content.
+            val htmlBytes = html.encodeToByteArray()
+            val upperHtml = html.uppercase(Locale.ROOT)
             var htmlPrefix = ""
             var htmlSuffix = ""
 
-            // we have extend the fragment to full HTML document correctly
-            // to avoid HTML and BODY tags doubling
-            var stContext: String = html
-            val stUpContext: String = stContext.uppercase(Locale.getDefault())
-
-            val htmlIndex = stUpContext.indexOf("<HTML")
-            if (-1 == htmlIndex) {
+            // Extend a fragment to a full document without changing the fragment itself.
+            if (!upperHtml.contains("<HTML")) {
                 htmlPrefix = "<HTML>"
                 htmlSuffix = "</HTML>"
-                if (-1 == stUpContext.indexOf("<BODY")) {
+                if (!upperHtml.contains("<BODY")) {
                     htmlPrefix += "<BODY>"
                     htmlSuffix = "</BODY>$htmlSuffix"
                 }
-            } else {
-                // Eliminate line breaks in html to avoid lag in word copy
-                stContext = replaceFromIndex(stContext, htmlIndex)
             }
 
-            val bytes = stContext.encodeToByteArray()
-
-            val searchStartFragment = kmpSearch(bytes, START_FRAGMENT_CMT.encodeToByteArray())
-
-            val searchEndFragment = kmpSearch(bytes, END_FRAGMENT_CMT.encodeToByteArray())
+            val htmlPrefixBytes = htmlPrefix.encodeToByteArray()
+            val htmlSuffixBytes = htmlSuffix.encodeToByteArray()
+            val startFragmentMarkerBytes = START_FRAGMENT_CMT.encodeToByteArray()
+            val endFragmentMarkerBytes = END_FRAGMENT_CMT.encodeToByteArray()
+            val startFragmentMarker = kmpSearch(htmlBytes, startFragmentMarkerBytes)
+            val endFragmentMarker = kmpSearch(htmlBytes, endFragmentMarkerBytes)
 
             val stBaseUrl = DEF_SOURCE_URL
             val nStartHTML =
@@ -393,22 +359,22 @@ internal class HTMLCodec(
                         SOURCE_URL.length + stBaseUrl.length + EOLN.length
                 )
 
-            val startFragment =
-                if (searchStartFragment > 0) {
-                    searchStartFragment + START_FRAGMENT_CMT.length
+            val fragmentStartInHtml =
+                if (startFragmentMarker >= 0) {
+                    startFragmentMarker + startFragmentMarkerBytes.size
                 } else {
                     0
                 }
-
-            val nStartFragment = nStartHTML + htmlPrefix.length + startFragment
-            val nEndFragment =
-                if (searchEndFragment > 0) {
-                    nStartHTML + htmlPrefix.length + searchEndFragment
+            val fragmentEndInHtml =
+                if (endFragmentMarker >= fragmentStartInHtml) {
+                    endFragmentMarker
                 } else {
-                    nStartFragment + bytes.size - 1
+                    htmlBytes.size
                 }
 
-            val nEndHTML = nEndFragment + htmlSuffix.length
+            val nStartFragment = nStartHTML + htmlPrefixBytes.size + fragmentStartInHtml
+            val nEndFragment = nStartHTML + htmlPrefixBytes.size + fragmentEndInHtml
+            val nEndHTML = nStartHTML + htmlPrefixBytes.size + htmlBytes.size + htmlSuffixBytes.size
 
             val header =
                 StringBuilder(
@@ -440,43 +406,14 @@ internal class HTMLCodec(
             header.append(stBaseUrl)
             header.append(EOLN)
 
-            // HTML
-            header.append(htmlPrefix)
+            val headerBytes = header.toString().encodeToByteArray()
+            check(headerBytes.size == nStartHTML) { "CF_HTML header byte count changed unexpectedly" }
 
-            var headerBytes: ByteArray? = null
-            var trailerBytes: ByteArray? = null
-
-            runCatching {
-                headerBytes = header.toString().encodeToByteArray()
-                trailerBytes = htmlSuffix.encodeToByteArray()
-            }
-
-            val retval =
-                ByteArray(
-                    (
-                        headerBytes!!.size + bytes.size +
-                            trailerBytes!!.size
-                    ),
-                )
-
-            System.arraycopy(headerBytes, 0, retval, 0, headerBytes.size)
-            System.arraycopy(
-                bytes,
-                0,
-                retval,
-                headerBytes.size,
-                bytes.size - 1,
-            )
-            System.arraycopy(
-                trailerBytes,
-                0,
-                retval,
-                headerBytes.size + bytes.size - 1,
-                trailerBytes.size,
-            )
-            retval[retval.size - 1] = 0
-
-            return retval
+            // Do not append a NUL here. The value is returned to AWT as a String and its Windows
+            // native text bridge owns native termination. Adding one at this layer would make a
+            // U+0000 part of the Java payload; the old byte-array port also dropped the final real
+            // HTML byte because it incorrectly assumed its input was already NUL-terminated.
+            return headerBytes + htmlPrefixBytes + htmlBytes + htmlSuffixBytes
         }
 
         // InputStreamReader uses an 8K buffer. The size is not customizable.

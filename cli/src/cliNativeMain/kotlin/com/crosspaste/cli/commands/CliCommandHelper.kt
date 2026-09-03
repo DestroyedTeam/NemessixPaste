@@ -25,7 +25,7 @@ import kotlin.experimental.ExperimentalNativeApi
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
-/** Scripts can rely on this exit code to mean "CrossPaste is not running". */
+/** Scripts can rely on this exit code to mean "NemessixPaste is not running". */
 const val EXIT_CODE_APP_NOT_RUNNING = 3
 
 /** Invalid arguments or options (Clikt usage errors are remapped to this in main). */
@@ -125,10 +125,10 @@ private suspend fun CliktCommand.ensureAppRunning(readinessChecker: AppReadiness
     when (readinessChecker.probe()) {
         AppLiveness.RUNNING -> Unit
         AppLiveness.STARTING -> {
-            echo("CrossPaste is starting; waiting for it to become ready...", err = true)
+            echo("NemessixPaste is starting; waiting for it to become ready...", err = true)
             if (!readinessChecker.waitForAppReady()) {
                 echo(
-                    "Error: Timed out waiting for CrossPaste to become ready. " +
+                    "Error: Timed out waiting for NemessixPaste to become ready. " +
                         "Please check the application manually.",
                     err = true,
                 )
@@ -152,7 +152,7 @@ private suspend fun CliktCommand.startApp(readinessChecker: AppReadinessChecker)
     // (usually a dev instance via `./gradlew app:run`) must be started by hand.
     userDataDirOverride()?.let { override ->
         echo(
-            "Error: CrossPaste is not running at $override " +
+            "Error: NemessixPaste is not running at $override " +
                 "(set via ${NativePlatformPathProvider.USER_DATA_DIR_ENV}). " +
                 "Start that instance yourself, e.g. './gradlew app:run' for a dev build.",
             err = true,
@@ -182,19 +182,19 @@ private fun CliktCommand.consentToStart(headless: Boolean): Boolean =
     when (currentContext.findObject<CliContext>()?.autoStart) {
         true -> true
         false -> {
-            echo("Error: CrossPaste is not running.", err = true)
+            echo("Error: NemessixPaste is not running.", err = true)
             false
         }
         null -> {
             if (terminal.terminalInfo.inputInteractive) {
                 val confirmed = promptStartConfirmation(headless)
                 if (!confirmed) {
-                    echo("Error: CrossPaste is not running.", err = true)
+                    echo("Error: NemessixPaste is not running.", err = true)
                 }
                 confirmed
             } else {
                 echo(
-                    "Error: CrossPaste is not running. " +
+                    "Error: NemessixPaste is not running. " +
                         "Use '$cliCommandName --start <command>' to launch it automatically.",
                     err = true,
                 )
@@ -211,9 +211,9 @@ private fun CliktCommand.consentToStart(headless: Boolean): Boolean =
 private fun CliktCommand.promptStartConfirmation(headless: Boolean): Boolean {
     val prompt =
         if (headless) {
-            "CrossPaste is not running. Start the headless daemon now? [Y/n]: "
+            "NemessixPaste is not running. Start the headless daemon now? [Y/n]: "
         } else {
-            "CrossPaste is not running. Start it now? [Y/n]: "
+            "NemessixPaste is not running. Start it now? [Y/n]: "
         }
     while (true) {
         echo(prompt, trailingNewline = false, err = true)
@@ -233,7 +233,7 @@ private fun CliktCommand.promptStartConfirmation(headless: Boolean): Boolean {
  */
 internal fun CliktCommand.noteDevEndpointIfActive(configReader: CliConfigReader): Boolean {
     if (!configReader.devEndpointActive) return false
-    echo("Note: talking to a dev CrossPaste instance (./gradlew app:run).", err = true)
+    echo("Note: talking to a dev NemessixPaste instance (./gradlew app:run).", err = true)
     return true
 }
 

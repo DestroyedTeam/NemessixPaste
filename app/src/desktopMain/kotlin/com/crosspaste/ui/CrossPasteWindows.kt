@@ -7,8 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.window.ApplicationScope
-import com.crosspaste.app.AppLaunchState
 import com.crosspaste.app.DesktopAppLaunch
+import com.crosspaste.app.DesktopAppLaunchState
 import com.crosspaste.app.DesktopAppWindowManager
 import com.crosspaste.app.WindowTrigger
 import com.crosspaste.app.generated.resources.Res
@@ -31,6 +31,12 @@ internal fun handleFirstLaunch(
     }
 }
 
+internal fun shouldShowAccessibilityRecoveryOnStartup(
+    isMacos: Boolean,
+    firstLaunch: Boolean,
+    accessibilityPermissions: Boolean,
+): Boolean = isMacos && !firstLaunch && !accessibilityPermissions
+
 @Composable
 fun ApplicationScope.CrossPasteWindows(exiting: Boolean) {
     val platform = koinInject<Platform>()
@@ -52,7 +58,7 @@ fun ApplicationScope.CrossPasteWindows(exiting: Boolean) {
     }
 
     val appLaunch = koinInject<DesktopAppLaunch>()
-    val appLaunchState = koinInject<AppLaunchState>()
+    val appLaunchState = koinInject<DesktopAppLaunchState>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
 
     LaunchedEffect(Unit) {
@@ -66,6 +72,19 @@ fun ApplicationScope.CrossPasteWindows(exiting: Boolean) {
                 appLaunch.setFirstLaunchCompleted(true)
             },
         )
+        // A renamed macOS bundle does not inherit the original app's Accessibility
+        // grant. Open the main window, where the permission dialog lives, rather
+        // than exposing a search shelf whose global shortcut cannot yet work.
+        if (
+            shouldShowAccessibilityRecoveryOnStartup(
+                isMacos = isMacos,
+                firstLaunch = appLaunchState.firstLaunch,
+                accessibilityPermissions = appLaunchState.accessibilityPermissions,
+            )
+        ) {
+            appWindowManager.saveCurrentActiveAppInfo()
+            appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+        }
     }
 
     MainWindow(windowIcon)

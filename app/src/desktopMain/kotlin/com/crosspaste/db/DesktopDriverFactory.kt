@@ -30,7 +30,7 @@ class DesktopDriverFactory(
                 maximumPoolSize = 10
                 minimumIdle = 2
                 isAutoCommit = true
-                poolName = "CrossPastePool"
+                poolName = "NemessixPastePool"
 
                 // Pragmas must go through connection properties (sqlite-jdbc's
                 // SQLiteConfig): a multi-statement connectionInitSql silently

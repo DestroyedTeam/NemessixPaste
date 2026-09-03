@@ -15,7 +15,6 @@ import com.crosspaste.ui.theme.AppUISize.medium
 import com.crosspaste.ui.theme.AppUISize.small3X
 import com.crosspaste.ui.theme.AppUISize.xxLarge
 import com.crosspaste.utils.GlobalCoroutineScope.ioCoroutineDispatcher
-import com.crosspaste.utils.contains
 import com.github.kwhat.jnativehook.mouse.NativeMouseEvent
 import com.github.kwhat.jnativehook.mouse.NativeMouseListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,8 +24,35 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
+import java.awt.Insets
+import java.awt.MouseInfo
 import java.awt.Point
+import java.awt.Rectangle
 import java.awt.Toolkit
+import com.crosspaste.utils.contains as containsNativePoint
+
+internal fun usableScreenBounds(
+    screenBounds: Rectangle,
+    insets: Insets,
+): Rectangle =
+    Rectangle(
+        screenBounds.x + insets.left,
+        screenBounds.y + insets.top,
+        (screenBounds.width - insets.left - insets.right).coerceAtLeast(1),
+        (screenBounds.height - insets.top - insets.bottom).coerceAtLeast(1),
+    )
+
+internal fun searchShelfBounds(
+    usableBounds: Rectangle,
+    height: Int,
+    init: Boolean,
+): Rectangle =
+    Rectangle(
+        usableBounds.x,
+        if (init) usableBounds.y + usableBounds.height else usableBounds.y + usableBounds.height - height,
+        usableBounds.width,
+        height,
+    )
 
 class DesktopAppSize(
     private val platform: Platform,
@@ -205,12 +231,17 @@ class DesktopAppSize(
 
     override fun getGraphicsDevice(): GraphicsDevice {
         val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
-        val bounds = ge.defaultScreenDevice.defaultConfiguration.bounds
         val scDevices = ge.screenDevices
+        val pointerLocation = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
 
-        return point?.let {
+        pointerLocation?.let { pointer ->
+            scDevices.firstOrNull { device -> device.defaultConfiguration.bounds.contains(pointer) }?.let { return it }
+        }
+
+        val bounds = ge.defaultScreenDevice.defaultConfiguration.bounds
+        return point?.let { nativePoint ->
             scDevices.firstOrNull { device ->
-                device.contains(it, bounds.x, bounds.y)
+                device.containsNativePoint(nativePoint, bounds.x, bounds.y)
             }
         } ?: ge.defaultScreenDevice
     }
@@ -248,19 +279,27 @@ class DesktopAppSize(
 
     override fun getSearchWindowState(init: Boolean): WindowState {
         val graphicsDevice = getGraphicsDevice()
-        val bounds = graphicsDevice.defaultConfiguration.bounds
-        val sideSearchWindowHeight = _appSizeValue.value.sideSearchWindowHeight
-        val x = bounds.x.dp
-        val y =
-            if (init) {
-                bounds.y.dp + bounds.height.dp
-            } else {
-                bounds.y.dp + bounds.height.dp - sideSearchWindowHeight
-            }
+        val configuration = graphicsDevice.defaultConfiguration
+        val screenBounds = configuration.bounds
+        val insets =
+            runCatching {
+                Toolkit.getDefaultToolkit().getScreenInsets(configuration)
+            }.getOrDefault(
+                Insets(0, 0, 0, 0),
+            )
+        val sideSearchWindowHeight =
+            _appSizeValue.value.sideSearchWindowHeight.value
+                .toInt()
+        val bounds =
+            searchShelfBounds(
+                usableScreenBounds(screenBounds, insets),
+                sideSearchWindowHeight,
+                init,
+            )
         return WindowState(
             placement = WindowPlacement.Floating,
-            position = WindowPosition(x, y),
-            size = DpSize(width = bounds.width.dp, height = sideSearchWindowHeight),
+            position = WindowPosition(bounds.x.dp, bounds.y.dp),
+            size = DpSize(width = bounds.width.dp, height = bounds.height.dp),
         )
     }
 

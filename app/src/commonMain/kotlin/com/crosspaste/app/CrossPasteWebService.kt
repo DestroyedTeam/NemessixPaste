@@ -33,8 +33,9 @@ class CrossPasteWebService(
     private var localePathMap: Map<String, String> = ConcurrentMap()
 
     suspend fun refresh() {
+        val localizedWebBaseUrl = appUrls.localizedWebBaseUrl ?: return
         runCatching {
-            val metaUrl = "${appUrls.homeUrl}/api/meta.json"
+            val metaUrl = "${localizedWebBaseUrl.trimEnd('/')}/api/meta.json"
             resourcesClient
                 .request(metaUrl)
                 .getOrNull()
@@ -53,8 +54,9 @@ class CrossPasteWebService(
         language: String,
         path: String = "",
     ): String {
+        val localizedWebBaseUrl = appUrls.localizedWebBaseUrl ?: return appUrls.homeUrl
         val localePath = resolveLocalePath(language)
-        return "${appUrls.homeUrl}$localePath$path"
+        return "${localizedWebBaseUrl.trimEnd('/')}$localePath$path"
     }
 
     private fun resolveLocalePath(language: String): String {

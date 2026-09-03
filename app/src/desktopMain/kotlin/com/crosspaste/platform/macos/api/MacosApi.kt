@@ -81,6 +81,15 @@ interface MacosApi : Library {
         isDark: Boolean,
     )
 
+    /**
+     * Orders and focuses a specific NSWindow, returning the observed AppKit
+     * visibility/key/application-active bit mask after the operation.
+     */
+    fun bringWindowToFront(
+        windowPtr: Pointer?,
+        showDockIcon: Int,
+    ): Int
+
     // showDockIcon is an Int (0/1) rather than Boolean: JNA marshals Java boolean
     // as a 32-bit -1 for true, which does not match Swift's zero-extended i1 Bool ABI
     fun bringToFront(

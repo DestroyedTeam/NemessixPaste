@@ -65,7 +65,7 @@ class WindowsLazyClipboard : AutoCloseable {
                     user32.CreateWindowEx(
                         0,
                         "STATIC",
-                        "CrossPasteLazyClipboard",
+                        "NemessixPasteLazyClipboard",
                         0,
                         0,
                         0,
@@ -86,8 +86,8 @@ class WindowsLazyClipboard : AutoCloseable {
 
                 user32.SetWindowLongPtr(hwnd, User32.GWL_WNDPROC, wndProc)
 
-                crossPasteFormatId = user32.RegisterClipboardFormatA("CrossPaste")
-                logger.info { "Registered CrossPaste clipboard format: $crossPasteFormatId" }
+                crossPasteFormatId = user32.RegisterClipboardFormatA("NemessixPaste")
+                logger.info { "Registered NemessixPaste clipboard format: $crossPasteFormatId" }
 
                 ready.complete(Unit)
 

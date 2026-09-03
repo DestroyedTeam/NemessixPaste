@@ -26,7 +26,9 @@ abstract class GuidePasteDataService(
 ) {
 
     companion object {
-        const val CROSSPASTE_GUIDE = "CrossPaste Guide"
+        const val NEMESSIXPASTE_GUIDE = "NemessixPaste Guide"
+        const val LEGACY_CROSSPASTE_GUIDE = "CrossPaste Guide"
+        const val NEMESSIXPASTE_GITHUB_URL = "https://github.com/DestroyedTeam/NemessixPaste"
     }
 
     private val codecsUtils = getCodecsUtils()
@@ -50,7 +52,9 @@ abstract class GuidePasteDataService(
     private fun getGuideIndexFromJson(jsonObject: JsonObject): Int? = jsonObject["guideIndex"]?.jsonPrimitive?.int
 
     suspend fun updateData() {
-        val pasteDataList = pasteDao.searchBySource(CROSSPASTE_GUIDE)
+        val pasteDataList =
+            listOf(NEMESSIXPASTE_GUIDE, LEGACY_CROSSPASTE_GUIDE)
+                .flatMap { pasteDao.searchBySource(it) }
         if (pasteDataList.isNotEmpty()) {
             pasteDataList.forEach { pasteData ->
                 pasteData.pasteAppearItem?.let { pasteItem ->
@@ -79,9 +83,8 @@ abstract class GuidePasteDataService(
         val extraInfo = buildJson(index)
 
         return if (index == 5) {
-            val githubUrl = "https://github.com/CrossPaste/crosspaste-desktop"
             createUrlPasteItem(
-                url = githubUrl,
+                url = NEMESSIXPASTE_GITHUB_URL,
                 extraInfo = extraInfo,
             )
         } else {
@@ -95,7 +98,7 @@ abstract class GuidePasteDataService(
 
     private fun getGuidePasteData(index: Int): PasteData =
         if (index == 5) {
-            val githubUrl = "https://github.com/CrossPaste/crosspaste-desktop"
+            val githubUrl = NEMESSIXPASTE_GITHUB_URL
             val githubUrlBytes = githubUrl.encodeToByteArray()
             val githubUrlHash = codecsUtils.hash(githubUrlBytes)
             val githubUrlSize = githubUrlBytes.size.toLong()
@@ -105,7 +108,7 @@ abstract class GuidePasteDataService(
                 pasteAppearItem = getGuidePasteItem(index),
                 pasteCollection = PasteCollection(listOf()),
                 pasteType = PasteType.URL_TYPE.type,
-                source = CROSSPASTE_GUIDE,
+                source = NEMESSIXPASTE_GUIDE,
                 size = githubUrlSize,
                 hash = githubUrlHash,
                 pasteState = PasteState.LOADED,
@@ -122,7 +125,7 @@ abstract class GuidePasteDataService(
                 pasteAppearItem = getGuidePasteItem(index),
                 pasteCollection = PasteCollection(listOf()),
                 pasteType = PasteType.TEXT_TYPE.type,
-                source = CROSSPASTE_GUIDE,
+                source = NEMESSIXPASTE_GUIDE,
                 size = size,
                 hash = hash,
                 pasteState = PasteState.LOADED,

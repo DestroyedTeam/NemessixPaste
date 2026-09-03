@@ -18,7 +18,7 @@ versionProperties.load(
     ),
 )
 
-group = "com.crosspaste"
+group = "com.destroyedteam.nemessixpaste"
 version = versionProperties.getProperty("version")
 
 plugins {
@@ -109,7 +109,7 @@ kotlin {
         target.binaries {
             executable {
                 entryPoint = "com.crosspaste.cli.main"
-                baseName = "crosspaste-cli"
+                baseName = "nemessixpaste-cli"
                 allowMultipleDefinition?.let { linkerOpts(it) }
             }
             // The test binary needs the same Clikt duplicate-symbol workaround;
@@ -267,7 +267,7 @@ hostNativeTarget
         }
     }
 
-// Collects release executables under cli/dist/<target>/crosspaste-cli(.exe),
+// Collects release executables under cli/dist/<target>/nemessixpaste-cli(.exe),
 // the layout the packaging pipeline (Conveyor + release workflow) consumes.
 kotlin.targets.withType<KotlinNativeTarget>().forEach { target ->
     val capitalizedName = target.name.replaceFirstChar { it.uppercase() }
@@ -278,7 +278,7 @@ kotlin.targets.withType<KotlinNativeTarget>().forEach { target ->
         dependsOn(executable.linkTaskProvider)
         from(executable.outputFile)
         into(layout.projectDirectory.dir("dist/${target.name}"))
-        // Kotlin/Native emits crosspaste-cli.kexe on POSIX targets;
+        // Kotlin/Native emits nemessixpaste-cli.kexe on POSIX targets;
         // ship it under the bare command name (mingw keeps .exe)
         rename { name -> name.removeSuffix(".kexe") }
     }

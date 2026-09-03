@@ -20,7 +20,7 @@ versionProperties.load(
             .toFile(),
     ),
 )
-group = "com.crosspaste"
+group = "com.destroyedteam.nemessixpaste"
 version = versionProperties.getProperty("version")
 
 plugins {
@@ -319,7 +319,7 @@ private fun initJvmArgs(
         jvmArgs(
             arrayOf(
                 "-Dapple.awt.enableTemplateImages=true",
-                "-Dmac.bundleID=com.crosspaste.mac",
+                "-Dmac.bundleID=com.destroyedteam.nemessixpaste",
             ),
         )
     }
@@ -331,6 +331,13 @@ private fun initJvmArgs(
 
 tasks.withType<ComposeHotRun>().configureEach {
     initJvmArgs(this::jvmArgs)
+}
+
+// Keep the generated Kotlin resource namespace stable while the Gradle/Maven
+// product group moves to the fork-owned identity. It is an internal source API,
+// not an installed application identifier.
+compose.resources {
+    packageOfResClass = "com.crosspaste.app.generated.resources"
 }
 
 compose.desktop {
@@ -464,13 +471,28 @@ compose.desktop {
         nativeDistributions {
 
             appResourcesRootDir = project.layout.projectDirectory.dir("resources")
-            packageName = "crosspaste"
+            packageName = "NemessixPaste"
             packageVersion = version.toString()
 
             // If we want to use arthas attach application in production environment,
             // we need to use
             // includeAllModules = true
-            modules("jdk.charsets", "java.net.http")
+            // Compose's static module analysis misses classes reached through
+            // JDBC/Hikari at runtime (notably javax.naming.NamingException).
+            // Keep this list aligned with :app:suggestRuntimeModules and add
+            // java.naming explicitly so a packaged app can initialize its DB.
+            modules(
+                "java.instrument",
+                "java.management",
+                "java.naming",
+                "java.net.http",
+                "java.sql",
+                "jdk.charsets",
+                "jdk.javadoc",
+                "jdk.jfr",
+                "jdk.security.auth",
+                "jdk.unsupported",
+            )
 
             val appEnv = project.findProperty("appEnv")?.toString() ?: "DEVELOPMENT"
 
@@ -504,13 +526,13 @@ compose.desktop {
                 targetFormats(TargetFormat.Dmg)
 
                 macOS {
-                    bundleID = "com.crosspaste.mac"
+                    bundleID = "com.destroyedteam.nemessixpaste"
                     appCategory = "public.app-category.utilities"
                     infoPlist {
-                        dockName = "CrossPaste"
+                        dockName = "NemessixPaste"
                         extraKeysRawXml = """
                         <key>LSUIElement</key>
-                        <string>true</string>
+                        <true/>
                         <key>NSAccessibilityUsageDescription</key>
                         <string>This application needs accessibility permissions to enhance your interaction with the system.</string>
                         <key>LSMinimumSystemVersion</key>
@@ -564,8 +586,6 @@ compose.desktop {
             if (os.isLinux || buildFullPlatform) {
                 linux {
                     targetFormats(TargetFormat.Deb)
-
-                    modules("jdk.security.auth")
 
                     val architecture = System.getProperty("os.arch")
 

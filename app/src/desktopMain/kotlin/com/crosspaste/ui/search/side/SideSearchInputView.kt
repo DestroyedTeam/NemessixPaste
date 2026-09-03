@@ -2,18 +2,17 @@ package com.crosspaste.ui.search.side
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults.iconButtonColors
@@ -35,21 +34,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
@@ -58,11 +48,11 @@ import com.composables.icons.materialsymbols.rounded.Settings
 import com.crosspaste.app.DesktopAppWindowManager
 import com.crosspaste.app.WindowTrigger
 import com.crosspaste.i18n.GlobalCopywriter
+import com.crosspaste.platform.Platform
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.LocalSearchWindowInfoState
 import com.crosspaste.ui.NavigationManager
 import com.crosspaste.ui.Settings
-import com.crosspaste.ui.base.CrossPasteLogoView
 import com.crosspaste.ui.base.CustomTextField
 import com.crosspaste.ui.base.GeneralIconButton
 import com.crosspaste.ui.model.FocusedElement
@@ -72,63 +62,150 @@ import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.model.RequestSearchInputFocus
 import com.crosspaste.ui.search.SearchTrailingIcon
 import com.crosspaste.ui.theme.AppUIColors
-import com.crosspaste.ui.theme.AppUISize.large2X
 import com.crosspaste.ui.theme.AppUISize.small
-import com.crosspaste.ui.theme.AppUISize.small2X
-import com.crosspaste.ui.theme.AppUISize.tiny
-import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import com.crosspaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-internal object SearchShelfCommandGeometry {
-    val brandSlotWidth: Dp = 252.dp
-    val brandLeading: Dp = 24.dp
-    val destinationWidth: Dp = 126.dp
-    val destinationHeight: Dp = 26.dp
-    val destinationToSearchGap: Dp = 24.dp
-    val searchWidth: Dp = 470.dp
-    val searchToFiltersGap: Dp = 20.dp
-    val filterGap: Dp = 8.dp
-    val sortWidth: Dp = 92.dp
-    val typeWidth: Dp = 66.dp
-    val tagWidth: Dp = 62.dp
-    val settingsSize: Dp = 28.dp
-    val settingsToStatusGap: Dp = 12.dp
-    val statusWidth: Dp = 116.dp
-    val statusToHintGap: Dp = 26.dp
-    val trailingPadding: Dp = 24.dp
-
-    val searchStart: Dp = brandSlotWidth + destinationWidth + destinationToSearchGap
-    val sortStart: Dp = searchStart + searchWidth + searchToFiltersGap
-    val typeStart: Dp = sortStart + sortWidth + filterGap
-    val tagStart: Dp = typeStart + typeWidth + filterGap
-    val settingsStart: Dp = tagStart + tagWidth + filterGap
-    val statusStart: Dp = settingsStart + settingsSize + settingsToStatusGap
-    val hintStart: Dp = statusStart + statusWidth + statusToHintGap
+internal enum class SearchShelfCommandWidthClass {
+    COMPACT,
+    REGULAR,
+    WIDE,
 }
 
+internal data class SearchShelfCommandLayout(
+    val widthClass: SearchShelfCommandWidthClass,
+    val horizontalPadding: Dp,
+    val searchMinWidth: Dp,
+    val searchMaxWidth: Dp,
+    val showDestination: Boolean,
+    val showHint: Boolean,
+)
+
+internal object SearchShelfCommandGeometry {
+    val regularBreakpoint: Dp = 1200.dp
+    val wideBreakpoint: Dp = 1440.dp
+    val compactHorizontalPadding: Dp = 16.dp
+    val regularHorizontalPadding: Dp = 20.dp
+    val wideHorizontalPadding: Dp = 24.dp
+    val destinationWidth: Dp = 156.dp
+    val destinationToSearchGap: Dp = 16.dp
+    val compactSearchMinWidth: Dp = 320.dp
+    val regularSearchMinWidth: Dp = 360.dp
+    val wideSearchMinWidth: Dp = 420.dp
+    val searchMaxWidth: Dp = 680.dp
+    val searchHeight: Dp = 36.dp
+    val searchToFiltersGap: Dp = 12.dp
+    val filterGap: Dp = 6.dp
+    val sortToTypeGap: Dp = 6.dp
+    val sortWidth: Dp = 92.dp
+    val typeWidth: Dp = 78.dp
+    val tagWidth: Dp = 78.dp
+    val settingsSize: Dp = 30.dp
+    val hintGap: Dp = 18.dp
+    val hintWidth: Dp = 218.dp
+
+    val filterAndSettingsWidth: Dp =
+        sortWidth +
+            sortToTypeGap +
+            typeWidth +
+            filterGap +
+            tagWidth +
+            filterGap +
+            settingsSize
+}
+
+internal fun searchShelfCommandLayout(windowWidth: Dp): SearchShelfCommandLayout =
+    when {
+        windowWidth >= SearchShelfCommandGeometry.wideBreakpoint ->
+            SearchShelfCommandLayout(
+                widthClass = SearchShelfCommandWidthClass.WIDE,
+                horizontalPadding = SearchShelfCommandGeometry.wideHorizontalPadding,
+                searchMinWidth = SearchShelfCommandGeometry.wideSearchMinWidth,
+                searchMaxWidth = SearchShelfCommandGeometry.searchMaxWidth,
+                showDestination = true,
+                showHint = true,
+            )
+        windowWidth >= SearchShelfCommandGeometry.regularBreakpoint ->
+            SearchShelfCommandLayout(
+                widthClass = SearchShelfCommandWidthClass.REGULAR,
+                horizontalPadding = SearchShelfCommandGeometry.regularHorizontalPadding,
+                searchMinWidth = SearchShelfCommandGeometry.regularSearchMinWidth,
+                searchMaxWidth = SearchShelfCommandGeometry.searchMaxWidth,
+                showDestination = true,
+                showHint = false,
+            )
+        else ->
+            SearchShelfCommandLayout(
+                widthClass = SearchShelfCommandWidthClass.COMPACT,
+                horizontalPadding = SearchShelfCommandGeometry.compactHorizontalPadding,
+                searchMinWidth = SearchShelfCommandGeometry.compactSearchMinWidth,
+                searchMaxWidth = SearchShelfCommandGeometry.searchMaxWidth,
+                showDestination = false,
+                showHint = false,
+            )
+    }
+
+internal fun searchShelfMinimumRequiredWidth(layout: SearchShelfCommandLayout): Dp {
+    val destinationWidth =
+        if (layout.showDestination) {
+            SearchShelfCommandGeometry.destinationWidth + SearchShelfCommandGeometry.destinationToSearchGap
+        } else {
+            0.dp
+        }
+    val hintWidth =
+        if (layout.showHint) {
+            SearchShelfCommandGeometry.hintGap + SearchShelfCommandGeometry.hintWidth
+        } else {
+            0.dp
+        }
+
+    return layout.horizontalPadding * 2f +
+        destinationWidth +
+        layout.searchMinWidth +
+        SearchShelfCommandGeometry.searchToFiltersGap +
+        SearchShelfCommandGeometry.filterAndSettingsWidth +
+        hintWidth
+}
+
+internal fun searchShelfCommandHint(
+    isMacos: Boolean,
+    isWindows: Boolean,
+): String =
+    when {
+        isMacos -> "↑↓ Select  ·  ↩ Paste  ·  Type to search"
+        isWindows -> "↑↓ Select  ·  Enter Paste  ·  Type to search"
+        else -> "↑↓ Select  ·  Enter Paste  ·  Type to search"
+    }
+
+internal fun searchFieldStatusKey(state: PasteSearchState): String? =
+    if (state == PasteSearchState.ERROR) "search_status_error" else null
+
 @Composable
-fun SideSearchInputView() {
+fun SideSearchInputView(
+    isSearchInteractionMode: Boolean,
+    onSearchInputEdited: () -> Unit,
+) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val copywriter = koinInject<GlobalCopywriter>()
     val navigationManager = koinInject<NavigationManager>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
+    val platform = koinInject<Platform>()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
-    val reducedMotion = LocalSearchShelfReducedMotion.current
+    val commandLayout = searchShelfCommandLayout(searchWindowInfo.state.size.width)
 
     val inputSearch by pasteSearchViewModel.inputSearch.collectAsState()
-    val searchResults by pasteSearchViewModel.searchResults.collectAsState()
     val searchState by pasteSearchViewModel.searchState.collectAsState()
-    val focusedElement by pasteSelectionViewModel.focusedElement.collectAsState()
 
     val prevAppName by appWindowManager.getPrevAppName().collectAsState(null)
+    val searchStatus = searchFieldStatusKey(searchState)?.let(copywriter::getText)
 
     val searchFocusRequester = remember { FocusRequester() }
     var isSearchFocused by remember { mutableStateOf(false) }
+    val showSearchFocusRing = isSearchFocused && isSearchInteractionMode
 
     val scope = rememberCoroutineScope()
 
@@ -157,147 +234,119 @@ fun SideSearchInputView() {
             Modifier
                 .fillMaxWidth()
                 .height(appSizeValue.sideSearchTopBarHeight)
-                .background(AppUIColors.searchChromeBackground),
+                .background(AppUIColors.searchChromeBackground)
+                .padding(horizontal = commandLayout.horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .width(SearchShelfCommandGeometry.brandSlotWidth)
-                    .fillMaxHeight(),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier.padding(start = SearchShelfCommandGeometry.brandLeading),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CrossPasteLogoView(
-                    size = large2X,
-                    color = AppUIColors.searchPrimary,
-                    modifier = Modifier.testTag("uios.brand-symbol"),
-                )
-                Spacer(modifier = Modifier.width(tiny))
-                Text(
-                    text = "CrossPaste",
-                    color = AppUIColors.searchOnSurface,
-                    style =
-                        MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                    maxLines = 1,
-                )
-            }
-        }
-
-        Box(
-            modifier =
-                Modifier
-                    .width(SearchShelfCommandGeometry.destinationWidth)
-                    .height(SearchShelfCommandGeometry.destinationHeight)
-                    .clip(SearchShelfShapes.destination)
-                    .background(AppUIColors.searchFieldBackground)
-                    .padding(horizontal = small),
-            contentAlignment = Alignment.Center,
-        ) {
+        if (commandLayout.showDestination) {
             Text(
+                modifier =
+                    Modifier
+                        .width(SearchShelfCommandGeometry.destinationWidth)
+                        .testTag("uios.destination"),
                 text =
                     prevAppName?.let { "${copywriter.getText("paste_to")} $it" }
                         ?: copywriter.getText("paste_to"),
                 style =
                     MaterialTheme.typography.labelSmall.copy(
-                        color = AppUIColors.searchOnSurface,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Normal,
+                        color = AppUIColors.searchSecondary,
+                        fontSize = 12.sp,
                     ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.destinationToSearchGap))
         }
 
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.destinationToSearchGap))
-
-        CustomTextField(
+        Box(
             modifier =
                 Modifier
-                    .fillMaxHeight()
-                    .padding(vertical = small2X)
-                    .width(SearchShelfCommandGeometry.searchWidth)
-                    .clip(SearchShelfShapes.searchField)
-                    .background(AppUIColors.searchFieldBackground)
-                    .border(
-                        width = if (isSearchFocused) 2.dp else 1.dp,
-                        color =
-                            if (isSearchFocused) {
-                                AppUIColors.searchFocusRing
-                            } else {
-                                AppUIColors.searchSecondary
-                            },
-                        shape = SearchShelfShapes.searchField,
-                    ).testTag("uios.search-input")
-                    .focusRequester(searchFocusRequester)
-                    .onFocusEvent {
-                        isSearchFocused = it.isFocused
-                        if (it.isFocused) {
-                            pasteSelectionViewModel.setFocusedElement(
-                                FocusedElement.SEARCH_INPUT,
-                            )
-                        }
-                    }.onPreviewKeyEvent { e ->
-                        if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
-                            pasteSelectionViewModel.requestPasteListFocus()
-                            true
-                        } else {
-                            false
-                        }
-                    },
-            value = inputSearch,
-            leadingIcon = {
-                Icon(
-                    imageVector = MaterialSymbols.Rounded.Search,
-                    contentDescription = "search",
-                    tint = AppUIColors.searchSecondary,
-                )
-            },
-            onValueChange = { pasteSearchViewModel.updateInputSearch(it) },
-            keyboardOptions = KeyboardOptions.Default.copy(autoCorrectEnabled = true),
-            visualTransformation = VisualTransformation.None,
-            placeholder = {
-                Text(
-                    modifier = Modifier.wrapContentSize(),
-                    text = copywriter.getText("search_pasteboard"),
-                    color = AppUIColors.searchSecondary,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            isError = false,
-            singleLine = true,
-            contentPadding = PaddingValues(0.dp),
-            colors =
-                TextFieldDefaults.colors(
-                    focusedTextColor = AppUIColors.searchOnSurface,
-                    unfocusedTextColor = AppUIColors.searchOnSurface,
-                    disabledTextColor = Color.Transparent,
-                    errorTextColor = AppUIColors.searchError,
-                    cursorColor = AppUIColors.searchPrimary,
-                    errorCursorColor = AppUIColors.searchError,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    errorIndicatorColor = AppUIColors.searchError,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    errorContainerColor = Color.Transparent,
-                    focusedPlaceholderColor = AppUIColors.searchSecondary,
-                    unfocusedPlaceholderColor = AppUIColors.searchSecondary,
-                    disabledPlaceholderColor = Color.Transparent,
-                    errorPlaceholderColor = AppUIColors.searchError,
-                ),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-        )
+                    .weight(1f)
+                    .height(SearchShelfCommandGeometry.searchHeight),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            CustomTextField(
+                modifier =
+                    Modifier
+                        .widthIn(
+                            min = commandLayout.searchMinWidth,
+                            max = commandLayout.searchMaxWidth,
+                        ).fillMaxSize()
+                        .clip(SearchShelfShapes.searchField)
+                        .background(AppUIColors.searchFieldBackground)
+                        .border(
+                            width = if (showSearchFocusRing) 2.dp else 1.dp,
+                            color =
+                                when {
+                                    searchStatus != null -> AppUIColors.searchError
+                                    showSearchFocusRing -> AppUIColors.searchFocusRing
+                                    else -> AppUIColors.searchDivider
+                                },
+                            shape = SearchShelfShapes.searchField,
+                        ).testTag("uios.search-input")
+                        .semantics {
+                            if (searchStatus != null) stateDescription = searchStatus
+                        }.focusRequester(searchFocusRequester)
+                        .onFocusEvent {
+                            isSearchFocused = it.isFocused
+                            if (it.isFocused) {
+                                pasteSelectionViewModel.setFocusedElement(
+                                    FocusedElement.SEARCH_INPUT,
+                                )
+                            }
+                        },
+                value = inputSearch,
+                leadingIcon = {
+                    Icon(
+                        imageVector = MaterialSymbols.Rounded.Search,
+                        contentDescription = "search",
+                        tint = AppUIColors.searchSecondary,
+                    )
+                },
+                onValueChange = {
+                    onSearchInputEdited()
+                    pasteSearchViewModel.updateInputSearch(it)
+                },
+                keyboardOptions = KeyboardOptions.Default.copy(autoCorrectEnabled = true),
+                visualTransformation = VisualTransformation.None,
+                placeholder = {
+                    Text(
+                        modifier = Modifier.wrapContentSize(),
+                        text = copywriter.getText("search_pasteboard"),
+                        color = AppUIColors.searchSecondary,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                isError = searchStatus != null,
+                singleLine = true,
+                contentPadding = PaddingValues(0.dp),
+                colors =
+                    TextFieldDefaults.colors(
+                        focusedTextColor = AppUIColors.searchOnSurface,
+                        unfocusedTextColor = AppUIColors.searchOnSurface,
+                        disabledTextColor = Color.Transparent,
+                        errorTextColor = AppUIColors.searchOnSurface,
+                        cursorColor = AppUIColors.searchPrimary,
+                        errorCursorColor = AppUIColors.searchError,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                        errorIndicatorColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        errorContainerColor = Color.Transparent,
+                        focusedPlaceholderColor = AppUIColors.searchSecondary,
+                        unfocusedPlaceholderColor = AppUIColors.searchSecondary,
+                        disabledPlaceholderColor = Color.Transparent,
+                        errorPlaceholderColor = AppUIColors.searchSecondary,
+                    ),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            )
+        }
 
         Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.searchToFiltersGap))
 
@@ -336,92 +385,23 @@ fun SideSearchInputView() {
             }
         }
 
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.settingsToStatusGap))
-        SearchStatusPill(
-            state = searchState,
-            isEmpty = searchResults.isEmpty(),
-            isKeyboardSelection = focusedElement == FocusedElement.PASTE_LIST,
-            isReducedMotion = reducedMotion,
-            copywriter = copywriter,
-        )
-
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.statusToHintGap))
-        val commandHint =
-            if (searchWindowInfo.state.size.width < 1680.dp) {
-                "↑↓ Select · Enter Paste"
-            } else {
-                "macOS ⌘ · Windows Ctrl · Linux Super"
-            }
-        Text(
-            modifier =
-                Modifier
-                    .weight(1f)
-                    .padding(end = SearchShelfCommandGeometry.trailingPadding),
-            text = commandHint,
-            color = AppUIColors.searchSecondary,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (commandLayout.showHint) {
+            Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.hintGap))
+            Text(
+                modifier =
+                    Modifier
+                        .width(SearchShelfCommandGeometry.hintWidth)
+                        .testTag("uios.command-hint"),
+                text =
+                    searchShelfCommandHint(
+                        isMacos = platform.isMacos(),
+                        isWindows = platform.isWindows(),
+                    ),
+                color = AppUIColors.searchSecondary,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
-
-@Composable
-private fun SearchStatusPill(
-    state: PasteSearchState,
-    isEmpty: Boolean,
-    isKeyboardSelection: Boolean,
-    isReducedMotion: Boolean,
-    copywriter: GlobalCopywriter,
-) {
-    val isError = state == PasteSearchState.ERROR
-    val label = copywriter.getText(searchStatusKey(state, isEmpty, isKeyboardSelection, isReducedMotion))
-
-    Row(
-        modifier =
-            Modifier
-                .width(SearchShelfCommandGeometry.statusWidth)
-                .height(28.dp)
-                .clip(CircleShape)
-                .background(AppUIColors.searchFieldBackground)
-                .padding(horizontal = small)
-                .testTag("uios.status")
-                .semantics(mergeDescendants = true) {
-                    stateDescription = label
-                    if (!isError) liveRegion = LiveRegionMode.Polite
-                },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = if (isError) AppUIColors.searchError else AppUIColors.searchSuccess,
-            style =
-                MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    lineHeight = TextUnit.Unspecified,
-                ),
-            maxLines = 1,
-        )
-    }
-}
-
-internal fun searchStatusKey(
-    state: PasteSearchState,
-    isEmpty: Boolean,
-    isKeyboardSelection: Boolean,
-    isReducedMotion: Boolean,
-): String =
-    when (state) {
-        PasteSearchState.SEARCHING,
-        PasteSearchState.LOADING_MORE,
-        -> "search_status_searching"
-        PasteSearchState.ERROR -> "search_status_error"
-        PasteSearchState.READY ->
-            when {
-                isEmpty -> "search_status_empty"
-                isReducedMotion -> "search_status_reduced"
-                isKeyboardSelection -> "search_status_keyboard"
-                else -> "search_status_ready"
-            }
-    }

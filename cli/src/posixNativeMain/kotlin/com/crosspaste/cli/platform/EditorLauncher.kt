@@ -22,7 +22,7 @@ const val FALLBACK_EDITOR = "vi"
 @OptIn(ExperimentalForeignApi::class)
 fun createEditTempDir(): Path? {
     val base = readPlatformEnv("TMPDIR")?.takeIf { it.isNotBlank() }?.trimEnd('/') ?: "/tmp"
-    val template = "$base/crosspaste-edit-XXXXXX".cstr
+    val template = "$base/nemessixpaste-edit-XXXXXX".cstr
     return kotlinx.cinterop.memScoped {
         mkdtemp(template.getPointer(this))?.toKString()?.toPath()
     }

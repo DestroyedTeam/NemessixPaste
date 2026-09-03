@@ -3,6 +3,8 @@ package com.crosspaste.app
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.crosspaste.app.DesktopAppSize.Companion.clampMainWindowSize
+import java.awt.Insets
+import java.awt.Rectangle
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -44,5 +46,21 @@ class DesktopAppSizeTest {
         val usable = DpSize(width = 1920.dp, height = 50.dp)
 
         assertEquals(designSize, clampMainWindowSize(designSize, usable))
+    }
+
+    @Test
+    fun `bottom shelf touches the usable edge and avoids every system inset`() {
+        val screen = Rectangle(-1920, -120, 1920, 1080)
+        val usable = usableScreenBounds(screen, Insets(24, 72, 48, 16))
+
+        assertEquals(Rectangle(-1848, -96, 1832, 1008), usable)
+        assertEquals(Rectangle(-1848, 588, 1832, 324), searchShelfBounds(usable, height = 324, init = false))
+    }
+
+    @Test
+    fun `initial shelf is parked immediately below the same usable display`() {
+        val usable = Rectangle(1440, 25, 2560, 1415)
+
+        assertEquals(Rectangle(1440, 1440, 2560, 332), searchShelfBounds(usable, height = 332, init = true))
     }
 }

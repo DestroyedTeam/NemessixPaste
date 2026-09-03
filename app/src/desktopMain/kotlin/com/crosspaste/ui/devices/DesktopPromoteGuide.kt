@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Download
+import com.crosspaste.app.AppName
 import com.crosspaste.i18n.GlobalCopywriter
 import com.crosspaste.ui.base.UISupport
 import com.crosspaste.ui.theme.AppUISize.medium
@@ -41,7 +42,7 @@ fun DesktopPromoteGuide() {
             )
         },
         topText = copyWriter.getText("download"),
-        bottomText = "CrossPaste",
+        bottomText = AppName,
         onClick = { uiSupport.openCrossPasteWebInBrowser("download") },
     )
 }

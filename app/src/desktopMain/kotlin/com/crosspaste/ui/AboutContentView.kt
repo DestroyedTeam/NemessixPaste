@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,13 +38,13 @@ import com.composables.icons.materialsymbols.rounded.Language
 import com.composables.icons.materialsymbols.rounded.Mail
 import com.composables.icons.materialsymbols.rounded.School
 import com.crosspaste.app.AppInfo
+import com.crosspaste.app.AppName
 import com.crosspaste.app.AppUrls
 import com.crosspaste.config.DesktopConfigManager
 import com.crosspaste.i18n.GlobalCopywriter
 import com.crosspaste.ui.base.CrossPasteLogoView
 import com.crosspaste.ui.base.IconData
 import com.crosspaste.ui.base.UISupport
-import com.crosspaste.ui.base.x
 import com.crosspaste.ui.settings.SettingListItem
 import com.crosspaste.ui.settings.SettingSectionCard
 import com.crosspaste.ui.theme.AppUISize.giant
@@ -56,8 +55,7 @@ import com.crosspaste.ui.theme.AppUISize.xxLarge
 import com.crosspaste.ui.theme.AppUISize.xxxxLarge
 import org.koin.compose.koinInject
 
-private const val GITHUB_URL = "https://github.com/CrossPaste"
-private const val TWITTER_URL = "https://x.com/CrossPaste"
+private const val GITHUB_URL = "https://github.com/DestroyedTeam/NemessixPaste"
 
 @Composable
 fun AboutContentView() {
@@ -95,9 +93,9 @@ fun AboutContentView() {
             Text(
                 text =
                     if (!config.enableDebugMode) {
-                        "CrossPaste"
+                        AppName
                     } else {
-                        "CrossPaste [Debug]"
+                        "$AppName [Debug]"
                     },
                 style =
                     MaterialTheme.typography.headlineMedium.copy(
@@ -122,10 +120,6 @@ fun AboutContentView() {
                 SocialLinkButton(
                     icon = FontAwesome.Brands.Github,
                     onClick = { uiSupport.openUrlInBrowser(GITHUB_URL) },
-                )
-                SocialLinkButton(
-                    icon = x(),
-                    onClick = { uiSupport.openUrlInBrowser(TWITTER_URL) },
                 )
                 SocialLinkButton(
                     icon = MaterialSymbols.Rounded.Language,
@@ -230,13 +224,13 @@ fun AboutContentView() {
                     tint = Color(0xFFEF4444),
                 )
                 Text(
-                    text = "by CrossPaste Team",
+                    text = "by DestroyedTeam",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
-                text = "\u00A9 2024 Compile Future",
+                text = "Based on CrossPaste · AGPL-3.0 · \u00A9 2024 Compile Future",
                 style =
                     MaterialTheme.typography.labelSmall.copy(
                         letterSpacing = 0.5.sp,
@@ -265,29 +259,6 @@ private fun SocialLinkButton(
             imageVector = icon,
             contentDescription = null,
             modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SocialLinkButton(
-    icon: Painter,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier =
-            Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = icon,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

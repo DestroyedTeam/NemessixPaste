@@ -39,7 +39,7 @@ class WindowsZipUpdaterDownloadTest {
 
     private val version = "9.9.9"
     private val revision = "9999"
-    private val fileName = "crosspaste-$version-$revision-windows-amd64.zip"
+    private val fileName = "nemessixpaste-$version-$revision-windows-amd64.zip"
     private val baseUrl = "https://updates.test"
 
     private fun buildZip(): ByteArray {

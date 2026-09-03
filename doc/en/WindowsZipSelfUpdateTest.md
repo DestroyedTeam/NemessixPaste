@@ -9,51 +9,52 @@ real release.
 
 ## How it works
 
-`WindowsZipUpdater` normally fetches `metadata.properties`, `checksum.txt` and the
-zip from GitHub / Aliyun OSS. For testing, set the env var
-**`CROSSPASTE_UPDATE_BASE_URL`** to a server hosting those three files:
+NemessixPaste's production release feed is currently disabled. For isolated
+testing, set the env var
+**`NEMESSIXPASTE_UPDATE_BASE_URL`** to a server hosting those three files:
 
 ```
 {base}/metadata.properties              app.version / app.revision of the "new" build
-{base}/checksum.txt                     "<sha256>  crosspaste-<v>-<r>-windows-amd64.zip"
-{base}/crosspaste-<v>-<r>-windows-amd64.zip   the "new" build's zip
+{base}/checksum.txt                     "<sha256>  nemessixpaste-<v>-<r>-windows-amd64.zip"
+{base}/nemessixpaste-<v>-<r>-windows-amd64.zip   the "new" build's zip
 ```
 
-The base URL comes from the `crosspaste.update.base.url` JVM system property or the
-`CROSSPASTE_UPDATE_BASE_URL` env var (property wins). Every build **except PRODUCTION**
-honors any URL — including a remote one — so a `BETA` test build can point straight at
-an OSS test bucket and run the whole flow with no local server. PRODUCTION accepts only
-a **loopback** address (`localhost` / `127.0.0.1`), so a stray override can never
+The base URL comes from the `nemessixpaste.update.base.url` JVM system property or the
+`NEMESSIXPASTE_UPDATE_BASE_URL` env var (property wins). Every build **except PRODUCTION**
+honors any explicitly supplied URL, so a `BETA` test build can use a local/LAN
+server or a DestroyedTeam-owned private endpoint. PRODUCTION accepts only a
+**loopback** address (`localhost` / `127.0.0.1`), so a stray override can never
 redirect real users to a remote update source.
 
 > Prefer the **system property** for packaged builds: a Conveyor-launched app does not
-> reliably inherit a shell `set CROSSPASTE_UPDATE_BASE_URL=...`, but a
-> `-Dcrosspaste.update.base.url=...` baked into `app.jvm.options` always reaches
+> reliably inherit a shell `set NEMESSIXPASTE_UPDATE_BASE_URL=...`, but a
+> `-Dnemessixpaste.update.base.url=...` baked into `app.jvm.options` always reaches
 > `System.getProperty`. The one-command script below bakes it in for you.
 
-## Easiest path: one command + OSS (no env var, no local server)
+## Build both test versions for an explicit endpoint
 
-If you have an OSS test bucket reachable at `https://oss.crosspaste.com/test/`, build
-both versioned zips and the metadata in one shot:
+Supply a local/LAN URL or a DestroyedTeam-owned private test endpoint. The
+script deliberately has no remote default and rejects the upstream project's
+release infrastructure:
 
 ```bash
-scripts/build-oss-test-update.sh 2.1.5 1     # -> output-oss-test/  (newVersion revision)
-# args: newVersion revision outputDir baseUrl   (baseUrl default https://oss.crosspaste.com/test)
+scripts/build-oss-test-update.sh 2.1.5 1 output-update-test http://192.168.1.10:8077
+# args: newVersion revision outputDir baseUrl
 ```
 
 This builds a `2.1.4` "old" zip and a `2.1.5` "new" zip (both `appEnv=BETA`), then
 writes `checksum.txt` + `metadata.properties` for the new one. The base URL is **baked
-into the old zip** as `-Dcrosspaste.update.base.url=...`, so no env var is needed at
+into the old zip** as `-Dnemessixpaste.update.base.url=...`, so no env var is needed at
 launch. (The new zip omits it on purpose, so the updated app doesn't re-prompt itself.)
-Upload all four files from `output-oss-test/` to the bucket, then on the Windows box
-just extract and run:
+Serve all four files from `output-update-test/` at that endpoint, then on the
+Windows box extract and run:
 
 ```bat
-"C:\path\to\extracted\crosspaste-2.1.4-windows-amd64.zip\bin\CrossPaste.exe"
+"C:\path\to\extracted\nemessixpaste-2.1.4-windows-amd64.zip\bin\NemessixPaste.exe"
 ```
 
 The `2.1.4-beta` old build sees `2.1.5` advertised, the changelog banner appears, and
-Download → verify → Restart pulls the new zip from OSS and relaunches as `2.1.5`. The
+Download → verify → Restart pulls the new zip from the test endpoint and relaunches as `2.1.5`. The
 rest of this doc covers the manual / local-server variant (where the env var does
 propagate, e.g. launching the exe from the same cmd that set it).
 
@@ -75,7 +76,7 @@ end.)
 ### 1. Build a signed BETA Windows zip
 
 ```bash
-scripts/build-test-windows-zip.sh            # -> output-test/crosspaste-*-windows-amd64.zip
+scripts/build-test-windows-zip.sh            # -> output-test/nemessixpaste-*-windows-amd64.zip
 ```
 
 Requirements: the [Conveyor CLI](https://conveyor.hydraulic.dev), Node, and the
@@ -93,8 +94,8 @@ actually launches, either:
 - Build **on the Windows test machine itself** and run it in place (no
   cross-machine copy → no Mark-of-the-Web block), even with the auto-generated key.
 
-`build.conveyor.conf` is **not** needed for `windows-zip` (it only adds mac
-notarization, the GitHub site token, and the Windows Store config).
+`build.conveyor.conf` is **not** needed for `windows-zip` (it only adds release
+revision and macOS signing/notarization configuration).
 
 ### 2. Serve it as a "newer" release — on the Windows test machine
 
@@ -102,18 +103,18 @@ Because a BETA build only accepts a loopback override, the server runs on the sa
 machine. With Git Bash / WSL:
 
 ```bash
-scripts/serve-fake-update.sh output-test/crosspaste-*-windows-amd64.zip 2.1.5 9999
+scripts/serve-fake-update.sh output-test/nemessixpaste-*-windows-amd64.zip 2.1.5 9999
 ```
 
-This copies the zip to `crosspaste-2.1.5-9999-windows-amd64.zip`, writes a matching
+This copies the zip to `nemessixpaste-2.1.5-9999-windows-amd64.zip`, writes a matching
 `checksum.txt` and a `metadata.properties` advertising `2.1.5`, and serves them on
 `:8077`.
 
 > No Git Bash? Do it in PowerShell, then `python -m http.server 8077`:
 > ```powershell
 > cd C:\cptest
-> copy crosspaste-*-windows-amd64.zip crosspaste-2.1.5-9999-windows-amd64.zip
-> $zip="crosspaste-2.1.5-9999-windows-amd64.zip"
+> copy nemessixpaste-*-windows-amd64.zip nemessixpaste-2.1.5-9999-windows-amd64.zip
+> $zip="nemessixpaste-2.1.5-9999-windows-amd64.zip"
 > $h=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 > "$h  $zip" | Out-File -Encoding ascii checksum.txt
 > "app.version=2.1.5`napp.revision=9999" | Out-File -Encoding ascii metadata.properties
@@ -124,14 +125,14 @@ This copies the zip to `crosspaste-2.1.5-9999-windows-amd64.zip`, writes a match
 
 On the Windows machine:
 
-1. Extract the **old** zip somewhere writable (e.g. `C:\Users\you\CrossPaste`).
-2. Quit any running CrossPaste first (single-instance: a second launch just exits):
-   `taskkill /IM CrossPaste.exe /F`.
-3. Launch with the override (same cmd window; CrossPaste is a tray app — no window
+1. Extract the **old** zip somewhere writable (e.g. `C:\Users\you\NemessixPaste`).
+2. Quit any running NemessixPaste first (single-instance: a second launch just exits):
+   `taskkill /IM NemessixPaste.exe /F`.
+3. Launch with the override (same cmd window; NemessixPaste is a tray app — no window
    appears, look in the system tray):
    ```bat
-   set CROSSPASTE_UPDATE_BASE_URL=http://localhost:8077
-   "C:\Users\you\CrossPaste\bin\CrossPaste.exe"
+   set NEMESSIXPASTE_UPDATE_BASE_URL=http://localhost:8077
+   "C:\Users\you\NemessixPaste\bin\NemessixPaste.exe"
    ```
 4. **Confirm it's wired up**: the server window should log `GET /metadata.properties`
    within seconds — that proves the override took effect.
@@ -158,11 +159,11 @@ The replace step is driven by `apply-update.bat`. Three things specifically need
 Windows machine to validate:
 
 - **Spaced paths.** Extract the old zip under a path with a space, ideally a non-ASCII
-  user too (e.g. `C:\Users\张 三\CrossPaste`). The whole apply must still work — paths
-  are passed to the script via environment variables (`CROSSPASTE_UPDATE_*`), not as
+  user too (e.g. `C:\Users\张 三\NemessixPaste`). The whole apply must still work — paths
+  are passed to the script via environment variables (`NEMESSIXPASTE_UPDATE_*`), not as
   cmd arguments, precisely so spaces don't get mangled.
 - **Full tree + no stale files.** After restart, confirm the install root has *all* of
-  `app\ bin\ lib\ conf\ legal\` and that `bin\CrossPaste.exe` runs. The script uses
+  `app\ bin\ lib\ conf\ legal\` and that `bin\NemessixPaste.exe` runs. The script uses
   `robocopy "%SRC%" "%DST%" /MIR` (whole tree, incl. root files, AND purges files the new
   build removed) — a previous per-directory loop skipped root files, and `/E` would have
   left renamed/deleted jars behind (a classpath-conflict crash risk). **Test a downgrade
@@ -170,8 +171,8 @@ Windows machine to validate:
   file is gone from the install dir afterward (no stale leftovers).
 - **Rollback on failure.** Force an apply failure (e.g. hold an exclusive lock on a file
   under the install dir mid-copy) and confirm: the old install is restored from the
-  backup under `%USERPROFILE%\.crosspaste\update\backup`, the *previous* version
-  relaunches, and `%USERPROFILE%\.crosspaste\update\apply-update.failed` is written. On
+  backup under `%USERPROFILE%\.nemessixpaste\update\backup`, the *previous* version
+  relaunches, and `%USERPROFILE%\.nemessixpaste\update\apply-update.failed` is written. On
   the next launch the app surfaces a failed-update state (changelog banner) and clears
   the marker — a half-applied update must never look like a success. (The updater copies
   the old install into the update dir as a backup and overwrites the install dir in
@@ -179,22 +180,22 @@ Windows machine to validate:
 
 ## Cleanup
 
-Remove `%USERPROFILE%\.crosspaste\update\` (staging, downloaded zip, `apply-update.bat`,
+Remove `%USERPROFILE%\.nemessixpaste\update\` (staging, downloaded zip, `apply-update.bat`,
 `apply-update.log`, the `backup\` dir, and any `apply-update.failed` marker) and unset
-`CROSSPASTE_UPDATE_BASE_URL`. A successful apply deletes the `backup\` dir itself; if an
+`NEMESSIXPASTE_UPDATE_BASE_URL`. A successful apply deletes the `backup\` dir itself; if an
 apply was interrupted it may remain and can be deleted. If a launch or replace/restart
 misbehaves, the two places to look are
-`%USERPROFILE%\.crosspaste\logs\crosspaste.log` (startup errors are logged as
-"cant start crosspaste") and `%USERPROFILE%\.crosspaste\update\apply-update.log`.
+`%USERPROFILE%\.nemessixpaste\logs\nemessixpaste.log` (startup errors are logged as
+"Cannot start NemessixPaste") and `%USERPROFILE%\.nemessixpaste\update\apply-update.log`.
 
 ## Security model (known limitation)
 
-The updater downloads `checksum.txt` and the zip from the **same** race-winning mirror
+The updater downloads `checksum.txt` and the zip from the **same** test endpoint
 and verifies only **SHA-256**. That protects against corruption and partial downloads,
 not against a compromised or MITM'd mirror: anyone who can serve the zip can serve a
 matching checksum, and the app would extract and run it with the user's privileges.
-Integrity therefore rests on **HTTPS + the GitHub / Aliyun OSS repository ACLs**, not on
-the checksum.
+Integrity therefore rests on **HTTPS + the test endpoint's access controls**, not
+on the checksum.
 
 The proper hardening is a detached **signature** (e.g. minisign / GPG) over the zip or
 checksum, verified against a public key compiled into the app before extraction. Until
@@ -202,7 +203,8 @@ that lands, treat the two-mirror race as an availability feature, not an integri
 
 ## Notes
 
-- In production builds the override is loopback-only — a stray env var can't redirect
-  real users to a remote update source; shipped users update from GitHub / Aliyun OSS.
-- Microsoft Store and Conveyor-installer channels are intentionally **not** driven by
-  this updater (Store updates via the Store; Conveyor installer self-updates silently).
+- In production builds the override is loopback-only — a stray env var cannot
+  redirect real users to a remote update source. The fork's normal production
+  update feed remains disabled until signed fork-owned infrastructure exists.
+- Microsoft Store publishing is disabled because the fork has no Store identity.
+  Conveyor's update channel is also disabled by `conveyor.conf`.

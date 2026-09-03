@@ -6,7 +6,7 @@ import java.util.Properties
 
 /**
  * Loads optional JVM system-property overrides from a plain `.properties` file in the user's
- * CrossPaste config directory and applies them via [System.setProperty] BEFORE any Compose
+ * NemessixPaste config directory and applies them via [System.setProperty] BEFORE any Compose
  * or skiko class is loaded.
  *
  * File location is owned by the caller (resolved through `AppPathProvider`); only keys matching
@@ -19,7 +19,7 @@ object JvmSystemPropertiesOverride {
 
     const val FILE_NAME = "jvm-system-properties.properties"
 
-    private const val LOG_PREFIX = "[CrossPasteBootstrap]"
+    private const val LOG_PREFIX = "[NemessixPasteBootstrap]"
 
     private val ALLOWED_PREFIXES =
         listOf(

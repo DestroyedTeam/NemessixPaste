@@ -42,13 +42,32 @@ class DesktopWriteTransferable(
 ) : PasteTransferable,
     Transferable {
 
-    private val dataFlavors = map.keys.toTypedArray()
+    private val privateDataProviders = LinkedHashMap<DataFlavor, () -> Any>()
+
+    private var dataFlavors = map.keys.toTypedArray()
+
+    /**
+     * Adds process-private transfer data before this object is published to the system clipboard.
+     *
+     * Windows uses this to put an unguessable ownership nonce in the same AWT clipboard
+     * transaction as the user-visible payload. Keeping the same Transferable instance also keeps
+     * [AbstractPasteboardService.ownerTransferable] self-write detection intact.
+     */
+    internal fun putPrivateTransferData(
+        dataFlavor: DataFlavor,
+        valueProvider: () -> Any,
+    ) {
+        privateDataProviders[dataFlavor] = valueProvider
+        dataFlavors = (map.keys + privateDataProviders.keys).toTypedArray()
+    }
 
     override fun getTransferDataFlavors(): Array<DataFlavor> = dataFlavors
 
-    override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean = map.containsKey(flavor)
+    override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean =
+        map.containsKey(flavor) || privateDataProviders.containsKey(flavor)
 
-    override fun getTransferData(flavor: DataFlavor?): Any = map[flavor] ?: NoneTransferData
+    override fun getTransferData(flavor: DataFlavor?): Any =
+        privateDataProviders[flavor]?.invoke() ?: map[flavor] ?: NoneTransferData
 
     override fun getTransferData(pasteDataFlavor: PasteDataFlavor): Any {
         pasteDataFlavor as DesktopPasteDataFlavor

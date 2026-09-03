@@ -16,7 +16,7 @@ export function openUrlInBrowser(url: string): void {
   }
 }
 
-/** Open the localized CrossPaste website — [path] is appended after the locale segment. */
+/** Open the NemessixPaste project home, or a localized fork website when configured. */
 export async function openCrossPasteWebInBrowser(path = ""): Promise<void> {
   const url = await CrossPasteWebService.getLocalizedUrl(path);
   openUrlInBrowser(url);

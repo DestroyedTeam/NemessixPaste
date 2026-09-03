@@ -22,7 +22,7 @@ import org.slf4j.LoggerFactory
 class DesktopCrossPasteLogger(
     override val logPath: String,
     configManager: DesktopConfigManager,
-    loggerLevelScope: CoroutineScope = namedScope(ioDispatcher, "DesktopCrossPasteLogger"),
+    loggerLevelScope: CoroutineScope = namedScope(ioDispatcher, "DesktopNemessixPasteLogger"),
 ) : CrossPasteLogger {
 
     private val context = LoggerFactory.getILoggerFactory() as LoggerContext

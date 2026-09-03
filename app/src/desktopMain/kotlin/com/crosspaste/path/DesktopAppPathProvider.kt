@@ -2,7 +2,8 @@ package com.crosspaste.path
 
 import com.crosspaste.app.AppFileType
 import com.crosspaste.config.DevConfig
-import com.crosspaste.path.PlatformUserDataPathProvider.Companion.CROSSPASTE_DIR_NAME
+import com.crosspaste.path.PlatformUserDataPathProvider.Companion.LEGACY_CROSSPASTE_DIR_NAME
+import com.crosspaste.path.PlatformUserDataPathProvider.Companion.USER_DATA_DIR_NAME
 import com.crosspaste.platform.Platform
 import com.crosspaste.utils.getAppEnvUtils
 import com.crosspaste.utils.getSystemProperty
@@ -10,7 +11,6 @@ import com.crosspaste.utils.noOptionParent
 import okio.Path
 import okio.Path.Companion.toOkioPath
 import okio.Path.Companion.toPath
-import java.nio.file.Files
 import java.nio.file.Paths
 
 interface AppPathProvider : PathProvider {
@@ -192,7 +192,11 @@ class WindowsAppPathProvider : AppPathProvider {
 
     private fun getAppExePath(): Path = getAppJarPath().noOptionParent.resolve("bin").normalized()
 
-    private fun getUserPath(): Path = userHome.resolve(CROSSPASTE_DIR_NAME)
+    private fun getUserPath(): Path =
+        resolveNemessixPasteUserDataDirectory(
+            destination = userHome.resolve(USER_DATA_DIR_NAME),
+            legacyCandidates = listOf(userHome.resolve(LEGACY_CROSSPASTE_DIR_NAME)),
+        )
 
     override fun resolve(
         fileName: String?,
@@ -246,17 +250,14 @@ class MacosAppPathProvider : AppPathProvider {
             .normalized()
 
     private fun getUserPath(): Path {
-        val appSupportPath =
+        val appSupportRoot =
             userHome
                 .resolve("Library")
                 .resolve("Application Support")
-                .resolve("CrossPaste")
-        val appSupportNioPath = appSupportPath.toNioPath()
-        if (Files.notExists(appSupportNioPath)) {
-            Files.createDirectories(appSupportNioPath)
-        }
-
-        return appSupportPath
+        return resolveNemessixPasteUserDataDirectory(
+            destination = appSupportRoot.resolve("NemessixPaste"),
+            legacyCandidates = listOf(appSupportRoot.resolve("CrossPaste")),
+        )
     }
 
     override fun resolve(
@@ -305,10 +306,14 @@ class LinuxAppPathProvider : AppPathProvider {
             .normalized()
 
     private fun getUserPath(): Path =
-        userHome
-            .resolve(LOCAL)
-            .resolve(SHARE)
-            .resolve(CROSSPASTE_DIR_NAME)
+        resolveNemessixPasteUserDataDirectory(
+            destination = userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME),
+            legacyCandidates =
+                listOf(
+                    userHome.resolve(LOCAL).resolve(SHARE).resolve(LEGACY_CROSSPASTE_DIR_NAME),
+                    userHome.resolve(LOCAL).resolve("shard").resolve(LEGACY_CROSSPASTE_DIR_NAME),
+                ),
+        )
 
     override fun resolve(
         fileName: String?,

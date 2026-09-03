@@ -41,6 +41,8 @@ import com.crosspaste.paste.item.PasteItem
 import com.crosspaste.paste.item.PasteText
 import com.crosspaste.paste.item.UpdatePasteItemHelper
 import com.crosspaste.ui.base.PasteTooltipAreaView
+import com.crosspaste.ui.model.FocusedElement
+import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.paste.PasteDataScope
 import com.crosspaste.ui.theme.AppUIColors
 import kotlinx.coroutines.CoroutineScope
@@ -210,6 +212,7 @@ private fun PasteDataScope.EditableSidePasteTitle(
     notificationManager: NotificationManager,
     copywriter: GlobalCopywriter,
 ) {
+    val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val onBackground = AppUIColors.searchOnSurface
     var hadFocus by remember(pasteData.id) { mutableStateOf(false) }
     val customTextSelectionColors =
@@ -236,6 +239,7 @@ private fun PasteDataScope.EditableSidePasteTitle(
                     ),
                 )
                 onEditingChange(false)
+                pasteSelectionViewModel.restorePasteListFocusAfterInlineEditor()
             },
             onSaved = { savedName ->
                 onPasteboardNameChange(savedName)
@@ -246,6 +250,7 @@ private fun PasteDataScope.EditableSidePasteTitle(
                     ),
                 )
                 onEditingChange(false)
+                pasteSelectionViewModel.restorePasteListFocusAfterInlineEditor()
             },
             onFailure = {
                 notificationManager.sendNotification(
@@ -266,6 +271,9 @@ private fun PasteDataScope.EditableSidePasteTitle(
                     .onFocusChanged { state ->
                         if (state.isFocused) {
                             hadFocus = true
+                            // The shelf-level recall shortcuts must stand down while this nested
+                            // text editor owns Enter, Escape and arrow-key semantics.
+                            pasteSelectionViewModel.setFocusedElement(FocusedElement.INLINE_EDITOR)
                         } else if (hadFocus) {
                             hadFocus = false
                             completeEditing()

@@ -4,11 +4,13 @@ import com.crosspaste.app.DesktopAppWindowManager
 import com.crosspaste.config.CommonConfigManager
 import com.crosspaste.config.DesktopConfigManager
 import com.crosspaste.notification.NotificationManager
+import com.crosspaste.paste.item.PasteHtml
 import com.crosspaste.paste.item.PasteItem
 import com.crosspaste.paste.item.PasteText
 import com.crosspaste.platform.Platform
 import com.crosspaste.platform.windows.WindowClipboard
 import com.crosspaste.platform.windows.api.User32
+import com.crosspaste.platform.windows.tagWindowsClipboardWrite
 import com.crosspaste.sound.SoundService
 import com.crosspaste.utils.cpuDispatcher
 import com.crosspaste.utils.getControlUtils
@@ -80,7 +82,16 @@ class WindowsPasteboardService(
                             maxTime = 1000L,
                             isValidResult = ::isValidContents,
                         ) {
-                            getPasteboardContentsBySafe()
+                            getPasteboardContentsBySafe()?.let { contents ->
+                                // Keep our in-process owner object recognizable so the consume
+                                // stage still ignores our own write. External clipboard snapshots
+                                // overlay AWT-normalized text with bytes from this same sequence.
+                                if (contents == ownerTransferable) {
+                                    contents
+                                } else {
+                                    WindowClipboard.withFidelitySnapshot(contents)
+                                }
+                            }
                         }
                     }
                 }
@@ -258,29 +269,63 @@ class WindowsPasteboardService(
         pasteItem: PasteItem,
         transferable: DesktopWriteTransferable,
     ) {
-        super.writePasteboard(pasteItem, transferable)
-        if (desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility) {
-            if (pasteItem is PasteText) {
-                WindowClipboard.supplementCFText(pasteItem.text)
+        val unicodeText = (pasteItem as? PasteText)?.text
+        val html = (pasteItem as? PasteHtml)?.html
+        val legacyText =
+            if (desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility) {
+                unicodeText
+            } else {
+                null
             }
-        }
+        val expectedOwnershipNonce = prepareFidelityWrite(transferable, unicodeText, html, legacyText)
+
+        super.writePasteboard(pasteItem, transferable)
+        if (expectedOwnershipNonce == null) return
+
+        WindowClipboard.supplementFidelityFormats(
+            expectedSequenceNumber = User32.INSTANCE.GetClipboardSequenceNumber(),
+            expectedOwnershipNonce = expectedOwnershipNonce,
+            unicodeText = unicodeText,
+            html = html,
+            ansiText = legacyText,
+        )
     }
 
     override fun writePasteboard(
         pasteData: PasteData,
         transferable: DesktopWriteTransferable,
     ) {
+        val pasteAppearItems = pasteData.getPasteAppearItems()
+        val text = (pasteAppearItems.firstOrNull { it is PasteText } as? PasteText)?.text
+        val html = (pasteAppearItems.firstOrNull { it is PasteHtml } as? PasteHtml)?.html
+        val ansiText = text.takeIf { desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility }
+        val expectedOwnershipNonce = prepareFidelityWrite(transferable, text, html, ansiText)
+
         super.writePasteboard(pasteData, transferable)
-        if (desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility) {
-            pasteData
-                .getPasteAppearItems()
-                .firstOrNull {
-                    it is PasteText
-                }?.let { pasteItem ->
-                    (pasteItem as PasteText).let { textPasteItem ->
-                        WindowClipboard.supplementCFText(textPasteItem.text)
-                    }
-                }
-        }
+        if (expectedOwnershipNonce == null) return
+
+        WindowClipboard.supplementFidelityFormats(
+            expectedSequenceNumber = User32.INSTANCE.GetClipboardSequenceNumber(),
+            expectedOwnershipNonce = expectedOwnershipNonce,
+            unicodeText = text,
+            html = html,
+            ansiText = ansiText,
+        )
+    }
+
+    private fun prepareFidelityWrite(
+        transferable: DesktopWriteTransferable,
+        unicodeText: String?,
+        html: String?,
+        ansiText: String?,
+    ): ByteArray? {
+        if (unicodeText == null && html == null && ansiText == null) return null
+        return runCatching {
+            tagWindowsClipboardWrite(transferable)
+        }.onFailure { error ->
+            logger.error(error) {
+                "Failed to attach clipboard ownership nonce; publishing AWT payload without native overlay"
+            }
+        }.getOrNull()
     }
 }

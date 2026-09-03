@@ -109,7 +109,7 @@ private fun cliToolSubtitleKey(
             if (isWindows) "cli_tool_windows_path_desc" else "install_cli_tool_desc"
         CliSymlinkState.NEEDS_REPAIR ->
             // Windows: our folder is on the PATH but an earlier entry
-            // shadows it with another crosspaste-cli
+            // shadows it with another nemessixpaste-cli
             if (isWindows) "cli_tool_windows_shadowed_desc" else "install_cli_tool_desc"
         else -> "install_cli_tool_desc"
     }

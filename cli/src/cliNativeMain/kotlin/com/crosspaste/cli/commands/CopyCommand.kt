@@ -28,12 +28,12 @@ class CopyCommand(
 ) : CliktCommand(name = "copy") {
 
     override fun help(context: Context): String =
-        "Copy text via CrossPaste: stores it in history and syncs it to your devices (reads stdin when piped)"
+        "Copy text via NemessixPaste: stores it in history and syncs it to your devices (reads stdin when piped)"
 
     // findObject instead of requireObject: tests run this command standalone
     private val ctx: CliContext? by findObject()
 
-    private val text by argument(help = "Text to copy (omit to read piped stdin, e.g. `git log | crosspaste copy`)")
+    private val text by argument(help = "Text to copy (omit to read piped stdin, e.g. `git log | nemessixpaste copy`)")
         .optional()
 
     override fun run() {
@@ -78,9 +78,9 @@ internal fun CliktCommand.copyToCrossPaste(
         if (jsonOutput) {
             echo(cliJson.encodeToString(CopyResponse.serializer(), response))
         } else {
-            // "to CrossPaste", not "to clipboard": a headless daemon has no
+            // "to NemessixPaste", not "to clipboard": a headless daemon has no
             // system clipboard — the paste is stored in history and synced
-            echo("Copied to CrossPaste (id=${response.id}).")
+            echo("Copied to NemessixPaste (id=${response.id}).")
         }
     }
 }

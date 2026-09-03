@@ -459,7 +459,7 @@ class TokenCommandTest {
         )
         assertEquals(
             "No pairing in progress. Start pairing from the other device " +
-                "(crosspaste pair), or rerun with --wait.",
+                "(nemessixpaste pair), or rerun with --wait.",
             noPairingMessage(waited = false, timeoutSeconds = 30),
         )
     }

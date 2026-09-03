@@ -78,7 +78,7 @@ class WatchCommand : CliktCommand(name = "watch") {
                 // missing: the running app predates the watch endpoint
                 if (e.statusCode == 404 && !e.hasServerMessage) {
                     echo(
-                        "Error: the running CrossPaste app does not support 'watch'; " +
+                        "Error: the running NemessixPaste app does not support 'watch'; " +
                             "please update the app.",
                         err = true,
                     )

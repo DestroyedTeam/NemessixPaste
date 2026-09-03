@@ -5,7 +5,11 @@ import okio.Path
 interface PlatformUserDataPathProvider {
 
     companion object {
-        const val CROSSPASTE_DIR_NAME = ".crosspaste"
+        /** Default data-directory name for the NemessixPaste product identity. */
+        const val USER_DATA_DIR_NAME = ".nemessixpaste"
+
+        /** Previous upstream directory name, read only by the desktop migration path. */
+        const val LEGACY_CROSSPASTE_DIR_NAME = ".crosspaste"
     }
 
     fun getUserDefaultStoragePath(): Path

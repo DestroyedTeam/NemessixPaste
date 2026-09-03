@@ -51,7 +51,7 @@ class PasteCommand : CliktCommand(name = "paste") {
         help =
             "Print only the paste content, exactly as stored — HTML/RTF print their source " +
                 "markup, image pastes dump the image bytes (for piping, e.g. " +
-                "`crosspaste paste -r | pbcopy` or `crosspaste paste -r > shot.png`)",
+                "`nemessixpaste paste -r | pbcopy` or `nemessixpaste paste -r > shot.png`)",
     ).flag()
 
     private val summary by option(
@@ -97,7 +97,7 @@ class PasteCommand : CliktCommand(name = "paste") {
     private fun printRawContent(detail: PasteDetailResponse) {
         if (detail.rawContent == null && detail.content != null) {
             echo(
-                "Error: the running CrossPaste app does not support --raw yet; " +
+                "Error: the running NemessixPaste app does not support --raw yet; " +
                     "update (or restart) the app, or use --summary instead.",
                 err = true,
             )
@@ -135,7 +135,7 @@ class PasteCommand : CliktCommand(name = "paste") {
         when (val action = resolveRawImageAction(detail.filePaths)) {
             RawImageAction.MissingPaths -> {
                 echo(
-                    "Error: the running CrossPaste app does not expose image file paths yet; " +
+                    "Error: the running NemessixPaste app does not expose image file paths yet; " +
                         "update (or restart) the app.",
                     err = true,
                 )

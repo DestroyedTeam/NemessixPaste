@@ -118,7 +118,7 @@ fun Routing.cliRouting(
                 call.respond(
                     HttpStatusCode.NotImplemented,
                     CliMessageDto(
-                        "CrossPaste is running headless; copying a paste to the " +
+                        "NemessixPaste is running headless; copying a paste to the " +
                             "system clipboard requires the desktop app.",
                     ),
                 )
@@ -438,14 +438,14 @@ private suspend fun handlePasteImage(
             cliLogger.warn {
                 "CLI image transcode unavailable: native graphics library failed to " +
                     "load (${e.message ?: e::class.simpleName}). On Debian/Ubuntu " +
-                    "install libgl1 and libegl1, then restart CrossPaste."
+                    "install libgl1 and libegl1, then restart NemessixPaste."
             }
             call.respond(
                 HttpStatusCode.ServiceUnavailable,
                 CliMessageDto(
-                    "Image decoding is unavailable: CrossPaste could not load its " +
+                    "Image decoding is unavailable: NemessixPaste could not load its " +
                         "native graphics library (${e.message ?: e::class.simpleName}). " +
-                        "On Debian/Ubuntu install libgl1 and libegl1, then restart CrossPaste.",
+                        "On Debian/Ubuntu install libgl1 and libegl1, then restart NemessixPaste.",
                 ),
             )
             return

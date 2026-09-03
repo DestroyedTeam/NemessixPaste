@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { NotificationManager } from "@/shared/notification/notification-manager";
-import { openCrossPasteWebInBrowser } from "@/shared/app/ui-support";
-import { CrossPasteWebService } from "@/shared/app/cross-paste-web-service";
+import { AppUrls } from "@/shared/app/app-urls";
+import { openUrlInBrowser } from "@/shared/app/ui-support";
 import { useI18n } from "@/shared/i18n/use-i18n";
 import {
   drainOversizeNotices,
@@ -10,7 +10,8 @@ import {
 
 /**
  * Drain oversize-paste notices persisted by the service worker and surface
- * them as in-panel notifications with a CTA to download the desktop client.
+ * them as in-panel notifications. A download CTA is shown only after the fork
+ * publishes its own release URL; it must never point at an upstream package.
  *
  * The service worker always enqueues a notice first, then sends a drain ping.
  * We drain on mount (to catch any queued while the panel was closed) and on
@@ -20,17 +21,15 @@ import {
 export function useOversizeNoticeListener(): void {
   const t = useI18n();
   useEffect(() => {
-    // Warm the locale path map so the CTA can open the correct localized URL
-    // (also gracefully falls back to /en/ if the fetch fails or is slow).
-    void CrossPasteWebService.refresh();
-
     const showNotice = (title: string, message: string) => {
-      NotificationManager.warning(title, message, null, {
-        label: t("install_desktop_client"),
-        onClick: () => {
-          void openCrossPasteWebInBrowser("download");
-        },
-      });
+      const downloadUrl = AppUrls.downloadUrl;
+      const action = downloadUrl
+        ? {
+            label: t("install_desktop_client"),
+            onClick: () => openUrlInBrowser(downloadUrl),
+          }
+        : undefined;
+      NotificationManager.warning(title, message, null, action);
     };
 
     let cancelled = false;

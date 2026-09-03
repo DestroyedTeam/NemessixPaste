@@ -252,7 +252,7 @@ class CliPairingService(
             else ->
                 return InitiateOutcome.DeviceNotFound(
                     "Device '$appInstanceId' was not found nearby. " +
-                        "Make sure CrossPaste is running on it and both are on the same network.",
+                        "Make sure NemessixPaste is running on it and both are on the same network.",
                 )
         }
 
@@ -269,7 +269,7 @@ class CliPairingService(
             resolved.connectState != SyncState.UNVERIFIED ->
                 return InitiateOutcome.Unavailable(
                     "Device is in an unexpected state (${connectStateName(resolved.connectState)}); " +
-                        "check it in the CrossPaste app and retry.",
+                        "check it in the NemessixPaste app and retry.",
                 )
         }
 
@@ -287,7 +287,7 @@ class CliPairingService(
             PairingCredentialType.QR_BEARER_TOKEN ->
                 InitiateOutcome.UnsupportedPeer(
                     "The device only supports QR pairing (app too old for CLI pairing); " +
-                        "update CrossPaste on it first.",
+                        "update NemessixPaste on it first.",
                 )
 
             PairingCredentialType.SAS_CODE -> {
@@ -642,7 +642,7 @@ class CliPairingService(
     private fun describeV3Error(reason: PairingV3UiError): String =
         when (reason) {
             PairingV3UiError.NOT_ACCEPTING ->
-                "The device is not accepting pairing right now; open CrossPaste on it and retry."
+                "The device is not accepting pairing right now; open NemessixPaste on it and retry."
 
             PairingV3UiError.INCORRECT_PIN ->
                 "Incorrect PIN. The device now shows a new PIN; enter that one."

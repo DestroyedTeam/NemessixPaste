@@ -1,5 +1,6 @@
 package com.crosspaste.app
 
+import androidx.compose.ui.awt.ComposeWindow
 import com.crosspaste.config.DesktopConfigManager
 import com.crosspaste.listener.ShortcutKeys
 import com.crosspaste.listener.ShortcutKeysListener
@@ -7,6 +8,7 @@ import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.macos.MacAppUtils
 import com.crosspaste.platform.macos.MacPasteUtils
 import com.crosspaste.utils.getSystemProperty
+import com.sun.jna.Pointer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +25,8 @@ class MacAppWindowManager(
     private val lazyShortcutKeysListener: Lazy<ShortcutKeysListener>,
     private val userDataPathProvider: UserDataPathProvider,
 ) : DesktopAppWindowManager(appSize) {
+
+    private val searchWindowFocusCoordinator = MacWindowFocusCoordinator()
 
     private val crosspasteBundleID = getSystemProperty().get("mac.bundleID")
 
@@ -152,8 +156,27 @@ class MacAppWindowManager(
         hideMainWindow()
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger) {
-        MacAppUtils.bringToFront(searchWindowTitle, showDockIcon(getCurrentMainWindowInfo().show))
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
+        val result =
+            searchWindowFocusCoordinator.focus(
+                acquireReadyTarget = ::getReadySearchWindow,
+                requestNativeFocus = { target ->
+                    // Recheck the owned AWT peer immediately before crossing the JNA boundary.
+                    // The Compose window reference in target keeps the NSWindow alive for the
+                    // duration of the synchronous native confirmation.
+                    if (!getCurrentSearchWindowInfo().show || !target.window.isDisplayable) {
+                        0
+                    } else {
+                        MacAppUtils.bringWindowToFront(
+                            target.pointer,
+                            showDockIcon(getCurrentMainWindowInfo().show),
+                        )
+                    }
+                },
+            )
+
+        logSearchWindowFocus(windowTrigger, result)
+        return result.focused
     }
 
     override suspend fun focusBubbleWindow() {
@@ -198,7 +221,68 @@ class MacAppWindowManager(
         )
         macPasteUtils.simulatePasteCommand()
     }
+
+    private fun getReadySearchWindow(): MacNativeWindowTarget? =
+        runCatching {
+            if (!getCurrentSearchWindowInfo().show) {
+                return@runCatching null
+            }
+            val window = searchComposeWindow ?: return@runCatching null
+            if (!window.isDisplayable) {
+                return@runCatching null
+            }
+
+            val handle = window.windowHandle
+            if (handle == 0L) {
+                null
+            } else {
+                MacNativeWindowTarget(window, Pointer(handle))
+            }
+        }.getOrNull()
+
+    private fun logSearchWindowFocus(
+        windowTrigger: WindowTrigger,
+        result: MacWindowFocusResult,
+    ) {
+        val attemptSummary =
+            result.attempts.mapIndexed { index, attempt ->
+                val requestMillis = attempt.nativeRequestNanos?.toMillisecondsText() ?: "not-run"
+                val status = attempt.nativeStatus?.toString() ?: "none"
+                val failure = attempt.failure?.javaClass?.simpleName ?: "none"
+                "#${index + 1}{readyMs=${attempt.readinessNanos.toMillisecondsText()}," +
+                    "nativeMs=$requestMillis,status=$status,error=$failure}"
+            }
+
+        val message = {
+            "macOS search focus confirmed=${result.focused}, trigger=$windowTrigger, " +
+                "attempts=${attemptSummary.joinToString()}, " +
+                "retryDelayMs=${result.retryDelayNanos.toMillisecondsText()}, " +
+                "totalMs=${result.totalNanos.toMillisecondsText()}"
+        }
+        val nativeFailure = result.attempts.firstNotNullOfOrNull { it.failure }
+
+        when {
+            nativeFailure != null -> logger.warn(nativeFailure, message)
+            result.focused -> logger.info(message)
+            else -> logger.warn(message)
+        }
+    }
+
+    private fun Long.toMillisecondsText(): String {
+        val wholeMillis = this / NANOS_PER_MILLISECOND
+        val hundredths = this % NANOS_PER_MILLISECOND / 10_000L
+        return "$wholeMillis.${hundredths.toString().padStart(2, '0')}"
+    }
+
+    private companion object {
+        const val NANOS_PER_MILLISECOND: Long = 1_000_000L
+    }
 }
+
+private data class MacNativeWindowTarget(
+    val window: ComposeWindow,
+    val pointer: Pointer,
+)
 
 private data class MacAppInfo(
     val bundleIdentifier: String,

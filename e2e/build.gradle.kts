@@ -9,7 +9,7 @@ project.projectDir
     .reader()
     .use { versionProperties.load(it) }
 
-group = "com.crosspaste"
+group = "com.destroyedteam.nemessixpaste"
 version = versionProperties.getProperty("version")
 
 plugins {

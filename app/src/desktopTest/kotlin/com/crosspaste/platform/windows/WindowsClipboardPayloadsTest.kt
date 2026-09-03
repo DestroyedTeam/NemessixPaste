@@ -1,0 +1,159 @@
+package com.crosspaste.platform.windows
+
+import com.crosspaste.paste.DesktopWriteTransferable
+import com.crosspaste.platform.windows.html.EHTMLReadMode
+import com.crosspaste.platform.windows.html.HTMLCodec
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.SystemFlavorMap
+import java.awt.datatransfer.Transferable
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class WindowsClipboardPayloadsTest {
+
+    private companion object {
+
+        const val TEXT_SENTINEL = "\u00A0 \tfun main() {  \r\n\tprintln(\"a  b\")\n}\r\n\r\n\t \r\n"
+    }
+
+    @Test
+    fun `native CF UNICODETEXT payload round trips every whitespace code unit`() {
+        val payload = buildCfUnicodeTextClipboardPayload(TEXT_SENTINEL)
+
+        assertContentEquals(byteArrayOf(0, 0), payload.takeLast(2).toByteArray())
+        assertEquals(TEXT_SENTINEL, decodeCfUnicodeTextClipboardPayload(payload))
+    }
+
+    @Test
+    fun `native CF HTML payload preserves mixed whitespace and has one transport terminator`() {
+        val fragment = "\t<pre>  alpha\r\n\r\nbeta\n\u4e2d\u6587\u00A0\t </pre>\r\n"
+        val html =
+            "<html>\r\n<body>\n<!--StartFragment-->" +
+                fragment +
+                "<!--EndFragment-->\r\n</body>\n</html>"
+
+        val nativePayload = buildCfHtmlClipboardPayload(html)
+        val cfHtml = nativePayload.copyOf(nativePayload.size - 1)
+
+        assertEquals(0, nativePayload.last())
+        assertContentEquals(
+            html.encodeToByteArray(),
+            HTMLCodec(cfHtml.inputStream(), EHTMLReadMode.HTML_READ_ALL).use { it.readBytes() },
+        )
+        assertContentEquals(
+            fragment.encodeToByteArray(),
+            HTMLCodec(cfHtml.inputStream(), EHTMLReadMode.HTML_READ_FRAGMENT).use { it.readBytes() },
+        )
+
+        val endHtml = readOffset(cfHtml, HTMLCodec.END_HTML)
+        assertEquals(cfHtml.size, endHtml)
+        assertEquals(0, nativePayload[endHtml])
+    }
+
+    @Test
+    fun `fidelity transferable overlays text and html but delegates unrelated flavors`() {
+        val plainStringFlavor =
+            DataFlavor("text/plain; class=java.lang.String; charset=UTF-8", "text/plain")
+        val delegate =
+            FixedTransferable(
+                mapOf(
+                    DataFlavor.stringFlavor to "normalized\ntext",
+                    plainStringFlavor to "also normalized\ntext",
+                    DataFlavor.imageFlavor to Any(),
+                ),
+            )
+        val rawHtml = buildCfHtmlClipboardPayload("<pre>\tcode\r\n\r\n</pre>").dropLast(1).toByteArray()
+        val rawHtmlString = requireNotNull(decodeCfHtmlClipboardPayload(rawHtml))
+        val rawFormats = WindowsClipboardRawFormats(TEXT_SENTINEL, rawHtmlString)
+        val transferable = WindowsFidelityTransferable(delegate, rawFormats)
+
+        assertEquals(TEXT_SENTINEL, transferable.getTransferData(DataFlavor.stringFlavor))
+        assertEquals(TEXT_SENTINEL, transferable.getTransferData(plainStringFlavor))
+        assertEquals(rawHtmlString, transferable.getTransferData(DataFlavor.selectionHtmlFlavor))
+        assertSame(
+            delegate.getTransferData(DataFlavor.imageFlavor),
+            transferable.getTransferData(DataFlavor.imageFlavor),
+        )
+        assertEquals(true, transferable.isDataFlavorSupported(DataFlavor.selectionHtmlFlavor))
+    }
+
+    @Test
+    fun `AWT write carries private nonce without replacing visible flavors`() {
+        val transferable =
+            DesktopWriteTransferable(
+                linkedMapOf(DataFlavor.stringFlavor to TEXT_SENTINEL),
+            )
+
+        val expectedNonce = tagWindowsClipboardWrite(transferable)
+
+        assertEquals(TEXT_SENTINEL, transferable.getTransferData(DataFlavor.stringFlavor))
+        assertTrue(transferable.isDataFlavorSupported(windowsClipboardOwnerNonceFlavor))
+        assertTrue(windowsClipboardOwnerNonceFlavor in transferable.transferDataFlavors)
+        assertEquals(InputStream::class.java, windowsClipboardOwnerNonceFlavor.representationClass)
+        assertFalse(windowsClipboardOwnerNonceFlavor.isFlavorTextType)
+        val firstValue =
+            assertIs<ByteArrayInputStream>(
+                transferable.getTransferData(windowsClipboardOwnerNonceFlavor),
+            )
+        val secondValue =
+            assertIs<ByteArrayInputStream>(
+                transferable.getTransferData(windowsClipboardOwnerNonceFlavor),
+            )
+        assertNotSame(firstValue, secondValue)
+        assertContentEquals(expectedNonce, firstValue.use { it.readBytes() })
+        assertContentEquals(expectedNonce, secondValue.use { it.readBytes() })
+        assertEquals(
+            listOf(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT),
+            (SystemFlavorMap.getDefaultFlavorMap() as SystemFlavorMap)
+                .getNativesForFlavor(windowsClipboardOwnerNonceFlavor),
+        )
+    }
+
+    @Test
+    fun `native overlay requires exact sequence and ownership nonce`() {
+        val nonce = ByteArray(WINDOWS_CLIPBOARD_OWNER_NONCE_SIZE) { it.toByte() }
+        val competingWriteNonce = nonce.copyOf().also { it[0] = 99 }
+
+        assertTrue(isExpectedClipboardWrite(42, 42, nonce, nonce.copyOf()))
+        assertFalse(isExpectedClipboardWrite(42, 43, nonce, nonce.copyOf()))
+        assertFalse(isExpectedClipboardWrite(0, 0, nonce, nonce.copyOf()))
+        assertFalse(isExpectedClipboardWrite(42, 42, nonce, null))
+        // Models the original race: B publishes between AWT and sequence capture, so B's sequence
+        // can match both expected/actual; the nonce still rejects overlaying A onto B.
+        assertFalse(isExpectedClipboardWrite(43, 43, nonce, competingWriteNonce))
+        assertFalse(isExpectedClipboardWrite(42, 42, nonce, nonce + 0))
+    }
+
+    private fun readOffset(
+        cfHtml: ByteArray,
+        field: String,
+    ): Int =
+        requireNotNull(
+            cfHtml
+                .toString(Charsets.UTF_8)
+                .lineSequence()
+                .firstOrNull { it.startsWith(field) }
+                ?.substring(field.length)
+                ?.trim()
+                ?.toIntOrNull(),
+        )
+}
+
+private class FixedTransferable(
+    private val data: Map<DataFlavor, Any>,
+) : Transferable {
+
+    override fun getTransferDataFlavors(): Array<DataFlavor> = data.keys.toTypedArray()
+
+    override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean = data.containsKey(flavor)
+
+    override fun getTransferData(flavor: DataFlavor?): Any = requireNotNull(data[flavor])
+}

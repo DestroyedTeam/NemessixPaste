@@ -2,12 +2,13 @@ package com.crosspaste.app
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WindowsZipUpdaterTest {
 
-    private val fileName = "crosspaste-2.1.3-2297-windows-amd64.zip"
+    private val fileName = "nemessixpaste-2.1.3-2297-windows-amd64.zip"
 
     private val expectedHash = "91100db3f6e84b7900000000000000000000000000000000000000000000abcd"
 
@@ -15,9 +16,9 @@ class WindowsZipUpdaterTest {
     fun `parses the digest for the matching file from a shasum listing`() {
         val checksum =
             """
-            deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  crosspaste.dmg
+            deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  nemessixpaste.dmg
             $expectedHash  $fileName
-            cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe  crosspaste_2.1.3-2297_amd64.deb
+            cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe  nemessixpaste_2.1.3-2297_amd64.deb
             """.trimIndent()
 
         assertEquals(expectedHash, WindowsZipUpdater.parseChecksum(checksum, fileName))
@@ -37,7 +38,7 @@ class WindowsZipUpdaterTest {
 
     @Test
     fun `does not match a filename that only shares a prefix`() {
-        val checksum = "$expectedHash  crosspaste-2.1.3-2297-windows-amd64.zip.sig"
+        val checksum = "$expectedHash  nemessixpaste-2.1.3-2297-windows-amd64.zip.sig"
         assertNull(WindowsZipUpdater.parseChecksum(checksum, fileName))
     }
 
@@ -50,8 +51,24 @@ class WindowsZipUpdaterTest {
 
     @Test
     fun `treats remote hosts as non-loopback`() {
-        assertEquals(false, WindowsZipUpdater.isLoopbackHost("https://github.com/CrossPaste/x"))
-        assertEquals(false, WindowsZipUpdater.isLoopbackHost("https://oss.crosspaste.com/2.1.5"))
+        assertEquals(false, WindowsZipUpdater.isLoopbackHost("https://github.com/DestroyedTeam/NemessixPaste"))
+        assertEquals(false, WindowsZipUpdater.isLoopbackHost("https://updates.example.test/2.1.5"))
         assertEquals(false, WindowsZipUpdater.isLoopbackHost("not a url"))
+    }
+
+    @Test
+    fun `official updates stay disabled until fork release assets exist`() {
+        assertFalse(WindowsZipUpdater.OFFICIAL_RELEASE_FEED_CONFIGURED)
+        assertFalse(WindowsZipUpdater.NEMESSIXPASTE_MICROSOFT_STORE_CONFIGURED)
+        assertEquals(
+            WindowsUpdateChannel.UNSUPPORTED,
+            resolveWindowsUpdateChannel(
+                isWindows = true,
+                releaseFeedConfigured = false,
+                isForkMicrosoftStoreInstall = false,
+                conveyorCanSelfUpdate = true,
+                installDirWritable = true,
+            ),
+        )
     }
 }

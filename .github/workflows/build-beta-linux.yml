@@ -4,9 +4,9 @@ name: "Build Beta (Linux)"
 # community testing — e.g. the ARM64 request in #4581.
 #
 # This deliberately does NOT reuse the release pipeline: it never uploads to
-# the production OSS bucket, never mirrors the update site, and never touches
-# the auto-update metadata. It only builds the two Linux machines and
-# publishes the artifacts to a single rolling "beta" GitHub pre-release. The
+# an external bucket, never mirrors an update site, and never touches
+# auto-update metadata. It only builds the two Linux machines and publishes
+# artifacts to this private fork's rolling "beta" GitHub pre-release. The
 # "beta" tag does not match the `x.y.z.w` pattern that triggers
 # build-release.yml, so it cannot kick off a real release.
 #
@@ -39,6 +39,9 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      - name: Verify fork release isolation
+        run: ./.github/scripts/check-fork-release-isolation.sh
 
       # https://github.com/actions/runner-images/issues/2840
       - name: Clear unnecessary files to free up space
@@ -153,9 +156,15 @@ jobs:
       - name: Collect Linux beta artifacts
         run: |
           mkdir -p beta-dist
-          find output -maxdepth 2 -name 'crosspaste-*-linux-*.tar.gz' -exec cp {} beta-dist/ \;
+          find output -maxdepth 2 -name 'nemessixpaste-*-linux-*.tar.gz' -exec cp {} beta-dist/ \;
           find output -maxdepth 2 -name '*.deb' -exec cp {} beta-dist/ \;
-          find output -maxdepth 2 -name 'crosspaste-*.AppImage' -exec cp {} beta-dist/ \;
+          find output -maxdepth 2 -name 'nemessixpaste-*.AppImage' -exec cp {} beta-dist/ \;
+          test -n "$(find beta-dist -maxdepth 1 -type f -print -quit)"
+          legacy_artifact="$(find beta-dist -maxdepth 1 -type f -iname 'crosspaste-*' -print -quit)"
+          if [ -n "$legacy_artifact" ]; then
+            echo "Unexpected legacy-branded beta artifact: $legacy_artifact" >&2
+            exit 1
+          fi
           (cd beta-dist && sha256sum * > SHA256SUMS.txt)
           echo "Collected beta artifacts:"
           ls -la beta-dist
@@ -171,5 +180,5 @@ jobs:
           gh release create "$TAG" beta-dist/* \
             --prerelease \
             --target "${{ github.sha }}" \
-            --title "CrossPaste Linux Beta (build ${{ env.REVISION }})" \
+            --title "NemessixPaste Linux Beta (build ${{ env.REVISION }})" \
             --notes "${{ github.event.inputs.notes }}"

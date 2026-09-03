@@ -145,7 +145,7 @@ internal suspend fun executeToken(
         executeTokenInner(wait, timeoutSeconds, deadline, json, io, pollInterval, sleep, fetch)
     } catch (e: CliClientException) {
         if (isTokenRouteMissing(e)) {
-            io.stderr("Error: The running CrossPaste app is too old for this command; update it first.")
+            io.stderr("Error: The running NemessixPaste app is too old for this command; update it first.")
             1
         } else {
             throw e
@@ -279,5 +279,5 @@ internal fun noPairingMessage(
         "No pairing request arrived within ${timeoutSeconds}s."
     } else {
         "No pairing in progress. Start pairing from the other device " +
-            "(crosspaste pair), or rerun with --wait."
+            "(nemessixpaste pair), or rerun with --wait."
     }

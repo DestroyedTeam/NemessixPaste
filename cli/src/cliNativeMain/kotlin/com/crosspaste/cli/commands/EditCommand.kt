@@ -167,7 +167,7 @@ private fun CliktCommand.updatePasteInPlace(
             // the running app predates in-place editing
             if (e.statusCode == 404 && !e.hasServerMessage) {
                 echo(
-                    "Error: the running CrossPaste app does not support editing " +
+                    "Error: the running NemessixPaste app does not support editing " +
                         "pastes in place; please update the app.",
                     err = true,
                 )
@@ -224,7 +224,7 @@ internal fun editTempFileName(
             "rtf" -> "rtf"
             else -> "txt"
         }
-    return "crosspaste-edit-$id.$extension"
+    return "nemessixpaste-edit-$id.$extension"
 }
 
 /**

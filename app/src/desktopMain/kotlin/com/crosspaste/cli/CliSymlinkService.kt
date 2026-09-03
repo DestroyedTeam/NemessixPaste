@@ -46,7 +46,7 @@ enum class CliSymlinkState {
     /**
      * The app runs from a Gatekeeper App Translocation mount (randomized,
      * ephemeral path): a symlink installed now would die as soon as the app
-     * exits or moves. The user must move CrossPaste to /Applications first;
+     * exits or moves. The user must move NemessixPaste to /Applications first;
      * installation is refused in this state.
      */
     TRANSLOCATED,
@@ -90,20 +90,20 @@ data class ShellAvailability(
  * 2026-08-21: the settings entry is visible on every platform and in dev
  * runs; only the install action stays macOS-specific).
  *
- * - macOS: maintains the /usr/local/bin/crosspaste symlink pointing at the
+ * - macOS: maintains the /usr/local/bin/nemessixpaste symlink pointing at the
  *   bundled CLI. Installing first tries a plain symlink (works when
  *   /usr/local/bin is user-writable, e.g. Homebrew-on-Intel machines) and
  *   falls back to an osascript "with administrator privileges" prompt (the
  *   VS Code model) — /usr/local/bin is root-owned or absent on stock installs.
  * - Windows: MSIX installs (Store and the Conveyor site installer) get the
- *   `crosspaste-cli` execution alias at install time and their ACL-protected
+ *   `nemessixpaste-cli` execution alias at install time and their ACL-protected
  *   payload path changes on every update, so they are
  *   [CliSymlinkState.EXTERNALLY_MANAGED]. Portable-zip and dev installs live
  *   at a stable path with no installer wiring; there the app offers a
  *   one-click "add the CLI's folder to the user PATH" via
  *   [WindowsUserPathManager].
  * - Linux: PATH wiring happens at install time (deb symlink
- *   /usr/bin/crosspaste), so the state is
+ *   /usr/bin/nemessixpaste), so the state is
  *   [CliSymlinkState.EXTERNALLY_MANAGED] and only observation (executable
  *   path, shell availability) is offered.
  * - Dev runs: the binary is resolved from `cliBinaryPath` in
@@ -128,12 +128,12 @@ class CliSymlinkService(
 ) {
 
     companion object {
-        const val DEFAULT_LINK_PATH = "/usr/local/bin/crosspaste"
+        const val DEFAULT_LINK_PATH = "/usr/local/bin/nemessixpaste"
 
-        const val COMMAND_NAME = "crosspaste"
+        const val COMMAND_NAME = "nemessixpaste"
 
-        /** `crosspaste.exe` is Conveyor's GUI-launch alias, so the CLI keeps its own name. */
-        const val WINDOWS_COMMAND_NAME = "crosspaste-cli"
+        /** The Windows GUI launcher and CLI need distinct execution aliases. */
+        const val WINDOWS_COMMAND_NAME = "nemessixpaste-cli"
 
         private val PROBED_UNIX_SHELLS = listOf("/bin/zsh", "/bin/bash")
 
@@ -592,7 +592,7 @@ class CliSymlinkService(
 }
 
 /** Tags the shell-availability probe's answer so profile banners can never be mistaken for it. */
-internal const val RESOLVED_MARKER = "__CROSSPASTE_RESOLVED__"
+internal const val RESOLVED_MARKER = "__NEMESSIXPASTE_RESOLVED__"
 
 /** Extracts the marker-tagged path from a probe's output, ignoring any profile noise around it. */
 internal fun parseResolvedCommand(output: String): String? =
@@ -616,7 +616,7 @@ internal fun isMsixPayloadPath(path: String): Boolean =
 
 /** The packaged (and dev-built) CLI file name for [platform]. */
 internal fun cliBinaryFileName(platform: Platform): String =
-    if (platform.isWindows()) "crosspaste-cli.exe" else "crosspaste-cli"
+    if (platform.isWindows()) "nemessixpaste-cli.exe" else "nemessixpaste-cli"
 
 /** Maps the host platform to `:cli:assembleDist`'s output directory under cli/dist/. */
 internal fun devCliDistTarget(platform: Platform): String {

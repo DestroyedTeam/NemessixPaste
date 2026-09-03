@@ -31,14 +31,14 @@ fun createEditTempDir(): Path? {
             ?: return null
     val stamp = "${GetCurrentProcessId()}-${time(null)}"
     for (attempt in 0 until 100) {
-        val candidate = "${base.trimEnd('\\')}\\crosspaste-edit-$stamp-$attempt"
+        val candidate = "${base.trimEnd('\\')}\\nemessixpaste-edit-$stamp-$attempt"
         if (CreateDirectoryW(candidate, null) != 0) return candidate.toPath()
     }
     return null
 }
 
 /** The variable [runEditor] hands the file path to cmd through. */
-internal const val EDIT_FILE_ENV = "CROSSPASTE_EDIT_FILE"
+internal const val EDIT_FILE_ENV = "NEMESSIXPASTE_EDIT_FILE"
 
 /**
  * Runs the editor via cmd.exe using the wide-character _wsystem: the ANSI
@@ -49,7 +49,7 @@ internal const val EDIT_FILE_ENV = "CROSSPASTE_EDIT_FILE"
  * inside double quotes, so a literal path containing %NAME% (legal in
  * Windows paths, e.g. via a %TEMP% that contains one) would be rewritten
  * into a different path. Instead the path is exported as [EDIT_FILE_ENV] and
- * the command references %CROSSPASTE_EDIT_FILE% — cmd's single-pass
+ * the command references %NEMESSIXPASTE_EDIT_FILE% — cmd's single-pass
  * expansion then yields the exact literal path, whatever it contains, and
  * `"` is not a legal Windows path character so the expanded value cannot
  * break the surrounding quotes. Returns the shell's exit status.

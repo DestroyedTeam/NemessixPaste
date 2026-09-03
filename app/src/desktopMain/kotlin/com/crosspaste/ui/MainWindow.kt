@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -93,6 +94,7 @@ fun MainWindow(windowIcon: Painter?) {
 
     val isMacos = remember { platform.isMacos() }
     val isWindows = remember { platform.isWindows() }
+    var accessibilityPromptDismissed by remember { mutableStateOf(false) }
 
     Window(
         onCloseRequest = {
@@ -211,9 +213,12 @@ fun MainWindow(windowIcon: Painter?) {
             MainWindowContext(mainWindowInfo) {
                 CrossPasteMainWindowContent()
                 val accessibilityDialogShowing =
-                    config.showGrantAccessibility && !appLaunchState.accessibilityPermissions
+                    isMacos &&
+                        !appLaunchState.accessibilityPermissions &&
+                        !accessibilityPromptDismissed
                 if (accessibilityDialogShowing) {
                     GrantAccessibilityDialog {
+                        accessibilityPromptDismissed = true
                         configManager.updateConfig("showGrantAccessibility", false)
                     }
                 } else if (isMacos && config.showInstallCliPrompt) {

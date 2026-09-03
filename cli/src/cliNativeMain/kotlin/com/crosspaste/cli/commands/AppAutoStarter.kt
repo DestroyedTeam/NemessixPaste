@@ -14,22 +14,22 @@ class AppAutoStarter(
 ) {
 
     suspend fun startAndWait(echo: (message: String) -> Unit): Boolean {
-        echo("Starting CrossPaste...")
+        echo("Starting NemessixPaste...")
 
         val launched = launcher.launch()
         if (!launched) {
-            echo("Failed to start CrossPaste. Please start it manually.")
+            echo("Failed to start NemessixPaste. Please start it manually.")
             return false
         }
 
-        echo("Waiting for CrossPaste to become ready...")
+        echo("Waiting for NemessixPaste to become ready...")
         val ready = readinessChecker.waitForAppReady()
         if (!ready) {
-            echo("Timed out waiting for CrossPaste to become ready. Please check the application manually.")
+            echo("Timed out waiting for NemessixPaste to become ready. Please check the application manually.")
             return false
         }
 
-        echo("CrossPaste is now running.")
+        echo("NemessixPaste is now running.")
         return true
     }
 }

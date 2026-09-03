@@ -33,7 +33,10 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
             for type in item.types {
                 if type.rawValue == "com.apple.is-remote-clipboard" {
                     isRemote.pointee = true
-                } else if type.rawValue == "com.crosspaste" {
+                } else if
+                    type.rawValue == "com.destroyedteam.nemessixpaste" ||
+                    type.rawValue == "com.crosspaste"
+                {
                     isCrossPaste.pointee = true
                 }
             }
@@ -96,8 +99,8 @@ public func writeFilesToPasteboard(
         let item = NSPasteboardItem()
         // Lazy: data is provided via callback only when the pasteboard consumer reads it
         item.setDataProvider(provider, forTypes: [.fileURL])
-        // Eager: mark as CrossPaste to prevent self-consumption in the polling loop
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("com.crosspaste"))
+        // Eager: mark as NemessixPaste to prevent self-consumption in the polling loop
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("com.destroyedteam.nemessixpaste"))
         items.append(item)
     }
 
@@ -131,7 +134,12 @@ public func getPassword(service: UnsafePointer<CChar>, account: UnsafePointer<CC
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
 
-    guard status == errSecSuccess else { return nil }
+    guard status == errSecSuccess else {
+        if status != errSecItemNotFound {
+            NSLog("NemessixPaste Keychain read failed with OSStatus %d", status)
+        }
+        return nil
+    }
 
     if let data = item as? Data, let password = String(data: data, encoding: .utf8) {
         return UnsafePointer<CChar>(strdup(password))
@@ -267,7 +275,7 @@ public func mainToBack(
 ) {
     let appNameString = String(cString: appName)
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "CrossPaste", appName: appNameString)
+        hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
     }
 }
 
@@ -280,7 +288,7 @@ public func mainToBack(
     let appNameString = String(cString: appName)
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "CrossPaste", appName: appNameString)
+        hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             keyCodes.withUnsafeBufferPointer { buffer in
@@ -297,7 +305,7 @@ public func searchToBack(
 ) {
     let appNameString = String(cString: appName)
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "CrossPaste Search", appName: appNameString)
+        hideWindowAndActivateApp(hideTitle: "NemessixPaste Search", appName: appNameString)
     }
 }
 
@@ -310,7 +318,7 @@ public func searchToBackAndPaste(
     let appNameString = String(cString: appName)
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "CrossPaste Search", appName: appNameString)
+        hideWindowAndActivateApp(hideTitle: "NemessixPaste Search", appName: appNameString)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             keyCodes.withUnsafeBufferPointer { buffer in
@@ -463,21 +471,73 @@ private func applyActivationPolicy(showDockIcon: Bool) -> Bool {
     return false
 }
 
+// Keep these flags aligned with MacWindowFocusStatus on the JVM side. Returning
+// the observed AppKit state (instead of merely queueing work) lets the caller
+// distinguish "ordered but not focused" from a confirmed activation.
+private let windowFocusVisible: Int32 = 1
+private let windowFocusKey: Int32 = 1 << 1
+private let windowFocusAppActive: Int32 = 1 << 2
+
+private func currentWindowFocusStatus(_ window: NSWindow) -> Int32 {
+    var status: Int32 = 0
+    if window.isVisible {
+        status |= windowFocusVisible
+    }
+    if window.isKeyWindow {
+        status |= windowFocusKey
+    }
+    if NSApplication.shared.isActive {
+        status |= windowFocusAppActive
+    }
+    return status
+}
+
+private func showAndFocusWindow(_ window: NSWindow, showDockIcon: Bool) -> Int32 {
+    guard window.windowNumber > 0 else { return 0 }
+
+    let app = NSApplication.shared
+    _ = applyActivationPolicy(showDockIcon: showDockIcon)
+    app.activate(ignoringOtherApps: true)
+
+    if window.isMiniaturized {
+        window.deminiaturize(nil)
+    }
+    window.makeKeyAndOrderFront(nil)
+    window.orderFrontRegardless()
+    window.makeKey()
+
+    return currentWindowFocusStatus(window)
+}
+
+private func runOnMainThread(_ operation: @escaping () -> Int32) -> Int32 {
+    if Thread.isMainThread {
+        return operation()
+    }
+    return DispatchQueue.main.sync(execute: operation)
+}
+
+@_cdecl("bringWindowToFront")
+public func bringWindowToFront(_ rawPtr: UnsafeRawPointer?, showDockIcon: Int32) -> Int32 {
+    guard let rawPtr = rawPtr else { return 0 }
+
+    return runOnMainThread {
+        let window = Unmanaged<NSWindow>.fromOpaque(rawPtr).takeUnretainedValue()
+        let popUpMenuLevel = CGWindowLevelForKey(.popUpMenuWindow)
+        window.level = NSWindow.Level(rawValue: Int(popUpMenuLevel))
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        return showAndFocusWindow(window, showDockIcon: showDockIcon != 0)
+    }
+}
+
 @_cdecl("bringToFront")
 public func bringToFront(windowTitle: UnsafePointer<CChar>, showDockIcon: Int32) {
     let title = String(cString: windowTitle)
     DispatchQueue.main.async {
         let app = NSApplication.shared
-        app.activate(ignoringOtherApps: true)
         let windows = app.windows
         for window in windows {
             if window.title == title {
-                window.makeKeyAndOrderFront(nil)
-                if applyActivationPolicy(showDockIcon: showDockIcon != 0) {
-                    app.activate(ignoringOtherApps: true)
-                }
-                window.orderFrontRegardless()
-                window.makeKey()
+                _ = showAndFocusWindow(window, showDockIcon: showDockIcon != 0)
                 break
             }
         }
@@ -713,7 +773,7 @@ public func createVideoThumbnail(
 
 private var networkPathMonitor: NWPathMonitor?
 private var networkStateCallback: (@convention(c) () -> Void)?
-private let networkMonitorQueue = DispatchQueue(label: "com.crosspaste.networkStateMonitor")
+private let networkMonitorQueue = DispatchQueue(label: "com.destroyedteam.nemessixpaste.networkStateMonitor")
 
 @_cdecl("startNetworkStateMonitor")
 public func startNetworkStateMonitor(callback: @escaping @convention(c) () -> Void) {

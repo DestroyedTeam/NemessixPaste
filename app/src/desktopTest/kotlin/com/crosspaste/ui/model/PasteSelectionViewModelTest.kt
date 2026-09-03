@@ -62,7 +62,7 @@ class PasteSelectionViewModelTest {
     }
 
     @Test
-    fun `initial focused element is search input for type-first recall`() {
+    fun `search input retains text capture while history starts with a selection anchor`() {
         val vm = createVm()
         assertEquals(FocusedElement.SEARCH_INPUT, vm.focusedElement.value)
     }
@@ -86,8 +86,23 @@ class PasteSelectionViewModelTest {
     }
 
     @Test
-    fun `initial selected indexes is list of 0`() =
+    fun `inline editor completion restores recall focus only while editor still owns it`() {
+        val vm = createVm()
+
+        vm.setFocusedElement(FocusedElement.INLINE_EDITOR)
+        vm.restorePasteListFocusAfterInlineEditor()
+        assertEquals(FocusedElement.PASTE_LIST, vm.focusedElement.value)
+
+        vm.setFocusedElement(FocusedElement.INLINE_EDITOR)
+        vm.setFocusedElement(FocusedElement.COMMAND)
+        vm.restorePasteListFocusAfterInlineEditor()
+        assertEquals(FocusedElement.COMMAND, vm.focusedElement.value)
+    }
+
+    @Test
+    fun `first available history item is selected immediately`() =
         runTest {
+            resultsFlow.value = createMockResults(3)
             val vm = createVm()
             assertEquals(listOf(0), vm.awaitSelectedIndexes())
         }
@@ -157,8 +172,8 @@ class PasteSelectionViewModelTest {
             vm.selectNext()
             advanceUntilIdle()
 
-            // Should remain at initial value
-            assertEquals(listOf(0), vm.awaitSelectedIndexes())
+            // No phantom selection is exposed while there is nothing to paste.
+            assertEquals(emptyList(), vm.awaitSelectedIndexes())
         }
 
     @Test
@@ -281,20 +296,26 @@ class PasteSelectionViewModelTest {
             resultsFlow.value = createMockResults(3)
             advanceUntilIdle()
 
-            // Should fall back to [0] since 4 >= 3
-            assertEquals(listOf(0), vm.awaitSelectedIndexes())
+            // Keep the nearest remaining history item rather than jumping to the start.
+            assertEquals(listOf(2), vm.awaitSelectedIndexes())
 
             // The private navigation source must be normalized too; otherwise this would
-            // continue from the stale index 4 and jump straight to the last item (2).
+            // continue from the stale index 4 and calculate against the wrong range.
             vm.selectNext()
-            assertEquals(listOf(1), vm.awaitSelectedIndexes())
+            assertEquals(listOf(2), vm.awaitSelectedIndexes())
+
+            // A later page expansion must not resurrect the deleted stale index 4.
+            resultsFlow.value = createMockResults(6)
+            advanceUntilIdle()
+            assertEquals(listOf(2), vm.awaitSelectedIndexes())
         }
 
     @Test
     fun `selection normalization keeps only valid indexes and always has an anchor`() {
         assertEquals(listOf(1, 2), normalizeSelectedIndexes(listOf(-1, 1, 2, 5), resultSize = 3))
-        assertEquals(listOf(0), normalizeSelectedIndexes(listOf(4), resultSize = 3))
-        assertEquals(listOf(0), normalizeSelectedIndexes(emptyList(), resultSize = 0))
+        assertEquals(listOf(2), normalizeSelectedIndexes(listOf(4), resultSize = 3))
+        assertEquals(listOf(0), normalizeSelectedIndexes(emptyList(), resultSize = 3))
+        assertEquals(emptyList(), normalizeSelectedIndexes(emptyList(), resultSize = 0))
     }
 
     @Test

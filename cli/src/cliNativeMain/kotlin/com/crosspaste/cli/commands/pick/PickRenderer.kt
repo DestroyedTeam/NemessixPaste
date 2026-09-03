@@ -49,7 +49,7 @@ internal val SPINNER_FRAMES = listOf("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "
 private const val BRAND_START = 0x1E80FF
 private const val BRAND_END = 0x00E5C7
 
-private const val BRAND_TEXT = "◤ CrossPaste"
+private const val BRAND_TEXT = "◤ NemessixPaste"
 
 internal fun typeStyle(typeName: String): TextStyle =
     when (typeName) {

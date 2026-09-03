@@ -31,13 +31,12 @@ import kotlin.experimental.ExperimentalNativeApi
 
 /**
  * The name users actually invoke, shown in usage/help output and hints. On
- * Windows the MSIX execution alias is `crosspaste-cli` (`crosspaste` is
- * hardwired by Conveyor to launch the GUI); on macOS/Linux the terminal
- * command is `crosspaste` (symlink to the bundled crosspaste-cli binary).
+ * Windows uses the `nemessixpaste-cli` execution alias; on macOS/Linux the
+ * terminal command is `nemessixpaste` (a symlink to the bundled CLI binary).
  */
 @OptIn(ExperimentalNativeApi::class)
 internal val cliCommandName: String =
-    if (Platform.osFamily == OsFamily.WINDOWS) "crosspaste-cli" else "crosspaste"
+    if (Platform.osFamily == OsFamily.WINDOWS) "nemessixpaste-cli" else "nemessixpaste"
 
 class CrossPasteCommand(
     /** Injectable so tests of the implicit-copy path never touch real stdin. */
@@ -55,19 +54,19 @@ class CrossPasteCommand(
         )
 
     override fun help(context: Context): String =
-        "CrossPaste CLI - interact with your local CrossPaste application. " +
+        "NemessixPaste CLI - interact with your local NemessixPaste application. " +
             "When input is piped and no command is given, behaves as `copy`: " +
             "`git log | $cliCommandName` copies the log."
 
     override fun helpEpilog(context: Context): String =
         "Command aliases: c = copy, p = paste, h = history.\n\n" +
-            "Exit codes: 0 success, 1 error, 2 usage error, 3 CrossPaste not running."
+            "Exit codes: 0 success, 1 error, 2 usage error, 3 NemessixPaste not running."
 
     val json by option("--json", help = "Output in JSON format for machine consumption").flag()
 
     val autoStart by option(
         help =
-            "When CrossPaste is not running: --start launches it without asking, --no-start " +
+            "When NemessixPaste is not running: --start launches it without asking, --no-start " +
                 "never launches it. Default is to ask on an interactive terminal and to fail " +
                 "with exit code 3 otherwise.",
     ).switch(

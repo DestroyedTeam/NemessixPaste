@@ -156,9 +156,7 @@ class CliServerTest {
                 .of(System.getProperty("java.io.tmpdir"), "cs-${(100000..999999).random()}")
                 .also { Files.createDirectories(it) }
         // Same directory naming as CliServer.resolveSocketPath
-        val sanitizedUserName =
-            System.getProperty("user.name").replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val socketDir = socketBaseDir.resolve("crosspaste-$sanitizedUserName")
+        val socketDir = socketBaseDir.resolve(cliSocketDirectoryName(System.getProperty("user.name")))
         Files.createDirectories(socketDir)
         Files.setPosixFilePermissions(socketDir, PosixFilePermissions.fromString("rwxrwxrwx"))
 

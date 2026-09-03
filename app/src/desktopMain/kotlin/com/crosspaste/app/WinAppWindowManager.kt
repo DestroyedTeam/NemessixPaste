@@ -136,13 +136,14 @@ class WinAppWindowManager(
         hideMainWindow()
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger) {
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
         // Wait for the window to be ready, otherwise bringToFront may cause the window to fail to get focus
         delay(500.milliseconds)
         WindowsFocusUtils.bringToFront(
             windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
             searchHWND,
         )
+        return true
     }
 
     override suspend fun focusBubbleWindow() {

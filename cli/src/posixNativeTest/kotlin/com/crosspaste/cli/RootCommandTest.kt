@@ -41,7 +41,7 @@ class RootCommandTest {
         // the same path CopyStdinTest pins for an explicit `copy`
         assertTrue(stdinRead, "piped stdin must be read as an implicit copy")
         assertEquals(3, result.statusCode)
-        assertContains(result.stderr, "CrossPaste is not running")
+        assertContains(result.stderr, "NemessixPaste is not running")
     }
 
     @Test
@@ -77,7 +77,7 @@ class RootCommandTest {
         // command proceeds to the liveness check (app not running → 3)
         assertFalse(stdinRead)
         assertEquals(3, result.statusCode)
-        assertContains(result.stderr, "CrossPaste is not running")
+        assertContains(result.stderr, "NemessixPaste is not running")
     }
 
     @Test
@@ -85,7 +85,7 @@ class RootCommandTest {
         isolatedHome()
         val result = CrossPasteCommand().test("p", inputInteractive = false)
         assertEquals(3, result.statusCode)
-        assertContains(result.stderr, "CrossPaste is not running")
+        assertContains(result.stderr, "NemessixPaste is not running")
     }
 
     @Test
@@ -93,7 +93,7 @@ class RootCommandTest {
         isolatedHome()
         val result = CrossPasteCommand().test("h", inputInteractive = false)
         assertEquals(3, result.statusCode)
-        assertContains(result.stderr, "CrossPaste is not running")
+        assertContains(result.stderr, "NemessixPaste is not running")
     }
 
     @Test

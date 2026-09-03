@@ -29,7 +29,7 @@ class TestWindowManager(
 
     override suspend fun focusMainWindow(windowTrigger: WindowTrigger) {}
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger) {}
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean = true
 
     override suspend fun focusBubbleWindow() {}
 

@@ -67,9 +67,9 @@ class WindowsUserPathManagerTest {
 
     @Test
     fun `msix payload detection matches WindowsApps with either separator`() {
-        assertTrue(isMsixPayloadPath("C:\\Program Files\\WindowsApps\\pkg_2.2.0_x64\\app\\bin\\crosspaste-cli.exe"))
-        assertTrue(isMsixPayloadPath("C:/Program Files/WindowsApps/pkg/app/bin/crosspaste-cli.exe"))
-        assertFalse(isMsixPayloadPath("C:\\Tools\\CrossPaste\\app\\bin\\crosspaste-cli.exe"))
+        assertTrue(isMsixPayloadPath("C:\\Program Files\\WindowsApps\\pkg_2.2.0_x64\\app\\bin\\nemessixpaste-cli.exe"))
+        assertTrue(isMsixPayloadPath("C:/Program Files/WindowsApps/pkg/app/bin/nemessixpaste-cli.exe"))
+        assertFalse(isMsixPayloadPath("C:\\Tools\\CrossPaste\\app\\bin\\nemessixpaste-cli.exe"))
         // The user PATH alias directory is not a payload path but does end in
         // WindowsApps — must not match without a trailing separator
         assertFalse(isMsixPayloadPath("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps"))

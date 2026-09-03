@@ -18,8 +18,6 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 
-private const val MICROSOFT_STORE_URI = "ms-windows-store://pdp?productId=9P6X7D7DMCCR"
-
 class DesktopAppUpdateService(
     appInfo: AppInfo,
     private val appUrls: AppUrls,
@@ -67,7 +65,11 @@ class DesktopAppUpdateService(
         }
 
     override fun start() {
-        checkUpdate = startPeriodicUpdateCheck()
+        if (windowsZipUpdater.releaseFeedConfigured) {
+            checkUpdate = startPeriodicUpdateCheck()
+        } else {
+            logger.info { "Update checks are disabled: no NemessixPaste release feed is published." }
+        }
     }
 
     override fun stop() {
@@ -86,13 +88,14 @@ class DesktopAppUpdateService(
         }
 
         when (windowsZipUpdater.channel) {
-            // Store-installed apps can only be updated by the Store; deep-link there.
+            // Reserved for a future fork-owned Store identity. Never deep-link to
+            // CrossPaste's Store product from a NemessixPaste build.
             WindowsUpdateChannel.STORE -> {
                 notificationManager.sendNotification(
                     title = { it.getText("new_version_available") },
                     messageType = MessageType.Info,
                 )
-                openMicrosoftStore()
+                uiSupport.openCrossPasteWebInBrowser()
             }
             // Portable zip: re-arm and surface the blocking update dialog in the main
             // window; the user confirms the download there. A manual check never starts
@@ -109,15 +112,6 @@ class DesktopAppUpdateService(
                     uiSupport.openCrossPasteWebInBrowser(path = "download")
                 }
             }
-        }
-    }
-
-    private fun openMicrosoftStore() {
-        runCatching {
-            ProcessBuilder(listOf("cmd", "/c", "start", "", MICROSOFT_STORE_URI)).start()
-        }.onFailure { e ->
-            logger.error(e) { "Failed to open Microsoft Store" }
-            uiSupport.openCrossPasteWebInBrowser(path = "download")
         }
     }
 
@@ -155,16 +149,22 @@ class DesktopAppUpdateService(
         }
 
     private suspend fun readLastVersion(): Version? {
-        // Honor the portable-zip updater's test override (CROSSPASTE_UPDATE_BASE_URL):
+        // Honor the portable-zip updater's test override (NEMESSIXPASTE_UPDATE_BASE_URL):
         // a test bucket advertising a newer version then drives the "new version
         // available" banner too, and that base stays the single source (no
-        // crosspaste.com fallback). Normal builds check GitHub first and fall back
-        // to crosspaste.com's version API when GitHub is unreachable.
+        // an upstream fallback). Normal builds remain disabled until the fork publishes
+        // its own complete release feed.
         val override = windowsZipUpdater.overrideMetadataUrl
+        if (!windowsZipUpdater.releaseFeedConfigured) return null
         return metadataFetcher
             .fetchLatest(
                 metadataPropertiesUrl = override ?: appUrls.checkMetadataUrl,
-                versionApiUrl = if (override != null) null else DesktopAppUrls.versionApiUrl,
+                versionApiUrl =
+                    if (override != null) {
+                        null
+                    } else {
+                        DesktopAppUrls.versionApiUrl.takeIf { it.isNotBlank() }
+                    },
             )?.let { Version.parse(it.version) }
     }
 }

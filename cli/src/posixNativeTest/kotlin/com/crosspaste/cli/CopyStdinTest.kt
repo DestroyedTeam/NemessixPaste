@@ -58,7 +58,7 @@ class CopyStdinTest {
         // stdin was consumed, then the (not running) app check failed with 3
         assertEquals(true, stdinRead)
         assertEquals(3, result.statusCode)
-        assertContains(result.stderr, "CrossPaste is not running")
+        assertContains(result.stderr, "NemessixPaste is not running")
     }
 
     @Test

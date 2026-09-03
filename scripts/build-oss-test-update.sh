@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build the four files needed to test the Windows portable-zip self-updater from a
-# remote OSS test bucket (https://oss.crosspaste.com/test/), with zero local server:
+# Build the four files needed to test the NemessixPaste Windows portable-zip
+# self-updater against an explicitly supplied local or fork-owned test endpoint:
 #
-#   1. crosspaste-<OLD>-windows-amd64.zip            the "old" app you install & run
-#   2. crosspaste-<NEW>-<REV>-windows-amd64.zip      the "new" build the updater pulls
+#   1. nemessixpaste-<OLD>-windows-amd64.zip            the "old" app you install & run
+#   2. nemessixpaste-<NEW>-<REV>-windows-amd64.zip      the "new" build the updater pulls
 #   3. checksum.txt                                  sha256 of (2), in shasum format
 #   4. metadata.properties                           advertises <NEW> / <REV>
 #
-# Upload all four to the OSS test bucket, then on the Windows machine:
-#   set CROSSPASTE_UPDATE_BASE_URL=https://oss.crosspaste.com/test
-#   "<extracted-old-zip>\bin\CrossPaste.exe"
+# Serve all four from the supplied test base URL, then on the Windows machine:
+#   set NEMESSIXPASTE_UPDATE_BASE_URL=<fork-owned-test-base-url>
+#   "<extracted-old-zip>\bin\NemessixPaste.exe"
 # The BETA build honors the remote override (only PRODUCTION is loopback-only), so the
 # full download -> verify -> replace -> restart flow runs straight off OSS.
 #
@@ -21,10 +21,11 @@
 # Requirements: Conveyor CLI, Node, the project's Gradle/JDK (same as
 # build-test-windows-zip.sh). See doc/en/WindowsZipSelfUpdateTest.md.
 #
-# Usage: scripts/build-oss-test-update.sh [newVersion] [revision] [outputDir]
+# Usage: scripts/build-oss-test-update.sh [newVersion] [revision] [outputDir] <baseUrl>
 #   newVersion  the "new" version to advertise & build; default 2.1.5
 #   revision    the "new" revision (any number); default 1
-#   outputDir   default output-oss-test
+#   outputDir   default output-update-test
+#   baseUrl     required; local/LAN or DestroyedTeam-owned test endpoint
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,10 +33,21 @@ cd "$ROOT"
 
 NEW_VER="${1:-2.1.5}"
 REV="${2:-1}"
-OUT_DIR="${3:-output-oss-test}"
-# Base URL baked into the OLD build so the packaged app reads it from a JVM system
-# property at launch — no `set CROSSPASTE_UPDATE_BASE_URL=...` needed on the test box.
-BASE_URL="${4:-https://oss.crosspaste.com/test}"
+OUT_DIR="${3:-output-update-test}"
+# Base URL baked into the OLD build so the packaged app reads it from a JVM
+# system property at launch. There is deliberately no upstream default.
+BASE_URL="${4:-}"
+[[ -n "$BASE_URL" ]] || {
+    echo "ERROR: baseUrl is required; use a local/LAN or DestroyedTeam-owned test endpoint." >&2
+    exit 2
+}
+UPSTREAM_OSS_HOST="oss.""crosspaste.com"
+case "$BASE_URL" in
+    *"$UPSTREAM_OSS_HOST"*|*crosspaste-desktop*)
+        echo "ERROR: refusing upstream CrossPaste release infrastructure: $BASE_URL" >&2
+        exit 2
+        ;;
+esac
 
 VERSION_FILE="app/src/desktopMain/resources/crosspaste-version.properties"
 OLD_VER="$(sed -n 's/^version=//p' "$VERSION_FILE" | head -1)"
@@ -56,7 +68,7 @@ fi
 # Build a single BETA windows-zip at whatever version.properties currently says,
 # mirroring the CI conveyor prep. Echoes the path of the produced zip.
 #   build_zip <stage> [bakeUrl]
-# When [bakeUrl] is non-empty, "-Dcrosspaste.update.base.url=<bakeUrl>" is added to
+# When [bakeUrl] is non-empty, "-Dnemessixpaste.update.base.url=<bakeUrl>" is added to
 # app.jvm.options so the packaged app reads the override from System.getProperty without
 # needing an env var set at launch (a Conveyor-launched app doesn't reliably inherit it).
 build_zip() {
@@ -76,8 +88,8 @@ build_zip() {
     node ./.github/scripts/checkDuplicateJars.js generated.conveyor.conf >&2
 
     if [ -n "$bake_url" ]; then
-        echo "==> [$stage] baking -Dcrosspaste.update.base.url=$bake_url into app.jvm.options" >&2
-        printf '\napp.jvm.options += "-Dcrosspaste.update.base.url=%s"\n' "$bake_url" >> generated.conveyor.conf
+        echo "==> [$stage] baking -Dnemessixpaste.update.base.url=$bake_url into app.jvm.options" >&2
+        printf '\napp.jvm.options += "-Dnemessixpaste.update.base.url=%s"\n' "$bake_url" >> generated.conveyor.conf
     fi
 
     local tmp="$OUT_DIR/.build-$stage"
@@ -133,7 +145,7 @@ mkdir -p "$OUT_DIR"
 printf 'version=%s' "$OLD_VER" > "$VERSION_FILE"
 OLD_BUILT="$(build_zip old "$BASE_URL")"
 [ -f "$OLD_BUILT" ] || { echo "ERROR: old zip not produced" >&2; exit 1; }
-OLD_NAME="crosspaste-$OLD_VER-windows-amd64.zip"
+OLD_NAME="nemessixpaste-$OLD_VER-windows-amd64.zip"
 cp "$OLD_BUILT" "$OUT_DIR/$OLD_NAME"
 
 # 2. New app (bumped version) — the build the updater downloads; reports <NEW>-beta.
@@ -141,7 +153,7 @@ printf 'version=%s' "$NEW_VER" > "$VERSION_FILE"
 inject_changelog_header
 NEW_BUILT="$(build_zip new)"
 [ -f "$NEW_BUILT" ] || { echo "ERROR: new zip not produced" >&2; exit 1; }
-NEW_NAME="crosspaste-$NEW_VER-$REV-windows-amd64.zip"
+NEW_NAME="nemessixpaste-$NEW_VER-$REV-windows-amd64.zip"
 cp "$NEW_BUILT" "$OUT_DIR/$NEW_NAME"
 
 restore_state
@@ -154,7 +166,7 @@ printf '%s  %s\n' "$HASH" "$NEW_NAME" > "$OUT_DIR/checksum.txt"
 printf 'app.version=%s\napp.revision=%s\n' "$NEW_VER" "$REV" > "$OUT_DIR/metadata.properties"
 
 echo
-echo "Done. Upload these four files to the OSS test bucket (https://oss.crosspaste.com/test/):"
+echo "Done. Serve these four files from the configured fork-owned test endpoint:"
 echo "  $OUT_DIR/$OLD_NAME              <- install & run this one"
 echo "  $OUT_DIR/$NEW_NAME"
 echo "  $OUT_DIR/checksum.txt"
@@ -165,4 +177,4 @@ echo "  sha256 ($NEW_NAME) = $HASH"
 echo "  update base baked into $OLD_NAME = $BASE_URL"
 echo
 echo "On the Windows test box — just extract & run, no env var needed:"
-printf '%s\n' "  \"<extracted $OLD_NAME>\\bin\\CrossPaste.exe\""
+printf '%s\n' "  \"<extracted $OLD_NAME>\\bin\\NemessixPaste.exe\""

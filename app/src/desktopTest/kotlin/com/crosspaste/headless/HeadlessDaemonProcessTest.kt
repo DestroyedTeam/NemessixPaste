@@ -78,7 +78,7 @@ class HeadlessDaemonProcessTest {
 
     private fun endpointFile(workDir: Path): Path = workDir.resolve(".user").resolve("cli-endpoint.json")
 
-    private fun pidFile(workDir: Path): Path = workDir.resolve(".user").resolve("crosspaste.pid")
+    private fun pidFile(workDir: Path): Path = workDir.resolve(".user").resolve("nemessixpaste.pid")
 
     private fun stderr(workDir: Path): String =
         workDir

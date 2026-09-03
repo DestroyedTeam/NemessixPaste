@@ -16,7 +16,6 @@ import com.crosspaste.platform.Platform
 import com.crosspaste.platform.windows.html.HTMLCodec
 import com.crosspaste.plugin.office.OfficeHtmlPlugin
 import com.crosspaste.utils.HtmlColorUtils
-import com.crosspaste.utils.getHtmlUtils
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
 
@@ -27,8 +26,6 @@ class DesktopHtmlTypePlugin(
     companion object {
 
         const val HTML_ID = "text/html"
-
-        private val htmlUtils = getHtmlUtils()
 
         private val officeHtmlPlugin = OfficeHtmlPlugin()
     }
@@ -89,7 +86,7 @@ class DesktopHtmlTypePlugin(
         pasteItem as HtmlPasteItem
         var currentHtml = pasteItem.html
         if (platform.isWindows()) {
-            currentHtml = String(HTMLCodec.convertToHTMLFormat(currentHtml))
+            currentHtml = String(HTMLCodec.convertToHTMLFormat(currentHtml), Charsets.UTF_8)
         }
         map[DataFlavor.selectionHtmlFlavor.toPasteDataFlavor()] = currentHtml
         map[DataFlavor.fragmentHtmlFlavor.toPasteDataFlavor()] = currentHtml
@@ -107,15 +104,36 @@ class DesktopHtmlTypePlugin(
     }
 
     private fun extractHtmlFromMicrosoftHtml(inputStr: String): String {
-        val start = inputStr.indexOfFirst { it == '<' }
-        val html =
-            if (start != -1) {
-                inputStr.substring(start)
-            } else {
-                inputStr
-            }
-        return htmlUtils.ensureHtmlCharsetUtf8(html)
+        // CF_HTML offsets are UTF-8 byte offsets, not String character indexes. Slice the
+        // transport envelope by those offsets so leading/trailing whitespace, CRLF, tabs,
+        // entities and the document's original markup remain byte-for-byte unchanged. Parsing
+        // and serializing the DOM here used to rewrite the payload merely to add a charset meta
+        // tag; the clipboard String is already decoded, and preview sanitization belongs only in
+        // the derived preview path.
+        val bytes = inputStr.encodeToByteArray()
+        val start = readCfHtmlOffset(inputStr, "StartHTML")
+        val end = readCfHtmlOffset(inputStr, "EndHTML")
+        if (start != null && end != null && start in 0..bytes.size && end in start..bytes.size) {
+            return bytes.copyOfRange(start, end).toString(Charsets.UTF_8)
+        }
+
+        // Some producers publish incomplete/legacy headers. Preserve the old recovery behavior,
+        // but remove only the CF_HTML transport terminator rather than normalizing the document.
+        val htmlStart = inputStr.indexOfFirst { it == '<' }
+        return (if (htmlStart >= 0) inputStr.substring(htmlStart) else inputStr)
+            .removeSuffix("\u0000")
     }
+
+    private fun readCfHtmlOffset(
+        inputStr: String,
+        field: String,
+    ): Int? =
+        inputStr
+            .lineSequence()
+            .firstOrNull { it.startsWith("$field:", ignoreCase = true) }
+            ?.substringAfter(':')
+            ?.trim()
+            ?.toIntOrNull()
 
     override fun normalizeHtml(
         html: String,

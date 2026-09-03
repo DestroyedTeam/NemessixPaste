@@ -13,7 +13,7 @@
 #   * compose-shimmer 1.4.0 vs Compose 1.11 → NoSuchMethodError on SidePasteItemView
 #
 # Usage: ./smoke-test.sh [boot_timeout_seconds] [compose_wait_seconds]
-#   boot_timeout_seconds  max time to wait for the "CrossPaste started" log line (default 120)
+#   boot_timeout_seconds  max time to wait for the "NemessixPaste started" log line (default 120)
 #   compose_wait_seconds  extra time after boot to let the first Composition render (default 25)
 #
 # Exit code: 0 on success, 1 on detected failure, 2 on environment problem.
@@ -116,7 +116,7 @@ echo "[smoke] launched, pid=$APP_PID"
 started=0
 elapsed=0
 while [ "$elapsed" -lt "$BOOT_TIMEOUT" ]; do
-  if grep -q "CrossPaste started" "$LOG_FILE" 2>/dev/null; then
+  if grep -q "NemessixPaste started" "$LOG_FILE" 2>/dev/null; then
     started=1
     echo "[smoke] boot marker detected at ${elapsed}s"
     break
@@ -167,7 +167,7 @@ if [ "$started" != "1" ]; then
     echo "[smoke] FAIL: another CrossPaste DEV instance is already running and holds app.lock." >&2
     echo "[smoke]       Quit it (or 'pkill -f com.crosspaste.CrossPaste') and rerun." >&2
   else
-    echo "[smoke] FAIL: app never logged 'CrossPaste started' within ${BOOT_TIMEOUT}s"
+    echo "[smoke] FAIL: app never logged 'NemessixPaste started' within ${BOOT_TIMEOUT}s"
   fi
   failures=$((failures + 1))
 fi

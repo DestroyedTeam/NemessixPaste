@@ -1,7 +1,11 @@
 package com.crosspaste.paste
 
+import com.crosspaste.paste.item.CreatePasteItemHelper.createHtmlPasteItem
+import com.crosspaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
 import com.crosspaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.crosspaste.paste.item.HtmlPasteItem
 import com.crosspaste.paste.item.PasteItem
+import com.crosspaste.paste.item.RtfPasteItem
 import com.crosspaste.paste.item.TextPasteItem
 import com.crosspaste.utils.getJsonUtils
 import kotlinx.serialization.json.add
@@ -18,7 +22,12 @@ class PasteStoredCodecTest {
 
     private companion object {
 
-        const val WHITESPACE_SENTINEL = " \tfoo  \n\nbar\t \n"
+        const val WHITESPACE_SENTINEL = "\u00A0 \tfoo  \r\n\r\nbar\t \r\n"
+        const val HTML_SENTINEL =
+            " \r\n<html><body><pre>\tval text = &quot;a  b&quot;\r\n\r\nend\u00A0&nbsp;  " +
+                "</pre></body></html>\r\n\t "
+        const val RTF_SENTINEL =
+            "\t \r\n{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Menlo;}}\\f0 code\\tab  value\\line\\line end}\r\n \t"
     }
 
     @Suppress("unused")
@@ -52,6 +61,29 @@ class PasteStoredCodecTest {
         assertTrue(restoredItem is TextPasteItem)
         assertEquals(WHITESPACE_SENTINEL, restoredItem.text)
         assertEquals(original.pasteItems.single().toStoredJson(), restoredItem.toStoredJson())
+    }
+
+    @Test
+    fun `stored PasteData roundtrip preserves text html and rtf payloads exactly`() {
+        val html = createHtmlPasteItem(identifiers = listOf("text/html"), html = HTML_SENTINEL)
+        val text = createTextPasteItem(identifiers = listOf("text/plain"), text = WHITESPACE_SENTINEL)
+        val rtf = createRtfPasteItem(identifiers = listOf("text/rtf"), rtf = RTF_SENTINEL)
+        val original =
+            PasteData(
+                appInstanceId = "fidelity-storage-test",
+                pasteAppearItem = html,
+                pasteCollection = PasteCollection(listOf(text, rtf)),
+                pasteType = PasteType.HTML_TYPE.type,
+                size = html.size + text.size + rtf.size,
+                hash = html.hash,
+            )
+
+        val restored = requireNotNull(PasteData.fromStoredJson(original.toStoredJson()))
+
+        assertEquals(HTML_SENTINEL, (restored.pasteAppearItem as HtmlPasteItem).html)
+        assertEquals(WHITESPACE_SENTINEL, (restored.pasteCollection.pasteItems[0] as TextPasteItem).text)
+        assertEquals(RTF_SENTINEL, (restored.pasteCollection.pasteItems[1] as RtfPasteItem).rtf)
+        assertEquals(original.toStoredJson(), restored.toStoredJson())
     }
 
     @Test

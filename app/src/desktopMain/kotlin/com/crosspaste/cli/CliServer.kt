@@ -35,7 +35,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.attribute.PosixFilePermission
+import java.security.MessageDigest
 import kotlin.time.Duration.Companion.milliseconds
+
+internal fun cliSocketDirectoryName(userName: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(userName.toByteArray(Charsets.UTF_8))
+    val suffix = digest.take(8).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    return "np-$suffix"
+}
 
 /**
  * Local-only HTTP API for the CLI, served over a Unix domain socket.
@@ -220,8 +227,7 @@ class CliServer(
      */
     private fun resolveSocketPath(): Path {
         val userName = System.getProperty("user.name")
-        val sanitizedUserName = userName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val socketDir = socketBaseDir.resolve("crosspaste-$sanitizedUserName")
+        val socketDir = socketBaseDir.resolve(cliSocketDirectoryName(userName))
 
         Files.createDirectories(socketDir)
         if (supportsPosixPermissions(socketDir)) {

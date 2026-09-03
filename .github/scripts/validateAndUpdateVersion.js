@@ -1,81 +1,104 @@
 #!/usr/bin/env node
 
-const semver = require('semver');
-const fs = require('fs-extra');
+const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
-async function validateAndUpdateVersion() {
-    // Retrieve the Git tag
-    const tag = process.env.GITHUB_REF.replace('refs/tags/', '');
+const FULL_RELEASE_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.([1-9]\d*)$/;
 
-    const tagSplit = tag.split('.');
-
-    const currentVersionString = tagSplit.slice(0, 3).join('.');
-
-    const revision = tagSplit[3] || '0';
-
-    const isPreRelease = process.env.PRE_RELEASE.toLowerCase() === 'true'
-    if (!semver.valid(currentVersionString)) {
-        console.log(`Invalid tag : ${tag}`);
-        process.exit(1);
+function parseReleaseVersion(rawReleaseVersion) {
+    if (typeof rawReleaseVersion !== 'string' || rawReleaseVersion.length === 0) {
+        throw new Error('Missing required RELEASE_VERSION (expected x.y.z.<git-count>).');
     }
 
-    let currentVersion = semver.parse(currentVersionString);
+    if (rawReleaseVersion !== rawReleaseVersion.trim()) {
+        throw new Error('RELEASE_VERSION must not contain leading or trailing whitespace.');
+    }
+
+    if (/^refs\/heads\//.test(rawReleaseVersion) || /^refs\/pull\//.test(rawReleaseVersion)) {
+        throw new Error(`RELEASE_VERSION must be a full release version, not a branch ref: ${rawReleaseVersion}`);
+    }
+
+    if (/^refs\//.test(rawReleaseVersion)) {
+        throw new Error(`RELEASE_VERSION must be x.y.z.<git-count>, not a git ref: ${rawReleaseVersion}`);
+    }
+
+    const match = FULL_RELEASE_VERSION_PATTERN.exec(rawReleaseVersion);
+    if (!match) {
+        throw new Error(`Invalid RELEASE_VERSION: ${rawReleaseVersion} (expected x.y.z.<git-count> with a positive git count).`);
+    }
+
+    return {
+        releaseVersion: rawReleaseVersion,
+        version: `${match[1]}.${match[2]}.${match[3]}`,
+        revision: match[4],
+    };
+}
+
+async function validateAndUpdateVersion() {
+    const args = process.argv.slice(2);
+    const checkOnly = args.length === 1 && args[0] === '--check-only';
+    if (args.length > 0 && !checkOnly) {
+        throw new Error(`Unknown arguments: ${args.join(' ')}`);
+    }
+
+    const { releaseVersion, version, revision } = parseReleaseVersion(process.env.RELEASE_VERSION);
+    const repositoryRoot = path.join(__dirname, '../..');
+    const gitRevision = execFileSync('git', ['rev-list', '--count', 'HEAD'], {
+        cwd: repositoryRoot,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (!/^[1-9]\d*$/.test(gitRevision)) {
+        throw new Error(`Unable to determine a valid git revision count: ${gitRevision || '<empty>'}.`);
+    }
+    if (revision !== gitRevision) {
+        throw new Error(`Release revision ${revision} does not match git revision count ${gitRevision}.`);
+    }
 
     // Read the properties file
     const propertiesPath = path.join(__dirname, '../../app/src/desktopMain/resources/crosspaste-version.properties');
     console.log('Reading properties file:', propertiesPath);
-    let propertiesContent = await fs.readFile(propertiesPath, 'utf8');
+    const propertiesContent = await fs.promises.readFile(propertiesPath, 'utf8');
     const propertiesVersionMatch = propertiesContent.match(/^version=([^\r\n]+)/m);
     if (!propertiesVersionMatch) {
-        console.log('Version not found in properties file.');
-        process.exit(1);
+        throw new Error('Version not found in properties file.');
     }
 
     const propertiesVersion = propertiesVersionMatch[1];
-
-    if (!semver.valid(propertiesVersion)) {
-        console.log(`Invalid propertiesVersion: ${propertiesVersion}.`);
-        process.exit(1);
+    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(propertiesVersion)) {
+        throw new Error(`Invalid version in properties file: ${propertiesVersion}.`);
     }
 
-    let currentPropertiesVersion = semver.parse(propertiesVersion);
-
-    // Compare major, minor, and patch parts of the version
-    if (currentVersion.major === currentPropertiesVersion.major &&
-        currentVersion.minor === currentPropertiesVersion.minor &&
-        currentVersion.patch === currentPropertiesVersion.patch) {
-        console.log('Version match successful.');
-
-        // Parse the tag to extract pre-release information
-        const version = `${semver.major(currentVersionString)}.${semver.minor(currentVersionString)}.${semver.patch(currentVersionString)}`;
-        const envPath = process.env.GITHUB_ENV || './.env';
-        if (isPreRelease) {
-            if (currentVersion.prerelease.length === 0) {
-                console.log('Pre-release version not found in tag ${tag}.');
-                process.exit(1);
-            }
-            const preReleaseVersion = currentVersion.prerelease.join('.');
-            // Append pre-release information to the properties file
-            propertiesContent += `\nprerelease=${preReleaseVersion}`;
-            await fs.writeFile(propertiesPath, propertiesContent, 'utf8');
-            console.log('Updated properties file with pre-release version:', preReleaseVersion);
-            fs.appendFileSync(envPath, `PRE_RELEASE_VERSION=${preReleaseVersion}\n`);
-        } else {
-            if (currentVersion.prerelease.length > 0) {
-                console.log(`Pre-release version found in tag ${tag}.`);
-                process.exit(1);
-            }
-        }
-        fs.appendFileSync(envPath, `VERSION=${version}\n`);
-        fs.appendFileSync(envPath, `REVISION=${revision}\n`);
-    } else {
-        console.log('Version mismatch.');
-        process.exit(1);
+    if (version !== propertiesVersion) {
+        throw new Error(`Release version ${version} does not match properties version ${propertiesVersion}.`);
     }
+
+    console.log(`Release version ${releaseVersion} is valid.`);
+    if (checkOnly) {
+        return;
+    }
+
+    const envPath = process.env.GITHUB_ENV;
+    if (typeof envPath !== 'string' || envPath.length === 0) {
+        throw new Error('GITHUB_ENV is required when not running with --check-only.');
+    }
+
+    await fs.promises.appendFile(
+        envPath,
+        `VERSION=${version}\nREVISION=${revision}\nRELEASE_VERSION=${releaseVersion}\n`,
+        'utf8',
+    );
 }
 
-validateAndUpdateVersion().catch(err => {
-    console.error('Error during version validation and update:', err);
-    process.exit(1);
-});
+if (require.main === module) {
+    validateAndUpdateVersion().catch(err => {
+        console.error(`Release version validation failed: ${err.message}`);
+        process.exit(1);
+    });
+}
+
+module.exports = {
+    parseReleaseVersion,
+    validateAndUpdateVersion,
+};

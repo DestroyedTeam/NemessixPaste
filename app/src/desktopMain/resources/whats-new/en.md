@@ -1,14 +1,14 @@
 # [2.2.0] - 2026-08-31
 
 ## ⌨️ Brand-new command-line tool
-CrossPaste now ships with a command-line tool, crosspaste, bundled in every desktop package (on macOS, the app offers a one-click install on first launch; on Windows, one click adds it to PATH). Copy, paste, search, pick interactively, edit, and watch your clipboard history live — plus pair devices and run headless — all from the terminal and your scripts. In sixel-capable terminals, images even preview inline as real pixels. See the CLI guide for every command and example:
-https://github.com/CrossPaste/crosspaste-desktop/blob/main/doc/en/CLI.md
+NemessixPaste now ships with a command-line tool, nemessixpaste, bundled in every desktop package (on macOS, the app offers a one-click install on first launch; on Windows, one click adds it to PATH). Copy, paste, search, pick interactively, edit, and watch your clipboard history live — plus pair devices and run headless — all from the terminal and your scripts. In sixel-capable terminals, images even preview inline as real pixels. See the CLI guide for every command and example:
+https://github.com/DestroyedTeam/NemessixPaste/blob/main/doc/en/CLI.md
 
 ## 🔐 Next-generation device pairing
 Pairing two devices now uses a stronger protocol. The accepting device shows a one-time 6-digit PIN that rotates every 30 seconds, and the PIN is verified with a password-authenticated key exchange — so nobody on the network can intercept the pairing or learn anything from a wrong guess, and repeated wrong guesses lock pairing until you reopen the pairing screen. Pairing with devices running an older version automatically uses the previous flow, so nothing breaks while your other devices catch up.
 
 ## 🪟 More reliable clipboard capture on Windows
-Rapid consecutive clipboard changes are now coalesced into a single capture, fixing an issue on Windows 11 where Snipping Tool screenshots taken with PrtScr failed to auto-save while CrossPaste was running. A single copy no longer produces duplicate image records, and sporadic write failures while the database was busy are fixed too.
+Rapid consecutive clipboard changes are now coalesced into a single capture, fixing an issue on Windows 11 where Snipping Tool screenshots taken with PrtScr failed to auto-save while NemessixPaste was running. A single copy no longer produces duplicate image records, and sporadic write failures while the database was busy are fixed too.
 
 ## 🖥️ The main window now stays on screen
 Fixed an issue where the main window could be taller than the screen, cutting off the bottom of the UI and putting it out of reach. The window height is now clamped to the usable screen area.
@@ -43,10 +43,10 @@ A new setting lets you customize the maximum size for text, HTML, rich text, and
 Settings now has an Appearance page where you can customize the height of the side search window, with a live preview as you drag the slider. Card title bars in the side window now also scale proportionally with card size for a more consistent look.
 
 ## 🍎 macOS: hide the Dock icon
-A new setting lets you hide CrossPaste from the Dock and keep only the menu bar icon — for those who like a clean Dock.
+A new setting lets you hide NemessixPaste from the Dock and keep only the menu bar icon — for those who like a clean Dock.
 
 ## 🔒 URL preview fetching can now be turned off
-A new setting lets you disable fetching a copied link's title and icon. Turn it off if you don't want CrossPaste to make any network request for copied URLs — for privacy, or to avoid accidentally triggering one-time links. It stays on by default, matching the previous behavior.
+A new setting lets you disable fetching a copied link's title and icon. Turn it off if you don't want NemessixPaste to make any network request for copied URLs — for privacy, or to avoid accidentally triggering one-time links. It stays on by default, matching the previous behavior.
 
 ## 🧩 Chrome extension improvements
 Fixed an issue where the extension could not receive content pushed from the desktop app when encrypted sync was enabled, and another where the extension could not stay connected to devices that require authenticated connections. The extension also supports a newer, more secure pairing flow with the desktop app: both screens show the same numbers, and you just confirm they match.
@@ -60,16 +60,16 @@ Fixed an issue where running the Chrome extension and the desktop app together c
 Clipboard monitoring on Windows now uses the system's recommended event notification mechanism, so copied content is picked up faster and more reliably. Source detection is fixed too — the "copied from" app shown in your history is now the program that actually wrote to the clipboard, not whichever window happened to be in the foreground.
 
 ## 🪟 Works on newer Windows builds without wmic
-Newer Windows 11 builds have removed the wmic tool, which prevented CrossPaste from generating a device identifier. It now reads from the system registry instead, so CrossPaste works correctly on up-to-date Windows.
+Newer Windows 11 builds have removed the wmic tool, which prevented NemessixPaste from generating a device identifier. It now reads from the system registry instead, so NemessixPaste works correctly on up-to-date Windows.
 
 ## 🔍 The search window no longer holds a grudge
 Reopening the search window or changing your query now scrolls the list back to the top and selects the newest entry, instead of staying at your previous position or keeping a selection that no longer matches.
 
 ## 📶 Device discovery prefers your LAN
-When your computer has multiple network connections (such as a cellular modem or a phone hotspot), CrossPaste now prefers the local network for discovering nearby devices, making discovery and connection more reliable.
+When your computer has multiple network connections (such as a cellular modem or a phone hotspot), NemessixPaste now prefers the local network for discovering nearby devices, making discovery and connection more reliable.
 
 ## 🐧 New Linux ARM64 build
-CrossPaste now ships a Linux ARM64 (aarch64) package, so ARM-based Linux devices are supported too.
+NemessixPaste now ships a Linux ARM64 (aarch64) package, so ARM-based Linux devices are supported too.
 
 # [2.1.5] - 2026-06-11
 
@@ -79,13 +79,13 @@ Fixed an error (Cannot call invokeAndWait from the event dispatcher thread) that
 # [2.1.4] - 2026-06-10
 
 ## 🔄 Faster, more reliable reconnection
-This release focuses on the connection between your devices. When you switch Wi-Fi networks, your network address changes, or your computer wakes from sleep, CrossPaste now rediscovers your other devices and reconnects much faster — no more being stuck "offline" for a long time. Even when a device's IP address changes, it reconnects reliably.
+This release focuses on the connection between your devices. When you switch Wi-Fi networks, your network address changes, or your computer wakes from sleep, NemessixPaste now rediscovers your other devices and reconnects much faster — no more being stuck "offline" for a long time. Even when a device's IP address changes, it reconnects reliably.
 
 ## 🆕 In-app changelog and upgrade reminder
 You can now see what each update brings right inside the app. When a new version is available, a small dot appears in the left menu to remind you to upgrade.
 
 ## ⬆️ Windows (portable zip): update from within the app
-The Windows portable (zip) build can now update itself. When a new version is available, CrossPaste downloads and verifies it, then swaps in the new build and restarts — no more manually downloading and extracting a fresh zip.
+The Windows portable (zip) build can now update itself. When a new version is available, NemessixPaste downloads and verifies it, then swaps in the new build and restarts — no more manually downloading and extracting a fresh zip.
 
 ## 🖱️ Fixed a paste loop
 Fixed an issue where pressing Cmd/Ctrl+V could trigger an endless paste loop in some situations. Pasting is now more reliable.
@@ -97,7 +97,7 @@ The device list no longer flickers while re-checking offline devices, so it stay
 Fixed an issue where copying formatted text from apps such as JetBrains IDEs could produce garbled characters. Clipboard text encoding detection is now much more reliable.
 
 ## 🐧 Better clipboard on Linux
-On Wayland desktops, copied content is now picked up faster. On Hyprland and Sway, CrossPaste also correctly identifies which app your copy came from.
+On Wayland desktops, copied content is now picked up faster. On Hyprland and Sway, NemessixPaste also correctly identifies which app your copy came from.
 
 # [2.1.3] - 2026-05-25
 
@@ -105,13 +105,13 @@ On Wayland desktops, copied content is now picked up faster. On Hyprland and Swa
 Sharing files between your devices is now snappier and more reliable. The device you copied from delivers files directly to your other devices, instead of making them ask for the data first.
 
 ## 🅾️ Redesigned OCR language settings
-The text-from-image (OCR) language settings got a cleaner look, with each loaded language on its own card. You can now drag languages up and down to set their priority — handy when CrossPaste needs to pick which language to try first on multilingual images.
+The text-from-image (OCR) language settings got a cleaner look, with each loaded language on its own card. You can now drag languages up and down to set their priority — handy when NemessixPaste needs to pick which language to try first on multilingual images.
 
-## 🛡️ Windows: heads-up when your network blocks CrossPaste
-On Windows, if your network is set to "Public", the Windows Firewall silently blocks CrossPaste from finding nearby devices. CrossPaste now detects this and offers a one-click shortcut to the Windows setting where you can switch the network to Private.
+## 🛡️ Windows: heads-up when your network blocks NemessixPaste
+On Windows, if your network is set to "Public", the Windows Firewall silently blocks NemessixPaste from finding nearby devices. NemessixPaste now detects this and offers a one-click shortcut to the Windows setting where you can switch the network to Private.
 
 ## 🖱️ Smoother drag-and-drop
-Dragging items from the CrossPaste side panel into other apps is much better now. On macOS, the drag preview no longer hides behind the paste window — you can finally see what you're dragging. Dragging stays smooth even with lots of items on screen, and you can now drag to reorder your search tags too.
+Dragging items from the NemessixPaste side panel into other apps is much better now. On macOS, the drag preview no longer hides behind the paste window — you can finally see what you're dragging. Dragging stays smooth even with lots of items on screen, and you can now drag to reorder your search tags too.
 
 ## 🖼️ Animated GIFs and real video thumbnails in the side preview
 GIFs in your clipboard history now actually animate (smoothly, even for large ones), and video files show a real thumbnail of the first frame instead of a generic icon.
@@ -119,7 +119,7 @@ GIFs in your clipboard history now actually animate (smoothly, even for large on
 # [2.0.0] - 2026-04-26
 
 ## 🌍 Chrome Extension — a first-class platform
-CrossPaste now ships a Chrome extension that joins the sync network as a real platform. It supports image preview, large file download, right-click copy, and steps aside automatically when the desktop app is running on the same machine.
+NemessixPaste now ships a Chrome extension that joins the sync network as a real platform. It supports image preview, large file download, right-click copy, and steps aside automatically when the desktop app is running on the same machine.
 
 ## 🔌 New WebSocket sync protocol
 A bidirectional WebSocket sync protocol replaces the previous polling flow, with incremental pulling and an active liveness probe for snappier recovery after a disconnect.

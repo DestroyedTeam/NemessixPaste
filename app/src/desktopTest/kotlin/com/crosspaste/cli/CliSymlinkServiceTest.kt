@@ -32,10 +32,10 @@ class CliSymlinkServiceTest {
     @BeforeTest
     fun setUp() {
         tempDir = createTempDirectory("cli-symlink-test")
-        // Mirrors Contents/Resources/bin/crosspaste-cli under a fake jar path
+        // Mirrors Contents/Resources/bin/nemessixpaste-cli under a fake jar path
         payloadBinDir = tempDir.resolve("Resources").resolve("bin")
         Files.createDirectories(payloadBinDir)
-        cliBinary = payloadBinDir.resolve("crosspaste-cli")
+        cliBinary = payloadBinDir.resolve("nemessixpaste-cli")
         Files.write(cliBinary, byteArrayOf(1))
         linkDir = tempDir.resolve("usr-local-bin")
         Files.createDirectories(linkDir)
@@ -136,7 +136,7 @@ class CliSymlinkServiceTest {
     @Test
     fun `externally managed on windows without a path manager`() =
         runTest {
-            Files.write(payloadBinDir.resolve("crosspaste-cli.exe"), byteArrayOf(1))
+            Files.write(payloadBinDir.resolve("nemessixpaste-cli.exe"), byteArrayOf(1))
             assertEquals(CliSymlinkState.EXTERNALLY_MANAGED, refreshedState(createService(windowsPlatform())))
         }
 
@@ -151,7 +151,7 @@ class CliSymlinkServiceTest {
                     .resolve("crosspaste_2.2.0_x64")
                     .resolve("app")
             Files.createDirectories(msixJar.resolve("bin"))
-            Files.write(msixJar.resolve("bin").resolve("crosspaste-cli.exe"), byteArrayOf(1))
+            Files.write(msixJar.resolve("bin").resolve("nemessixpaste-cli.exe"), byteArrayOf(1))
             val service =
                 createService(
                     platform = windowsPlatform(),
@@ -163,7 +163,7 @@ class CliSymlinkServiceTest {
 
     /** The packaged exe plus its full path, as the injected where.exe stand-in reports it. */
     private fun writeWindowsExe(): String {
-        val exe = payloadBinDir.resolve("crosspaste-cli.exe")
+        val exe = payloadBinDir.resolve("nemessixpaste-cli.exe")
         Files.write(exe, byteArrayOf(1))
         return exe.toString()
     }
@@ -211,7 +211,7 @@ class CliSymlinkServiceTest {
                 createService(
                     platform = windowsPlatform(),
                     windowsUserPath = manager,
-                    windowsCommandResolver = { "C:\\Other\\crosspaste-cli.cmd" },
+                    windowsCommandResolver = { "C:\\Other\\nemessixpaste-cli.cmd" },
                 )
             assertEquals(CliSymlinkState.NEEDS_REPAIR, refreshedState(service))
         }
@@ -236,7 +236,7 @@ class CliSymlinkServiceTest {
     fun `windows install promotes our dir to the front when shadowed`() =
         runTest {
             val exePath = writeWindowsExe()
-            var resolved: String? = "C:\\Other\\crosspaste-cli.cmd"
+            var resolved: String? = "C:\\Other\\nemessixpaste-cli.cmd"
             val manager = FakeWindowsUserPathManager(onPath = true)
             // Promoting to the front of the user PATH clears this shadow
             manager.onPromote = { resolved = exePath }
@@ -261,7 +261,7 @@ class CliSymlinkServiceTest {
                 createService(
                     platform = windowsPlatform(),
                     windowsUserPath = manager,
-                    windowsCommandResolver = { "C:\\Machine\\crosspaste-cli.exe" },
+                    windowsCommandResolver = { "C:\\Machine\\nemessixpaste-cli.exe" },
                 )
             assertEquals(CliInstallResult.FAILURE, service.install())
             assertEquals(CliSymlinkState.NEEDS_REPAIR, service.state.value)
@@ -270,7 +270,7 @@ class CliSymlinkServiceTest {
     @Test
     fun `windows install failure is reported and leaves the state actionable`() =
         runTest {
-            Files.write(payloadBinDir.resolve("crosspaste-cli.exe"), byteArrayOf(1))
+            Files.write(payloadBinDir.resolve("nemessixpaste-cli.exe"), byteArrayOf(1))
             val manager = FakeWindowsUserPathManager(addResult = false)
             val service = createService(platform = windowsPlatform(), windowsUserPath = manager)
             assertEquals(CliInstallResult.FAILURE, service.install())
@@ -287,7 +287,7 @@ class CliSymlinkServiceTest {
     @Test
     fun `binary missing on windows when only the unix binary name exists`() =
         runTest {
-            // setUp created plain crosspaste-cli; windows resolves crosspaste-cli.exe
+            // setUp created plain nemessixpaste-cli; windows resolves nemessixpaste-cli.exe
             val platform = Platform(name = Platform.WINDOWS, arch = "amd64", bitMode = 64, version = "10.0")
             assertEquals(CliSymlinkState.BINARY_MISSING, refreshedState(createService(platform)))
         }
@@ -341,7 +341,7 @@ class CliSymlinkServiceTest {
             val translocatedJar = tempDir.resolve("AppTranslocation").resolve("Resources")
             val binDir = translocatedJar.resolve("bin")
             Files.createDirectories(binDir)
-            Files.write(binDir.resolve("crosspaste-cli"), byteArrayOf(1))
+            Files.write(binDir.resolve("nemessixpaste-cli"), byteArrayOf(1))
             assertEquals(
                 CliSymlinkState.TRANSLOCATED,
                 refreshedState(createService(jarDir = translocatedJar)),
@@ -365,7 +365,7 @@ class CliSymlinkServiceTest {
             val translocatedJar = tempDir.resolve("AppTranslocation").resolve("Resources")
             val binDir = translocatedJar.resolve("bin")
             Files.createDirectories(binDir)
-            Files.write(binDir.resolve("crosspaste-cli"), byteArrayOf(1))
+            Files.write(binDir.resolve("nemessixpaste-cli"), byteArrayOf(1))
             val service = createService(jarDir = translocatedJar)
             assertEquals(CliInstallResult.FAILURE, service.install())
             assertEquals(CliSymlinkState.TRANSLOCATED, service.state.value)
@@ -505,7 +505,7 @@ class CliSymlinkServiceTest {
         Files.write(configured, byteArrayOf(1))
         assertEquals(
             configured.toOkioPath(),
-            resolveDevCliBinary(configured.toString(), tempDir, "macosArm64", "crosspaste-cli"),
+            resolveDevCliBinary(configured.toString(), tempDir, "macosArm64", "nemessixpaste-cli"),
         )
     }
 
@@ -516,7 +516,7 @@ class CliSymlinkServiceTest {
                 tempDir.resolve("does-not-exist").toString(),
                 tempDir,
                 "macosArm64",
-                "crosspaste-cli",
+                "nemessixpaste-cli",
             )
         }
     }
@@ -528,7 +528,7 @@ class CliSymlinkServiceTest {
                 .resolve("cli")
                 .resolve("dist")
                 .resolve("macosArm64")
-                .resolve("crosspaste-cli")
+                .resolve("nemessixpaste-cli")
         Files.createDirectories(distBinary.parent)
         Files.write(distBinary, byteArrayOf(1))
         // Start two levels below the repo root, as an app-module cwd would be
@@ -536,25 +536,25 @@ class CliSymlinkServiceTest {
         Files.createDirectories(startDir)
         assertEquals(
             distBinary.toOkioPath(),
-            resolveDevCliBinary(null, startDir, "macosArm64", "crosspaste-cli"),
+            resolveDevCliBinary(null, startDir, "macosArm64", "nemessixpaste-cli"),
         )
     }
 
     @Test
     fun `dev resolution returns null when nothing is built or configured`() {
-        assertEquals(null, resolveDevCliBinary(null, tempDir, "macosArm64", "crosspaste-cli"))
+        assertEquals(null, resolveDevCliBinary(null, tempDir, "macosArm64", "nemessixpaste-cli"))
     }
 
     @Test
     fun `dev resolution absolutizes a relative configured path`() {
-        // A relative path written verbatim into /usr/local/bin/crosspaste
+        // A relative path written verbatim into /usr/local/bin/nemessixpaste
         // would resolve relative to /usr/local/bin as a dangling link — yet
         // still compare equal as INSTALLED
         val configured = tempDir.resolve("custom-cli")
         Files.write(configured, byteArrayOf(1))
         val relative = NioPath.of("").toAbsolutePath().relativize(configured)
         assertTrue(!relative.isAbsolute)
-        val resolved = resolveDevCliBinary(relative.toString(), tempDir, "macosArm64", "crosspaste-cli")
+        val resolved = resolveDevCliBinary(relative.toString(), tempDir, "macosArm64", "nemessixpaste-cli")
         assertTrue(resolved!!.isAbsolute)
         assertEquals(configured.toAbsolutePath().normalize(), resolved.toNioPath())
     }
@@ -592,15 +592,15 @@ class CliSymlinkServiceTest {
         assertEquals("linuxArm64", devCliDistTarget(platform(Platform.LINUX, "aarch64")))
         assertEquals("linuxX64", devCliDistTarget(platform(Platform.LINUX, "amd64")))
         assertEquals("mingwX64", devCliDistTarget(platform(Platform.WINDOWS, "amd64")))
-        assertEquals("crosspaste-cli.exe", cliBinaryFileName(platform(Platform.WINDOWS, "amd64")))
-        assertEquals("crosspaste-cli", cliBinaryFileName(platform(Platform.MACOS, "aarch64")))
+        assertEquals("nemessixpaste-cli.exe", cliBinaryFileName(platform(Platform.WINDOWS, "amd64")))
+        assertEquals("nemessixpaste-cli", cliBinaryFileName(platform(Platform.MACOS, "aarch64")))
     }
 
     @Test
     fun `parse where output takes the first non-empty line`() {
         assertEquals(
-            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\crosspaste-cli.exe",
-            parseWherePath("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\crosspaste-cli.exe\r"),
+            "C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\nemessixpaste-cli.exe",
+            parseWherePath("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\nemessixpaste-cli.exe\r"),
         )
         assertEquals(null, parseWherePath(""))
         assertEquals(null, parseWherePath("  \r"))
@@ -609,9 +609,9 @@ class CliSymlinkServiceTest {
     @Test
     fun `parse resolved command ignores profile noise`() {
         assertEquals(
-            "/usr/local/bin/crosspaste",
+            "/usr/local/bin/nemessixpaste",
             parseResolvedCommand(
-                "Welcome to my shell!\nprofile-banner\n$RESOLVED_MARKER/usr/local/bin/crosspaste\n",
+                "Welcome to my shell!\nprofile-banner\n$RESOLVED_MARKER/usr/local/bin/nemessixpaste\n",
             ),
         )
         assertEquals(null, parseResolvedCommand("profile-banner\n/tmp/some/path\n"))

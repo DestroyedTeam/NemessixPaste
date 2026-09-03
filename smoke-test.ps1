@@ -8,7 +8,7 @@
 # can't see, because `build` never triggers the first Compose composition.
 #
 # Usage: powershell -ExecutionPolicy Bypass -File smoke-test.ps1 [bootTimeout] [composeWait]
-#   bootTimeout  max seconds to wait for the "CrossPaste started" log line (default 120)
+#   bootTimeout  max seconds to wait for the "NemessixPaste started" log line (default 120)
 #   composeWait  extra seconds after boot to let the first Composition render (default 25)
 #
 # Exit code: 0 success, 1 detected failure.
@@ -84,7 +84,7 @@ Write-Host "[smoke] launched, pid=$($proc.Id)"
 $started = $false
 for ($i = 0; $i -lt $BootTimeout; $i++) {
     if (Test-Path $LogFile) {
-        if (Select-String -Path $LogFile -Pattern 'CrossPaste started' -Quiet) {
+        if (Select-String -Path $LogFile -Pattern 'NemessixPaste started' -Quiet) {
             $started = $true
             Write-Host "[smoke] boot marker detected at ${i}s"
             break
@@ -136,7 +136,7 @@ if (-not $started) {
         Write-Host '[smoke] FAIL: another CrossPaste DEV instance is already running and holds app.lock.'
         Write-Host '[smoke]       Quit it and rerun.'
     } else {
-        Write-Host "[smoke] FAIL: app never logged 'CrossPaste started' within ${BootTimeout}s"
+        Write-Host "[smoke] FAIL: app never logged 'NemessixPaste started' within ${BootTimeout}s"
     }
     $failures++
 }

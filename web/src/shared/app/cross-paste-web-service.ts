@@ -2,9 +2,9 @@ import { AppUrls } from "./app-urls";
 import { getActiveLanguage } from "@/shared/i18n/i18n-core";
 
 /**
- * Mirrors the Kotlin [CrossPasteWebService] — resolves the locale path
- * segment of https://crosspaste.com so we can deep-link users to the
- * localized landing / download page.
+ * Mirrors the Kotlin [CrossPasteWebService]. A localized site is optional;
+ * until the fork publishes one, every web link resolves to the canonical
+ * NemessixPaste repository rather than an upstream CrossPaste download.
  *
  * The desktop app fetches `/api/meta.json` and caches `localePathMap`;
  * we do the same here (lazy, in-memory) with a hard-coded fallback for
@@ -25,15 +25,19 @@ let localePathMap: Record<string, string> = {};
 let inFlightRefresh: Promise<void> | null = null;
 
 async function refresh(): Promise<void> {
+  const localizedWebBaseUrl = AppUrls.localizedWebBaseUrl;
+  if (!localizedWebBaseUrl) return;
   if (inFlightRefresh) return inFlightRefresh;
   inFlightRefresh = (async () => {
     try {
-      const response = await fetch(`${AppUrls.homeUrl}/api/meta.json`, { cache: "no-cache" });
+      const response = await fetch(`${localizedWebBaseUrl.replace(/\/$/, "")}/api/meta.json`, {
+        cache: "no-cache",
+      });
       if (!response.ok) return;
       const meta = (await response.json()) as WebMeta;
       localePathMap = Object.fromEntries(meta.locales.map((l) => [l.code, l.path]));
     } catch (e) {
-      console.warn("[CrossPasteWebService] Failed to fetch web meta:", e);
+      console.warn("[NemessixPasteWebService] Failed to fetch web meta:", e);
     } finally {
       inFlightRefresh = null;
     }
@@ -54,9 +58,11 @@ function resolveLocalePath(language: string): string {
 export const CrossPasteWebService = {
   refresh,
 
-  /** Build a localized URL like `https://crosspaste.com/en/download`. */
+  /** Build a localized URL when the fork publishes a site; otherwise use its repository. */
   getWebUrl(language: string, path = ""): string {
-    return `${AppUrls.homeUrl}${resolveLocalePath(language)}${path}`;
+    const localizedWebBaseUrl = AppUrls.localizedWebBaseUrl;
+    if (!localizedWebBaseUrl) return AppUrls.homeUrl;
+    return `${localizedWebBaseUrl.replace(/\/$/, "")}${resolveLocalePath(language)}${path}`;
   },
 
   /** Shortcut that reads the active UI language from storage. */

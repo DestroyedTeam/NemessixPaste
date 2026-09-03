@@ -21,8 +21,10 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.crosspaste.app.DesktopAppWindowManager
+import com.crosspaste.platform.Platform
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.LocalSearchWindowInfoState
+import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchState
 import com.crosspaste.ui.model.PasteSearchViewModel
 import com.crosspaste.ui.model.PasteSelectionViewModel
@@ -38,19 +40,23 @@ fun SideSearchWindowContent() {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val viewModel = koinInject<PasteSelectionViewModel>()
     val searchViewModel = koinInject<PasteSearchViewModel>()
+    val platform = koinInject<Platform>()
+    val isMacos = remember { platform.isMacos() }
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
     val scope = rememberCoroutineScope()
     val parentColorScheme = MaterialTheme.colorScheme
     val parentShapes = MaterialTheme.shapes
     val shelfTypography = remember { Typography() }
-    var isCtrlPressed by remember { mutableStateOf(false) }
+    var isPrimaryModifierPressed by remember { mutableStateOf(false) }
     var isShiftPressed by remember { mutableStateOf(false) }
+    var interactionMode by remember { mutableStateOf(SearchShelfInteractionMode.RECALL) }
 
     LaunchedEffect(searchWindowInfo.show) {
         if (searchWindowInfo.show) {
-            isCtrlPressed = false
+            isPrimaryModifierPressed = false
             isShiftPressed = false
+            interactionMode = SearchShelfInteractionMode.RECALL
         }
     }
 
@@ -69,6 +75,7 @@ fun SideSearchWindowContent() {
                     .background(AppUIColors.searchShelfBackground)
                     .testTag("uios.shelf-root")
                     .handleSideWindowQuickPaste(
+                        isMacos = isMacos,
                         searchResultSize = { searchViewModel.searchResults.value.size },
                         pasteActionsEnabled = {
                             canPasteSearchResults(
@@ -76,8 +83,8 @@ fun SideSearchWindowContent() {
                                 resultCount = searchViewModel.searchResults.value.size,
                             )
                         },
-                        onModifierStateChanged = { ctrlPressed, shiftPressed ->
-                            isCtrlPressed = ctrlPressed
+                        onModifierStateChanged = { primaryModifierPressed, shiftPressed ->
+                            isPrimaryModifierPressed = primaryModifierPressed
                             isShiftPressed = shiftPressed
                         },
                         onQuickPaste = { index ->
@@ -96,8 +103,13 @@ fun SideSearchWindowContent() {
                             }
                         },
                     ).handleSideWindowKeys(
+                        isMacos = isMacos,
                         viewModel = viewModel,
                         scope = scope,
+                        interactionMode = { interactionMode },
+                        onHistoryNavigation = {
+                            interactionMode = SearchShelfInteractionMode.RECALL
+                        },
                         pasteActionsEnabled = {
                             canPasteSearchResults(
                                 searchState = searchViewModel.searchState.value,
@@ -108,9 +120,14 @@ fun SideSearchWindowContent() {
                     ),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                SideSearchInputView()
+                SideSearchInputView(
+                    isSearchInteractionMode = interactionMode == SearchShelfInteractionMode.SEARCH_INPUT,
+                    onSearchInputEdited = {
+                        interactionMode = SearchShelfInteractionMode.SEARCH_INPUT
+                    },
+                )
                 SidePasteboardContentView(
-                    isCtrlPressed = isCtrlPressed,
+                    isCtrlPressed = isPrimaryModifierPressed,
                     isShiftPressed = isShiftPressed,
                 )
             }
@@ -130,16 +147,22 @@ fun SideSearchWindowContent() {
 internal fun quickPasteIndex(
     eventType: KeyEventType,
     nativeKeyCode: Int,
-    isCtrlPressed: Boolean,
+    isPrimaryModifierPressed: Boolean,
     searchResultSize: Int,
     pasteActionsEnabled: Boolean = true,
 ): Int? {
-    if (!pasteActionsEnabled || eventType != KeyEventType.KeyDown || !isCtrlPressed) return null
+    if (!pasteActionsEnabled || eventType != KeyEventType.KeyDown || !isPrimaryModifierPressed) return null
     if (nativeKeyCode !in VK_1..VK_9) return null
 
     val index = nativeKeyCode - VK_1
     return index.takeIf { it < searchResultSize }
 }
+
+internal fun isPlatformPrimaryModifierPressed(
+    isMacos: Boolean,
+    isCtrlPressed: Boolean,
+    isMetaPressed: Boolean,
+): Boolean = if (isMacos) isMetaPressed else isCtrlPressed
 
 internal fun canPasteSearchResults(
     searchState: PasteSearchState,
@@ -148,25 +171,81 @@ internal fun canPasteSearchResults(
     resultCount > 0 &&
         (searchState == PasteSearchState.READY || searchState == PasteSearchState.LOADING_MORE)
 
+internal enum class SideWindowKeyAction {
+    DISMISS,
+    PASTE_SELECTION,
+    SELECT_PREVIOUS,
+    SELECT_NEXT,
+}
+
+internal enum class SearchShelfInteractionMode {
+    RECALL,
+    SEARCH_INPUT,
+}
+
+/**
+ * Resolves the shelf's keyboard-first commands without consuming ordinary text input.
+ *
+ * The search field intentionally retains the real Compose focus so typing and IME input continue
+ * to work immediately. Arrow keys are intercepted at the shelf root, however, so the already
+ * selected first history item can be pasted with Enter or changed with the very first arrow press.
+ */
+internal fun sideWindowKeyAction(
+    eventType: KeyEventType,
+    key: Key,
+    isPrimaryModifierPressed: Boolean,
+    interactionMode: SearchShelfInteractionMode = SearchShelfInteractionMode.RECALL,
+    focusedElement: FocusedElement = FocusedElement.SEARCH_INPUT,
+): SideWindowKeyAction? {
+    if (
+        eventType != KeyEventType.KeyDown ||
+        focusedElement == FocusedElement.COMMAND ||
+        focusedElement == FocusedElement.INLINE_EDITOR
+    ) {
+        return null
+    }
+
+    return when {
+        key == Key.Escape -> SideWindowKeyAction.DISMISS
+        key == Key.Enter -> SideWindowKeyAction.PASTE_SELECTION
+        key == Key.DirectionUp -> SideWindowKeyAction.SELECT_PREVIOUS
+        key == Key.DirectionDown -> SideWindowKeyAction.SELECT_NEXT
+        interactionMode == SearchShelfInteractionMode.RECALL && key == Key.DirectionLeft ->
+            SideWindowKeyAction.SELECT_PREVIOUS
+        interactionMode == SearchShelfInteractionMode.RECALL && key == Key.DirectionRight ->
+            SideWindowKeyAction.SELECT_NEXT
+        isPrimaryModifierPressed && key == Key.P -> SideWindowKeyAction.SELECT_PREVIOUS
+        isPrimaryModifierPressed && key == Key.N -> SideWindowKeyAction.SELECT_NEXT
+        else -> null
+    }
+}
+
 /**
  * Tracks modifiers before the focused search field consumes the event and keeps Ctrl+1..9
  * quick paste available while the user is typing. The previous list-local handler could not
  * observe these keys once type-first focus moved to the search field.
  */
 private fun Modifier.handleSideWindowQuickPaste(
+    isMacos: Boolean,
     searchResultSize: () -> Int,
     pasteActionsEnabled: () -> Boolean,
     onModifierStateChanged: (ctrlPressed: Boolean, shiftPressed: Boolean) -> Unit,
     onQuickPaste: (index: Int) -> Unit,
 ): Modifier =
     onPreviewKeyEvent { event ->
-        onModifierStateChanged(event.isCtrlPressed, event.isShiftPressed)
+        val primaryModifierPressed =
+            isPlatformPrimaryModifierPressed(
+                isMacos = isMacos,
+                isCtrlPressed = event.isCtrlPressed,
+                isMetaPressed = event.isMetaPressed,
+            )
+        onModifierStateChanged(primaryModifierPressed, event.isShiftPressed)
 
         val index =
             quickPasteIndex(
                 eventType = event.type,
                 nativeKeyCode = event.key.nativeKeyCode,
-                isCtrlPressed = event.isCtrlPressed,
+                isPrimaryModifierPressed = primaryModifierPressed,
                 searchResultSize = searchResultSize(),
                 pasteActionsEnabled = pasteActionsEnabled(),
             )
@@ -179,59 +258,54 @@ private fun Modifier.handleSideWindowQuickPaste(
     }
 
 /**
- * Extracts key event logic.
- * Note: 'onKeyEvent' is used here. If you need to intercept keys before the child
- * TextField consumes them, consider using 'onPreviewKeyEvent' instead.
+ * Handles navigation before the focused search field sees the event. Printable keys deliberately
+ * return false and continue into the field, while Up/Down (and Left/Right for the horizontal
+ * shelf) always move the current history selection directly.
  */
 private fun Modifier.handleSideWindowKeys(
+    isMacos: Boolean,
     viewModel: PasteSelectionViewModel,
     scope: kotlinx.coroutines.CoroutineScope,
+    interactionMode: () -> SearchShelfInteractionMode,
+    onHistoryNavigation: () -> Unit,
     pasteActionsEnabled: () -> Boolean,
     onDismiss: suspend () -> Unit,
 ): Modifier =
-    onKeyEvent { event ->
-        // Only handle KeyDown events
-        if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-
-        when (event.key) {
-            Key.Escape -> {
+    onPreviewKeyEvent { event ->
+        when (
+            sideWindowKeyAction(
+                eventType = event.type,
+                key = event.key,
+                interactionMode = interactionMode(),
+                focusedElement = viewModel.focusedElement.value,
+                isPrimaryModifierPressed =
+                    isPlatformPrimaryModifierPressed(
+                        isMacos = isMacos,
+                        isCtrlPressed = event.isCtrlPressed,
+                        isMetaPressed = event.isMetaPressed,
+                    ),
+            )
+        ) {
+            SideWindowKeyAction.DISMISS -> {
                 scope.launch { onDismiss() }
                 true
             }
-            Key.Enter -> {
+            SideWindowKeyAction.PASTE_SELECTION -> {
                 if (pasteActionsEnabled()) {
                     scope.launch { viewModel.toPaste() }
                 }
                 true
             }
-            Key.DirectionUp -> {
-                viewModel.requestSearchInputFocus()
-                true
-            }
-            Key.DirectionLeft -> {
+            SideWindowKeyAction.SELECT_PREVIOUS -> {
+                onHistoryNavigation()
                 viewModel.selectPrev()
                 true
             }
-            Key.DirectionRight -> {
+            SideWindowKeyAction.SELECT_NEXT -> {
+                onHistoryNavigation()
                 viewModel.selectNext()
                 true
             }
-            Key.N -> {
-                if (event.isCtrlPressed) {
-                    viewModel.selectNext()
-                    true
-                } else {
-                    false
-                }
-            }
-            Key.P -> {
-                if (event.isCtrlPressed) {
-                    viewModel.selectPrev()
-                    true
-                } else {
-                    false
-                }
-            }
-            else -> false
+            null -> false
         }
     }

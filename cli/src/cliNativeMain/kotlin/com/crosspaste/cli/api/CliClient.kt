@@ -76,7 +76,7 @@ class CliClientException(
     val hasServerMessage: Boolean = false,
 ) : Exception(message, cause)
 
-class AppNotRunningException : Exception("CrossPaste is not running. Please start the application first.")
+class AppNotRunningException : Exception("NemessixPaste is not running. Please start the application first.")
 
 /**
  * Thin HTTP client for the app's /cli API over its Unix domain socket.
@@ -188,11 +188,11 @@ class CliClient(
             width !in 1..CLI_IMAGE_MAX_BOX_PX ||
             height !in 1..CLI_IMAGE_MAX_BOX_PX
         ) {
-            throw CliClientException("Unexpected image dimensions from CrossPaste: $width x $height")
+            throw CliClientException("Unexpected image dimensions from NemessixPaste: $width x $height")
         }
         val rgba =
             readBodyForImage { response.readRawBytes() }
-                ?: throw CliClientException("Failed to read the image payload from CrossPaste.")
+                ?: throw CliClientException("Failed to read the image payload from NemessixPaste.")
         if (rgba.size != width * height * 4) {
             throw CliClientException(
                 "Image payload size ${rgba.size} does not match $width x $height RGBA.",
@@ -330,7 +330,7 @@ class CliClient(
         return try {
             json.decodeFromString(deserializer, text)
         } catch (e: Exception) {
-            throw CliClientException("Unexpected response from CrossPaste: ${e.message}", e)
+            throw CliClientException("Unexpected response from NemessixPaste: ${e.message}", e)
         }
     }
 

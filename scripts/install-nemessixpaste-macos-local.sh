@@ -1,0 +1,884 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+umask 077
+
+readonly APP_NAME="NemessixPaste"
+readonly BUNDLE_ID="com.destroyedteam.nemessixpaste"
+readonly LEGACY_APP_NAME="CrossPaste"
+readonly LEGACY_BUNDLE_ID="com.crosspaste.mac"
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+readonly SOURCE_APP="${REPO_ROOT}/app/build/compose/binaries/main/app/${APP_NAME}.app"
+readonly TARGET_APP="/Applications/${APP_NAME}.app"
+readonly LEGACY_APP="/Applications/${LEGACY_APP_NAME}.app"
+readonly JBR_HOME="${REPO_ROOT}/app/jbr/jbrsdk-21.0.9-osx-aarch64-b1163.94/Contents/Home"
+readonly LAUNCH_AGENTS_DIRECTORY="${HOME}/Library/LaunchAgents"
+readonly DISABLED_LAUNCH_AGENTS_DIRECTORY="${HOME}/Library/LaunchAgents.disabled"
+readonly CURRENT_LAUNCH_AGENT="${LAUNCH_AGENTS_DIRECTORY}/${BUNDLE_ID}.plist"
+readonly LEGACY_LAUNCH_AGENT="${LAUNCH_AGENTS_DIRECTORY}/${LEGACY_BUNDLE_ID}.plist"
+readonly LEGACY_DISABLED_LAUNCH_AGENT="${DISABLED_LAUNCH_AGENTS_DIRECTORY}/${LEGACY_BUNDLE_ID}.plist.disabled-by-nemessixpaste"
+readonly LEGACY_LAUNCH_AGENT_BACKUP_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Legacy LaunchAgents"
+readonly LEGACY_APP_SUPPORT="${HOME}/Library/Application Support/CrossPaste"
+readonly CURRENT_APP_SUPPORT="${HOME}/Library/Application Support/NemessixPaste"
+readonly ROLLBACK_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Previous"
+readonly ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
+readonly LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+build=true
+launch=true
+verify_only=false
+staging_dir=""
+install_transaction_dir=""
+backup_app=""
+rollback_staging=""
+runtime_state_backup_dir=""
+legacy_launch_agent_backup_dir=""
+install_in_progress=false
+install_verified=false
+had_existing_target=false
+runtime_prepared=false
+launch_agent_state_preserved=false
+current_was_running=false
+legacy_was_running=false
+current_agent_was_loaded=false
+legacy_agent_was_loaded=false
+legacy_launch_agent_existed=false
+legacy_disabled_launch_agent_existed=false
+target_registration_attempted=false
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [--no-build] [--no-launch] [--verify-only]
+
+Build, locally ad-hoc sign, and install the NemessixPaste macOS app.
+
+This script never creates, imports, unlocks, or changes a keychain. It uses a
+certificate-free, build-bound ad-hoc signature while preserving hardened-runtime
+flags and the packaged entitlements. macOS may require Accessibility permission
+again after installing a different build; this avoids a spoofable identifier-only
+signing requirement. The previously installed NemessixPaste bundle is retained
+outside /Applications as a one-version rollback for Keychain authorization issues.
+
+--verify-only builds/signs/verifies an isolated staging copy and exits before
+stopping any process or changing /Applications. It also runs the isolated
+legacy-LaunchAgent relocation/rollback self-test without touching ~/Library.
+EOF
+}
+
+path_exists() {
+    [[ -e "$1" || -L "$1" ]]
+}
+
+copy_path_preserving_metadata() {
+    local source_path="$1"
+    local destination_path="$2"
+
+    /bin/mkdir -p "$(/usr/bin/dirname "$destination_path")"
+    /bin/rm -rf "$destination_path"
+    /usr/bin/ditto "$source_path" "$destination_path"
+}
+
+atomic_restore_path() {
+    local snapshot_path="$1"
+    local destination_path="$2"
+    local destination_directory
+    local destination_name
+    local restore_staging
+
+    destination_directory="$(/usr/bin/dirname "$destination_path")"
+    destination_name="$(/usr/bin/basename "$destination_path")"
+    /bin/mkdir -p "$destination_directory"
+    restore_staging="${destination_directory}/.${destination_name}.nemessixpaste-restore-${$}-${RANDOM}"
+    /bin/rm -rf "$restore_staging"
+    if ! /usr/bin/ditto "$snapshot_path" "$restore_staging"; then
+        /bin/rm -rf "$restore_staging"
+        return 1
+    fi
+    if ! /bin/mv -f "$restore_staging" "$destination_path"; then
+        /bin/rm -rf "$restore_staging"
+        return 1
+    fi
+}
+
+preserve_legacy_launch_agent_files() {
+    runtime_state_backup_dir="${staging_dir}/runtime-state"
+    /bin/mkdir -p "$runtime_state_backup_dir"
+
+    legacy_launch_agent_existed=false
+    legacy_disabled_launch_agent_existed=false
+    if path_exists "$LEGACY_LAUNCH_AGENT"; then
+        copy_path_preserving_metadata \
+            "$LEGACY_LAUNCH_AGENT" \
+            "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist"
+        legacy_launch_agent_existed=true
+    fi
+    if path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
+        copy_path_preserving_metadata \
+            "$LEGACY_DISABLED_LAUNCH_AGENT" \
+            "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")"
+        legacy_disabled_launch_agent_existed=true
+    fi
+    launch_agent_state_preserved=true
+}
+
+restore_preserved_legacy_launch_agent_files() {
+    local restore_failed=false
+
+    [[ "$launch_agent_state_preserved" == true ]] || return 0
+    if [[ "$legacy_launch_agent_existed" == true ]]; then
+        if ! atomic_restore_path \
+            "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist" \
+            "$LEGACY_LAUNCH_AGENT"; then
+            echo "Failed to restore ${LEGACY_LAUNCH_AGENT}." >&2
+            restore_failed=true
+        fi
+    fi
+    if [[ "$legacy_disabled_launch_agent_existed" == true ]]; then
+        if ! atomic_restore_path \
+            "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")" \
+            "$LEGACY_DISABLED_LAUNCH_AGENT"; then
+            echo "Failed to restore ${LEGACY_DISABLED_LAUNCH_AGENT}." >&2
+            restore_failed=true
+        fi
+    fi
+
+    if [[ "$restore_failed" == true ]]; then
+        return 1
+    fi
+    launch_agent_state_preserved=false
+}
+
+require_atomic_move_supported() {
+    local source_path="$1"
+    local destination_directory="$2"
+    local source_device
+    local destination_device
+
+    source_device="$(/usr/bin/stat -f '%d' "$source_path")"
+    destination_device="$(/usr/bin/stat -f '%d' "$destination_directory")"
+    if [[ "$source_device" != "$destination_device" ]]; then
+        echo "Refusing a non-atomic legacy LaunchAgent move across filesystems: ${source_path}" >&2
+        return 1
+    fi
+}
+
+relocate_launch_agent_files() {
+    local active_source="$1"
+    local disabled_source="$2"
+    local backup_directory="$3"
+    local active_destination="${backup_directory}/active/$(/usr/bin/basename "$active_source")"
+    local disabled_destination="${backup_directory}/preexisting-disabled/$(/usr/bin/basename "$disabled_source")"
+
+    /bin/mkdir -p \
+        "$(/usr/bin/dirname "$active_destination")" \
+        "$(/usr/bin/dirname "$disabled_destination")"
+    if path_exists "$active_source"; then
+        require_atomic_move_supported "$active_source" "$backup_directory"
+        /bin/mv "$active_source" "$active_destination"
+    fi
+    if path_exists "$disabled_source"; then
+        require_atomic_move_supported "$disabled_source" "$backup_directory"
+        /bin/mv "$disabled_source" "$disabled_destination"
+    fi
+}
+
+retire_legacy_launch_agent_files() {
+    local backup_template
+
+    if [[ "$legacy_launch_agent_existed" != true && "$legacy_disabled_launch_agent_existed" != true ]]; then
+        return 0
+    fi
+
+    # Refuse to silently consume or lose a launch file that appeared/disappeared
+    # while the application bundle was being replaced.
+    if [[ "$legacy_launch_agent_existed" == true ]]; then
+        if ! path_exists "$LEGACY_LAUNCH_AGENT"; then
+            echo "Legacy LaunchAgent disappeared during installation: ${LEGACY_LAUNCH_AGENT}" >&2
+            return 1
+        fi
+    elif path_exists "$LEGACY_LAUNCH_AGENT"; then
+        echo "Legacy LaunchAgent appeared during installation: ${LEGACY_LAUNCH_AGENT}" >&2
+        return 1
+    fi
+    if [[ "$legacy_disabled_launch_agent_existed" == true ]]; then
+        if ! path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
+            echo "Disabled legacy LaunchAgent disappeared during installation: ${LEGACY_DISABLED_LAUNCH_AGENT}" >&2
+            return 1
+        fi
+    elif path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
+        echo "Disabled legacy LaunchAgent appeared during installation: ${LEGACY_DISABLED_LAUNCH_AGENT}" >&2
+        return 1
+    fi
+
+    /bin/mkdir -p "$LEGACY_LAUNCH_AGENT_BACKUP_ROOT"
+    backup_template="${LEGACY_LAUNCH_AGENT_BACKUP_ROOT}/retired-$(/bin/date -u '+%Y%m%dT%H%M%SZ').XXXXXX"
+    legacy_launch_agent_backup_dir="$(/usr/bin/mktemp -d "$backup_template")"
+    relocate_launch_agent_files \
+        "$LEGACY_LAUNCH_AGENT" \
+        "$LEGACY_DISABLED_LAUNCH_AGENT" \
+        "$legacy_launch_agent_backup_dir"
+
+    if path_exists "$LEGACY_LAUNCH_AGENT" || path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
+        echo "A legacy LaunchAgent remained in a launchd-visible location." >&2
+        return 1
+    fi
+    if [[ "$legacy_launch_agent_existed" == true ]] && ! /usr/bin/cmp -s \
+        "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist" \
+        "${legacy_launch_agent_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist"; then
+        echo "Retired legacy LaunchAgent does not match its pre-install snapshot." >&2
+        return 1
+    fi
+    if [[ "$legacy_disabled_launch_agent_existed" == true ]] && ! /usr/bin/cmp -s \
+        "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")" \
+        "${legacy_launch_agent_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")"; then
+        echo "Retired disabled LaunchAgent does not match its pre-install snapshot." >&2
+        return 1
+    fi
+}
+
+run_launch_agent_transaction_self_test() {
+    local test_root="${staging_dir}/launch-agent-transaction-self-test"
+    local active_path="${test_root}/Library/LaunchAgents/${LEGACY_BUNDLE_ID}.plist"
+    local disabled_path="${test_root}/Library/LaunchAgents.disabled/${LEGACY_BUNDLE_ID}.plist.disabled-by-nemessixpaste"
+    local snapshot_active="${test_root}/snapshots/active.plist"
+    local snapshot_disabled="${test_root}/snapshots/disabled.plist"
+    local retired_path="${test_root}/Library/Application Support/installer-backup/retired-test"
+
+    /bin/mkdir -p \
+        "$(/usr/bin/dirname "$active_path")" \
+        "$(/usr/bin/dirname "$disabled_path")"
+    /usr/bin/printf 'active launch agent\n' >"$active_path"
+    /usr/bin/printf 'preexisting disabled launch agent\n' >"$disabled_path"
+    copy_path_preserving_metadata "$active_path" "$snapshot_active"
+    copy_path_preserving_metadata "$disabled_path" "$snapshot_disabled"
+
+    relocate_launch_agent_files "$active_path" "$disabled_path" "$retired_path"
+    ! path_exists "$active_path"
+    ! path_exists "$disabled_path"
+    /usr/bin/cmp -s "$snapshot_active" "${retired_path}/active/$(/usr/bin/basename "$active_path")"
+    /usr/bin/cmp -s "$snapshot_disabled" "${retired_path}/preexisting-disabled/$(/usr/bin/basename "$disabled_path")"
+
+    atomic_restore_path "$snapshot_active" "$active_path"
+    atomic_restore_path "$snapshot_disabled" "$disabled_path"
+    /usr/bin/cmp -s "$snapshot_active" "$active_path"
+    /usr/bin/cmp -s "$snapshot_disabled" "$disabled_path"
+    /bin/rm -rf "$test_root"
+}
+
+rollback_replacement_bundle() {
+    local previous_bundle_existed="$1"
+    local target_bundle="$2"
+    local previous_bundle="$3"
+
+    if [[ "$previous_bundle_existed" == true ]]; then
+        if [[ -d "$previous_bundle" ]]; then
+            /bin/rm -rf "$target_bundle" || return 1
+            /bin/mv "$previous_bundle" "$target_bundle" || return 1
+        elif [[ ! -d "$target_bundle" ]]; then
+            echo "Previous application bundle is missing from both ${target_bundle} and ${previous_bundle}." >&2
+            return 1
+        fi
+    else
+        /bin/rm -rf "$target_bundle" || return 1
+    fi
+}
+
+run_precommit_rollback_self_test() {
+    local test_root="${staging_dir}/precommit-rollback-self-test"
+    local target_bundle="${test_root}/${APP_NAME}.app"
+    local replacement_bundle="${test_root}/${APP_NAME}.replacement.app"
+    local previous_bundle="${test_root}/${APP_NAME}.previous.app"
+    local old_marker="${target_bundle}/old-build"
+    local new_marker="${replacement_bundle}/new-build"
+
+    /bin/mkdir -p "$target_bundle" "$replacement_bundle"
+    /usr/bin/printf 'old build\n' >"$old_marker"
+    /usr/bin/printf 'new build\n' >"$new_marker"
+
+    # Model a failure after the replacement is in place but before the commit
+    # flag is set. The same rollback primitive is used by the EXIT trap.
+    /bin/mv "$target_bundle" "$previous_bundle"
+    /bin/mv "$replacement_bundle" "$target_bundle"
+    rollback_replacement_bundle true "$target_bundle" "$previous_bundle"
+
+    [[ -f "$old_marker" ]]
+    [[ ! -e "${target_bundle}/new-build" ]]
+    [[ ! -e "$previous_bundle" ]]
+    /bin/rm -rf "$test_root"
+}
+
+cleanup() {
+    local original_exit_status=$?
+    local rollback_failed=false
+    local safe_to_restore_runtime=true
+
+    trap - EXIT HUP INT TERM
+    # Cleanup must finish every rollback step even if one step fails. Restore
+    # bundle/files before launchd and runtime so an old agent cannot start a new
+    # bundle (or vice versa) during an interrupted transaction.
+    set +e
+    if [[ "$install_in_progress" == true && "$install_verified" != true ]]; then
+        # A successful `open` can leave the replacement running even when it
+        # exits the installer readiness gate. Stop only the exact executable
+        # inside the target bundle before replacing that bundle on disk.
+        bootout_launch_agent "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
+        bootout_launch_agent "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT"
+        if ! stop_bundle_process "$APP_NAME" "$TARGET_APP"; then
+            echo "Failed to stop the interrupted replacement at ${TARGET_APP}." >&2
+            rollback_failed=true
+            safe_to_restore_runtime=false
+        fi
+        if [[ "$safe_to_restore_runtime" == true && "$had_existing_target" != true && "$target_registration_attempted" == true ]]; then
+            if ! "$LSREGISTER" -u "$TARGET_APP" >/dev/null 2>&1; then
+                echo "Failed to remove interrupted LaunchServices registration for ${TARGET_APP}." >&2
+                rollback_failed=true
+            fi
+        fi
+        if [[ "$safe_to_restore_runtime" == true ]] && \
+            ! rollback_replacement_bundle "$had_existing_target" "$TARGET_APP" "$backup_app"; then
+            echo "Failed to restore the previous application bundle from ${backup_app}." >&2
+            rollback_failed=true
+            safe_to_restore_runtime=false
+        fi
+    fi
+    if [[ "$runtime_prepared" == true && "$install_verified" != true ]]; then
+        if ! restore_preserved_legacy_launch_agent_files; then
+            rollback_failed=true
+        fi
+        if [[ "$safe_to_restore_runtime" == true && "$had_existing_target" == true && -d "$TARGET_APP" && -x "$LSREGISTER" ]]; then
+            if ! "$LSREGISTER" -f "$TARGET_APP" >/dev/null 2>&1; then
+                echo "Failed to restore LaunchServices registration for ${TARGET_APP}." >&2
+                rollback_failed=true
+            fi
+        fi
+        if [[ "$safe_to_restore_runtime" == true ]]; then
+            if ! restore_previous_runtime_state; then
+                rollback_failed=true
+            fi
+        else
+            echo "Skipped restoring launchd/running state because the application bundle could not be safely restored." >&2
+            rollback_failed=true
+        fi
+    fi
+    if [[ -n "$legacy_launch_agent_backup_dir" && -d "$legacy_launch_agent_backup_dir" && "$install_verified" != true ]]; then
+        if [[ "$rollback_failed" == true ]]; then
+            echo "Retained interrupted legacy LaunchAgent backup at ${legacy_launch_agent_backup_dir}." >&2
+        else
+            /bin/rm -rf "$legacy_launch_agent_backup_dir"
+        fi
+    fi
+    if [[ "$rollback_failed" == true ]]; then
+        [[ -n "$install_transaction_dir" && -d "$install_transaction_dir" ]] && \
+            echo "Retained installer transaction for manual recovery at ${install_transaction_dir}." >&2
+        [[ -n "$staging_dir" && -d "$staging_dir" ]] && \
+            echo "Retained installer runtime snapshots for manual recovery at ${staging_dir}." >&2
+        [[ -n "$rollback_staging" && -d "$rollback_staging" ]] && \
+            echo "Retained rollback staging for manual recovery at ${rollback_staging}." >&2
+    else
+        if [[ -n "$install_transaction_dir" && -d "$install_transaction_dir" ]]; then
+            /bin/rm -rf "$install_transaction_dir"
+        fi
+        if [[ -n "$staging_dir" && -d "$staging_dir" ]]; then
+            /bin/rm -rf "$staging_dir"
+        fi
+        if [[ -n "$rollback_staging" && -d "$rollback_staging" ]]; then
+            /bin/rm -rf "$rollback_staging"
+        fi
+    fi
+
+    if [[ "$rollback_failed" == true ]]; then
+        exit 1
+    fi
+    exit "$original_exit_status"
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+while (($# > 0)); do
+    case "$1" in
+        --no-build)
+            build=false
+            ;;
+        --no-launch)
+            launch=false
+            ;;
+        --verify-only)
+            verify_only=true
+            launch=false
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "This installer only supports macOS." >&2
+    exit 1
+fi
+
+extract_entitlements() {
+    local app_path="$1"
+    local output_path="$2"
+
+    /usr/bin/codesign -d --entitlements :- "$app_path" >"$output_path" 2>/dev/null
+    /usr/bin/plutil -convert binary1 "$output_path"
+}
+
+verify_bundle_metadata() {
+    local app_path="$1"
+    local info_plist="${app_path}/Contents/Info.plist"
+    local actual_bundle_id
+    local actual_executable
+    local actual_bundle_name
+
+    actual_bundle_id="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$info_plist")"
+    actual_executable="$(/usr/bin/plutil -extract CFBundleExecutable raw "$info_plist")"
+    actual_bundle_name="$(/usr/bin/plutil -extract CFBundleName raw "$info_plist")"
+    if [[ "$actual_bundle_id" != "$BUNDLE_ID" ]]; then
+        echo "Unexpected CFBundleIdentifier '${actual_bundle_id}' in ${info_plist}." >&2
+        exit 1
+    fi
+    if [[ "$actual_executable" != "$APP_NAME" || "$actual_bundle_name" != "$APP_NAME" ]]; then
+        echo "Unexpected executable/name metadata in ${info_plist}." >&2
+        exit 1
+    fi
+}
+
+verify_signed_app() {
+    local app_path="$1"
+    local expected_entitlements="$2"
+    local actual_entitlements="${staging_dir}/actual-entitlements-$RANDOM.plist"
+    local signature_details
+    local requirement
+
+    /usr/bin/codesign --verify --deep --strict --verbose=2 "$app_path"
+    signature_details="$(/usr/bin/codesign -d --verbose=4 "$app_path" 2>&1)"
+    requirement="$(/usr/bin/codesign -d -r- "$app_path" 2>&1)"
+    extract_entitlements "$app_path" "$actual_entitlements"
+
+    if ! printf '%s\n' "$signature_details" | /usr/bin/grep -Eq 'flags=.*runtime'; then
+        echo "Hardened runtime flag is missing from ${app_path}." >&2
+        exit 1
+    fi
+    if ! /usr/bin/cmp -s "$expected_entitlements" "$actual_entitlements"; then
+        echo "Signing changed the packaged entitlements for ${app_path}." >&2
+        exit 1
+    fi
+    if [[ "$requirement" != *'designated => cdhash H"'* ]]; then
+        echo "Designated requirement is not bound to this build's code-directory hash." >&2
+        exit 1
+    fi
+    if ! printf '%s\n' "$signature_details" | /usr/bin/grep -Fq 'Signature=adhoc'; then
+        echo "The local installation unexpectedly used a keychain-backed signing identity." >&2
+        exit 1
+    fi
+}
+
+retain_previous_bundle_for_rollback() {
+    local previous_app="$1"
+    rollback_staging="${ROLLBACK_ROOT}/.${APP_NAME}.staging-${RANDOM}.app"
+
+    /bin/mkdir -p "$ROLLBACK_ROOT"
+    /bin/rm -rf "$rollback_staging"
+    /usr/bin/ditto "$previous_app" "$rollback_staging"
+    /usr/bin/codesign --verify --deep --strict --verbose=2 "$rollback_staging"
+    /bin/rm -rf "$ROLLBACK_APP"
+    /bin/mv "$rollback_staging" "$ROLLBACK_APP"
+    rollback_staging=""
+}
+
+bootout_launch_agent() {
+    local label="$1"
+    local plist_path="$2"
+    local user_domain="gui/$(id -u)"
+
+    /bin/launchctl bootout "${user_domain}/${label}" 2>/dev/null || true
+    if [[ -f "$plist_path" ]]; then
+        /bin/launchctl bootout "$user_domain" "$plist_path" 2>/dev/null || true
+    fi
+}
+
+is_launch_agent_loaded() {
+    local label="$1"
+    /bin/launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1
+}
+
+bootstrap_launch_agent_if_needed() {
+    local was_loaded="$1"
+    local label="$2"
+    local plist_path="$3"
+    if [[ "$was_loaded" == true && -f "$plist_path" ]]; then
+        if is_launch_agent_loaded "$label"; then
+            return 0
+        fi
+        if ! /bin/launchctl bootstrap "gui/$(id -u)" "$plist_path" 2>/dev/null; then
+            echo "Failed to restore loaded LaunchAgent ${label} from ${plist_path}." >&2
+            return 1
+        fi
+        if ! is_launch_agent_loaded "$label"; then
+            echo "LaunchAgent ${label} did not become loaded after rollback." >&2
+            return 1
+        fi
+    fi
+}
+
+is_bundle_process_running() {
+    local process_name="$1"
+    local bundle_path="$2"
+    local expected_executable="${bundle_path}/Contents/MacOS/${process_name}"
+    local pid
+    local executable
+
+    while IFS= read -r pid; do
+        [[ -n "$pid" ]] || continue
+        executable="$(/bin/ps -p "$pid" -o comm= 2>/dev/null || true)"
+        [[ "$executable" == "$expected_executable" ]] && return 0
+    done < <(/usr/bin/pgrep -x "$process_name" 2>/dev/null || true)
+    return 1
+}
+
+find_bundle_process_pid() {
+    local process_name="$1"
+    local bundle_path="$2"
+    local expected_executable="${bundle_path}/Contents/MacOS/${process_name}"
+    local pid
+    local executable
+
+    while IFS= read -r pid; do
+        [[ -n "$pid" ]] || continue
+        executable="$(/bin/ps -p "$pid" -o comm= 2>/dev/null || true)"
+        if [[ "$executable" == "$expected_executable" ]]; then
+            /usr/bin/printf '%s\n' "$pid"
+            return 0
+        fi
+    done < <(/usr/bin/pgrep -x "$process_name" 2>/dev/null || true)
+    return 1
+}
+
+wait_for_bundle_process() {
+    local process_name="$1"
+    local bundle_path="$2"
+    local attempts="${3:-100}"
+    local attempt
+
+    for ((attempt = 0; attempt < attempts; attempt++)); do
+        if is_bundle_process_running "$process_name" "$bundle_path"; then
+            return 0
+        fi
+        /bin/sleep 0.1
+    done
+    return 1
+}
+
+verify_launched_bundle_readiness() {
+    local process_name="$1"
+    local bundle_path="$2"
+    local expected_executable="${bundle_path}/Contents/MacOS/${process_name}"
+    local pid=""
+    local executable
+
+    # `open` returning only proves that LaunchServices accepted the request.
+    # Wait for the exact executable, then require the same process to survive a
+    # short grace period so an immediate startup crash/exit rolls back.
+    for _ in {1..100}; do
+        pid="$(find_bundle_process_pid "$process_name" "$bundle_path" || true)"
+        [[ -n "$pid" ]] && break
+        /bin/sleep 0.1
+    done
+    if [[ -z "$pid" ]]; then
+        echo "${expected_executable} did not start within 10 seconds." >&2
+        return 1
+    fi
+
+    for _ in {1..20}; do
+        /bin/sleep 0.1
+        executable="$(/bin/ps -p "$pid" -o comm= 2>/dev/null || true)"
+        if [[ "$executable" != "$expected_executable" ]]; then
+            echo "${expected_executable} exited during the startup readiness check." >&2
+            return 1
+        fi
+    done
+}
+
+restore_previous_runtime_state() {
+    local restore_failed=false
+
+    bootstrap_launch_agent_if_needed "$current_agent_was_loaded" "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT" || restore_failed=true
+    bootstrap_launch_agent_if_needed "$legacy_agent_was_loaded" "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT" || restore_failed=true
+
+    # A single user-data lock means these apps should not both have been live.
+    # Prefer restoring the current branded app if an unusual state says both.
+    if [[ "$current_was_running" == true && -d "$TARGET_APP" ]]; then
+        if ! /usr/bin/open "$TARGET_APP" 2>/dev/null; then
+            echo "Failed to relaunch ${TARGET_APP} during rollback." >&2
+            restore_failed=true
+        elif ! wait_for_bundle_process "$APP_NAME" "$TARGET_APP"; then
+            echo "${TARGET_APP} did not return to its previous running state during rollback." >&2
+            restore_failed=true
+        fi
+    elif [[ "$legacy_was_running" == true && -d "$LEGACY_APP" ]]; then
+        if ! /usr/bin/open "$LEGACY_APP" 2>/dev/null; then
+            echo "Failed to relaunch ${LEGACY_APP} during rollback." >&2
+            restore_failed=true
+        elif ! wait_for_bundle_process "$LEGACY_APP_NAME" "$LEGACY_APP"; then
+            echo "${LEGACY_APP} did not return to its previous running state during rollback." >&2
+            restore_failed=true
+        fi
+    fi
+
+    [[ "$restore_failed" == false ]]
+}
+
+stop_bundle_process() {
+    local process_name="$1"
+    local bundle_path="$2"
+    local expected_executable="${bundle_path}/Contents/MacOS/${process_name}"
+    local matched_pids=""
+    local pid
+    local executable
+
+    while IFS= read -r pid; do
+        [[ -n "$pid" ]] || continue
+        executable="$(/bin/ps -p "$pid" -o comm= 2>/dev/null || true)"
+        if [[ "$executable" == "$expected_executable" ]]; then
+            matched_pids="${matched_pids} ${pid}"
+            /bin/kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done < <(/usr/bin/pgrep -x "$process_name" 2>/dev/null || true)
+
+    [[ -n "$matched_pids" ]] || return 0
+    for _ in {1..50}; do
+        local any_running=false
+        for pid in $matched_pids; do
+            if /bin/kill -0 "$pid" 2>/dev/null; then
+                any_running=true
+                break
+            fi
+        done
+        [[ "$any_running" == false ]] && return 0
+        /bin/sleep 0.1
+    done
+
+    # Escalate only the exact bundle executables matched above; never use a
+    # name-only pkill that could terminate an unrelated process.
+    for pid in $matched_pids; do
+        executable="$(/bin/ps -p "$pid" -o comm= 2>/dev/null || true)"
+        if [[ "$executable" == "$expected_executable" ]]; then
+            /bin/kill -KILL "$pid" 2>/dev/null || true
+        fi
+    done
+    /bin/sleep 0.2
+    for pid in $matched_pids; do
+        if /bin/kill -0 "$pid" 2>/dev/null; then
+            echo "${expected_executable} did not exit; refusing to replace a running bundle." >&2
+            return 1
+        fi
+    done
+}
+
+verify_data_lock_available() {
+    local lock_path="$1"
+
+    # Java FileChannel uses a POSIX record lock on macOS. Probe that same lock
+    # without unlinking the persistent app.lock inode; deleting it would allow
+    # two processes to hold locks on different inodes at the same pathname.
+    if ! /usr/bin/python3 - "$lock_path" <<'PY'
+import fcntl
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.lockf(fd, fcntl.LOCK_UN)
+except OSError as error:
+    print(f"The clipboard database lock is still held: {error}", file=sys.stderr)
+    raise SystemExit(1)
+finally:
+    os.close(fd)
+PY
+    then
+        echo "Refusing to install while another process is using the clipboard data at ${lock_path}." >&2
+        exit 1
+    fi
+}
+
+prepare_running_state() {
+    local app_support
+    local app_lock
+
+    # Snapshot both the launchd-visible legacy plist and any preexisting
+    # disabled copy before changing launchd, a running process, or /Applications.
+    preserve_legacy_launch_agent_files
+
+    current_agent_was_loaded=false
+    legacy_agent_was_loaded=false
+    current_was_running=false
+    legacy_was_running=false
+    is_launch_agent_loaded "$BUNDLE_ID" && current_agent_was_loaded=true
+    is_launch_agent_loaded "$LEGACY_BUNDLE_ID" && legacy_agent_was_loaded=true
+    is_bundle_process_running "$APP_NAME" "$TARGET_APP" && current_was_running=true
+    is_bundle_process_running "$LEGACY_APP_NAME" "$LEGACY_APP" && legacy_was_running=true
+    runtime_prepared=true
+
+    # Boot out both labels first so launchd cannot race the exact-process stop
+    # and reacquire the data directory's shared lock during installation.
+    bootout_launch_agent "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
+    bootout_launch_agent "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT"
+    if is_launch_agent_loaded "$BUNDLE_ID" || is_launch_agent_loaded "$LEGACY_BUNDLE_ID"; then
+        echo "A clipboard LaunchAgent remained loaded; refusing a racy installation." >&2
+        exit 1
+    fi
+    stop_bundle_process "$APP_NAME" "$TARGET_APP"
+    stop_bundle_process "$LEGACY_APP_NAME" "$LEGACY_APP"
+
+    # The first renamed launch migrates the complete legacy directory. Check
+    # both sides of that migration without deleting either data directory.
+    for app_support in "$LEGACY_APP_SUPPORT" "$CURRENT_APP_SUPPORT"; do
+        app_lock="${app_support}/app.lock"
+        if [[ -f "$app_lock" ]]; then
+            verify_data_lock_available "$app_lock"
+        fi
+        /bin/rm -f "${app_support}/crosspaste.pid" "${app_support}/nemessixpaste.pid"
+    done
+
+    # Keep legacy launch files until the renamed app has actually launched,
+    # unlocked the migrated Keychain identity, and passed data verification.
+    # The explicit post-verification cleanup removes them; retaining them here
+    # makes any install-time rollback complete.
+}
+
+if [[ "$build" == true ]]; then
+    if [[ ! -x "${JBR_HOME}/bin/java" ]]; then
+        echo "Bundled build JDK not found: ${JBR_HOME}" >&2
+        exit 1
+    fi
+    (
+        cd "$REPO_ROOT"
+        JAVA_HOME="$JBR_HOME" JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=/tmp" \
+            ./gradlew --no-daemon :app:createDistributable -PappEnv=PRODUCTION
+    )
+fi
+
+if [[ ! -d "$SOURCE_APP" ]]; then
+    echo "Built app not found: ${SOURCE_APP}" >&2
+    exit 1
+fi
+
+staging_dir="$(mktemp -d "${TMPDIR:-/tmp}/nemessixpaste-install.XXXXXX")"
+readonly staged_app="${staging_dir}/${APP_NAME}.app"
+readonly packaged_entitlements="${staging_dir}/packaged-entitlements.plist"
+
+/usr/bin/ditto "$SOURCE_APP" "$staged_app"
+verify_bundle_metadata "$staged_app"
+extract_entitlements "$staged_app" "$packaged_entitlements"
+
+# Sign every nested component and the outer bundle without consulting a
+# keychain. The default ad-hoc designated requirement binds authorization to
+# this exact build instead of trusting every app that reuses the bundle id.
+/usr/bin/codesign \
+    --force \
+    --deep \
+    --options runtime \
+    --timestamp=none \
+    --generate-entitlement-der \
+    --preserve-metadata=entitlements,flags \
+    --sign - \
+    "$staged_app"
+verify_signed_app "$staged_app" "$packaged_entitlements"
+
+if [[ "$verify_only" == true ]]; then
+    run_launch_agent_transaction_self_test
+    run_precommit_rollback_self_test
+    echo "Verified isolated ${APP_NAME} staging bundle (no installed app was changed)."
+    echo "Verified isolated legacy LaunchAgent relocation and rollback."
+    echo "Verified isolated pre-commit application replacement rollback."
+    exit 0
+fi
+
+prepare_running_state
+
+# Build and verify the replacement inside /Applications before touching the
+# current bundle. The existing app is then moved aside atomically and restored
+# automatically by the EXIT trap if any replacement verification fails.
+install_transaction_dir="$(/usr/bin/mktemp -d "/Applications/.nemessixpaste-install.XXXXXX")"
+readonly replacement_app="${install_transaction_dir}/${APP_NAME}.app"
+backup_app="${install_transaction_dir}/${APP_NAME}.previous.app"
+/usr/bin/ditto "$staged_app" "$replacement_app"
+verify_bundle_metadata "$replacement_app"
+verify_signed_app "$replacement_app" "$packaged_entitlements"
+
+if [[ -e "$TARGET_APP" ]]; then
+    had_existing_target=true
+    install_in_progress=true
+    /bin/mv "$TARGET_APP" "$backup_app"
+else
+    install_in_progress=true
+fi
+/bin/mv "$replacement_app" "$TARGET_APP"
+verify_bundle_metadata "$TARGET_APP"
+verify_signed_app "$TARGET_APP" "$packaged_entitlements"
+
+# Only after the replacement bundle has passed metadata and signature
+# verification, atomically retire every legacy LaunchAgent copy to a unique,
+# non-launchd-scanned backup generation. The EXIT trap restores the exact
+# original paths and loaded/running state if any later transaction step fails.
+retire_legacy_launch_agent_files
+
+if [[ -x "$LSREGISTER" ]]; then
+    # The build product has the production bundle identifier too. Keep it out
+    # of LaunchServices so macOS/TCC resolves only the installed application.
+    "$LSREGISTER" -u "$SOURCE_APP" 2>/dev/null || true
+    target_registration_attempted=true
+    if ! "$LSREGISTER" -f "$TARGET_APP"; then
+        echo "LaunchServices refused to register ${TARGET_APP}." >&2
+        exit 1
+    fi
+else
+    echo "LaunchServices registration tool is missing: ${LSREGISTER}" >&2
+    exit 1
+fi
+
+if [[ "$launch" == true ]]; then
+    if ! /usr/bin/open -n "$TARGET_APP"; then
+        echo "LaunchServices refused to open ${TARGET_APP}." >&2
+        exit 1
+    fi
+    verify_launched_bundle_readiness "$APP_NAME" "$TARGET_APP"
+fi
+
+if [[ "$had_existing_target" == true ]]; then
+    retain_previous_bundle_for_rollback "$backup_app"
+fi
+/usr/bin/codesign -d --verbose=4 -r- "$TARGET_APP" 2>&1
+
+# This is the single transaction commit point. For --no-launch it is reached
+# immediately after successful LaunchServices registration; for the default
+# path it is reached only after the exact installed executable stayed alive
+# through the startup readiness grace period.
+install_verified=true
+install_in_progress=false
+if ! /bin/rm -rf "$backup_app"; then
+    echo "Installed successfully, but could not remove the temporary previous-bundle copy at ${backup_app}." >&2
+fi
+backup_app=""
+
+echo "Installed ${TARGET_APP}"
+if [[ -d "$ROLLBACK_APP" ]]; then
+    echo "Retained one previous build for rollback at ${ROLLBACK_APP}"
+fi
+if [[ -n "$legacy_launch_agent_backup_dir" && -d "$legacy_launch_agent_backup_dir" ]]; then
+    echo "Retired legacy LaunchAgent files to ${legacy_launch_agent_backup_dir}"
+fi

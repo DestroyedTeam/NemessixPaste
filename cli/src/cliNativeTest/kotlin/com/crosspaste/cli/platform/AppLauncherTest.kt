@@ -28,13 +28,21 @@ class AppLauncherTest {
 
     @Test
     fun linuxGuiLaunchCommandHasNoHeadlessFlag() {
-        val command = buildLinuxLaunchCommand("/opt/crosspaste/bin/crosspaste".toPath(), headless = false)
-        assertEquals("nohup \"/opt/crosspaste/bin/crosspaste\" > /dev/null 2>&1 &", command)
+        val command = buildLinuxLaunchCommand("/opt/nemessixpaste/bin/nemessixpaste".toPath(), headless = false)
+        assertEquals("nohup \"/opt/nemessixpaste/bin/nemessixpaste\" > /dev/null 2>&1 &", command)
+    }
+
+    @Test
+    fun linuxGuiLaunchTargetUsesThePackagedLowercaseLauncher() {
+        assertEquals(
+            "/opt/nemessixpaste/bin/nemessixpaste".toPath(),
+            resolveLinuxGuiLaunchTarget("/opt/nemessixpaste".toPath()),
+        )
     }
 
     @Test
     fun linuxHeadlessLaunchCommandPassesHeadlessFlag() {
-        val command = buildLinuxLaunchCommand("/opt/crosspaste/bin/crosspaste".toPath(), headless = true)
-        assertEquals("nohup \"/opt/crosspaste/bin/crosspaste\" --headless > /dev/null 2>&1 &", command)
+        val command = buildLinuxLaunchCommand("/opt/nemessixpaste/bin/nemessixpaste".toPath(), headless = true)
+        assertEquals("nohup \"/opt/nemessixpaste/bin/nemessixpaste\" --headless > /dev/null 2>&1 &", command)
     }
 }

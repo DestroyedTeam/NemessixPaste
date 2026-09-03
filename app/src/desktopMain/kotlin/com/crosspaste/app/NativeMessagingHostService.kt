@@ -18,7 +18,14 @@ class NativeMessagingHostService(
     private val logger = KotlinLogging.logger {}
 
     companion object {
-        const val HOST_NAME = "com.crosspaste.desktop"
+        /**
+         * Native-messaging identity owned by the NemessixPaste fork.
+         *
+         * This intentionally differs from both the application bundle id and
+         * CrossPaste's legacy host id so an installed upstream copy can never
+         * be launched accidentally by the fork's browser extension.
+         */
+        const val HOST_NAME = "com.destroyedteam.nemessixpaste.desktop"
         const val MANIFEST_FILE = "$HOST_NAME.json"
 
         // On Windows, Chromium-family browsers discover native messaging hosts
@@ -61,7 +68,7 @@ class NativeMessagingHostService(
             return """
                 {
                   "name": "$HOST_NAME",
-                  "description": "CrossPaste Desktop Native Messaging Host",
+                  "description": "NemessixPaste Desktop Native Messaging Host",
                   "path": "${bridgeScriptPath.replace("\\", "\\\\")}",
                   "type": "stdio",
                   "allowed_origins": [$origins]
@@ -114,7 +121,7 @@ class NativeMessagingHostService(
         runCatching {
             val bridgeScriptPath = writeBridgeScript()
             writeManifests(bridgeScriptPath)
-            logger.info { "Native messaging host registered" }
+            logger.info { "NemessixPaste native messaging host registered" }
         }.onFailure { e ->
             logger.error(e) { "Failed to register native messaging host" }
         }

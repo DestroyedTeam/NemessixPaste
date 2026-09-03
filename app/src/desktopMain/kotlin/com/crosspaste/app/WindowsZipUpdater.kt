@@ -30,9 +30,8 @@ import javax.swing.SwingUtilities
 /**
  * Which mechanism keeps this Windows install up to date.
  *
- * - [STORE]: installed from Microsoft Store; updates are owned by the Store
- *   (the `WindowsApps` directory is ACL-protected and self-replacement violates
- *   Store policy), so the app can only notify and deep-link into the Store.
+ * - [STORE]: reserved for a future fork-owned Microsoft Store identity. Store
+ *   packages are ACL-protected, so the app can only notify and deep-link there.
  * - [CONVEYOR_INSTALLER]: packaged/installed via Conveyor, which performs its
  *   own silent background updates. Left untouched.
  * - [PORTABLE_ZIP]: extracted from the portable zip with no installer. This is
@@ -46,6 +45,21 @@ enum class WindowsUpdateChannel {
     PORTABLE_ZIP,
     UNSUPPORTED,
 }
+
+internal fun resolveWindowsUpdateChannel(
+    isWindows: Boolean,
+    releaseFeedConfigured: Boolean,
+    isForkMicrosoftStoreInstall: Boolean,
+    conveyorCanSelfUpdate: Boolean,
+    installDirWritable: Boolean,
+): WindowsUpdateChannel =
+    when {
+        !isWindows || !releaseFeedConfigured -> WindowsUpdateChannel.UNSUPPORTED
+        isForkMicrosoftStoreInstall -> WindowsUpdateChannel.STORE
+        conveyorCanSelfUpdate -> WindowsUpdateChannel.CONVEYOR_INSTALLER
+        installDirWritable -> WindowsUpdateChannel.PORTABLE_ZIP
+        else -> WindowsUpdateChannel.UNSUPPORTED
+    }
 
 /** Drives the portable-zip update UI. [Failed.reasonKey] is an i18n key. */
 sealed interface UpdateState {
@@ -73,7 +87,7 @@ sealed interface UpdateState {
     ) : UpdateState
 }
 
-/** A specific published release, enough to build its Windows zip download URLs. */
+/** A specific fork release, enough to build its Windows zip download URLs. */
 private data class RemoteRelease(
     val version: String,
     val revision: String,
@@ -82,7 +96,7 @@ private data class RemoteRelease(
     // by the metadata source so it stays authoritative if the scheme ever differs.
     val tag: String = "$version.$revision",
 ) {
-    val fileName: String = "crosspaste-$version-$revision-windows-amd64.zip"
+    val fileName: String = "nemessixpaste-$version-$revision-windows-amd64.zip"
 }
 
 /**
@@ -104,8 +118,8 @@ class WindowsZipUpdater(
     private val metadataFetcher: UpdateMetadataFetcher,
     // Test/QA seams. [baseUrlOverride] points metadata + checksum + zip at a single
     // base (e.g. a local server or an OSS test bucket) instead of GitHub/OSS; it
-    // defaults to the `crosspaste.update.base.url` system property or the
-    // CROSSPASTE_UPDATE_BASE_URL env var in every build except PRODUCTION (which only
+    // defaults to the `nemessixpaste.update.base.url` system property or the
+    // NEMESSIXPASTE_UPDATE_BASE_URL env var in every build except PRODUCTION (which only
     // honors a loopback override). [forcedChannel] lets tests exercise the flow without
     // a real Windows portable install.
     private val baseUrlOverride: String? = resolveDevBaseUrl(),
@@ -130,6 +144,9 @@ class WindowsZipUpdater(
      */
     val overrideMetadataUrl: String? =
         baseUrlOverride?.let { "${it.trimEnd('/')}/metadata.properties" }
+
+    /** False in normal builds until this private fork publishes its own signed feed. */
+    val releaseFeedConfigured: Boolean = baseUrlOverride != null || OFFICIAL_RELEASE_FEED_CONFIGURED
 
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
 
@@ -159,14 +176,21 @@ class WindowsZipUpdater(
         consumePreviousApplyFailure()
     }
 
-    private fun detectChannel(platform: Platform): WindowsUpdateChannel =
-        when {
-            !platform.isWindows() -> WindowsUpdateChannel.UNSUPPORTED
-            appLaunchState.installFrom == MICROSOFT_STORE -> WindowsUpdateChannel.STORE
-            conveyorCanSelfUpdate() -> WindowsUpdateChannel.CONVEYOR_INSTALLER
-            isInstallDirWritable() -> WindowsUpdateChannel.PORTABLE_ZIP
-            else -> WindowsUpdateChannel.UNSUPPORTED
-        }
+    private fun detectChannel(platform: Platform): WindowsUpdateChannel {
+        val isWindows = platform.isWindows()
+        // Avoid probing Conveyor/the install directory on other platforms or while
+        // the release feed is intentionally disabled.
+        if (!isWindows || !releaseFeedConfigured) return WindowsUpdateChannel.UNSUPPORTED
+        return resolveWindowsUpdateChannel(
+            isWindows = true,
+            releaseFeedConfigured = true,
+            isForkMicrosoftStoreInstall =
+                NEMESSIXPASTE_MICROSOFT_STORE_CONFIGURED &&
+                    appLaunchState.installFrom == MICROSOFT_STORE,
+            conveyorCanSelfUpdate = conveyorCanSelfUpdate(),
+            installDirWritable = isInstallDirWritable(),
+        )
+    }
 
     private fun conveyorCanSelfUpdate(): Boolean =
         runCatching {
@@ -190,7 +214,7 @@ class WindowsZipUpdater(
 
     private fun isInstallDirWritable(): Boolean =
         runCatching {
-            val exe = appPathProvider.pasteAppExePath.resolve("CrossPaste.exe")
+            val exe = appPathProvider.pasteAppExePath.resolve("$AppName.exe")
             fileUtils.existFile(exe) &&
                 Files.isWritable(appPathProvider.pasteAppPath.toNioPath())
         }.getOrDefault(false)
@@ -303,7 +327,7 @@ class WindowsZipUpdater(
 
             batPath.toFile().writeText(APPLY_UPDATE_BAT)
 
-            val exePath = appPathProvider.pasteAppExePath.resolve("CrossPaste.exe")
+            val exePath = appPathProvider.pasteAppExePath.resolve("$AppName.exe")
             val pid = ProcessHandle.current().pid().toString()
 
             // Pass paths through the environment, not as cmd arguments: several
@@ -316,16 +340,16 @@ class WindowsZipUpdater(
                     .redirectOutput(logPath.toFile())
                     .redirectErrorStream(true)
             builder.environment().apply {
-                put("CROSSPASTE_UPDATE_SRC", stagingDir.toString())
-                put("CROSSPASTE_UPDATE_DST", appPathProvider.pasteAppPath.toString())
+                put("NEMESSIXPASTE_UPDATE_SRC", stagingDir.toString())
+                put("NEMESSIXPASTE_UPDATE_DST", appPathProvider.pasteAppPath.toString())
                 // Backup lives under the (always-writable) update dir, not as a sibling
                 // of the install dir: creating a sibling needs write permission on the
                 // install dir's PARENT (often denied, e.g. C:\ root), which is what made
                 // the move-aside approach fail with "Access is denied".
-                put("CROSSPASTE_UPDATE_BAK", updateDir.resolve("backup").toString())
-                put("CROSSPASTE_UPDATE_EXE", exePath.toString())
-                put("CROSSPASTE_UPDATE_PID", pid)
-                put("CROSSPASTE_UPDATE_MARKER", applyFailureMarker().toString())
+                put("NEMESSIXPASTE_UPDATE_BAK", updateDir.resolve("backup").toString())
+                put("NEMESSIXPASTE_UPDATE_EXE", exePath.toString())
+                put("NEMESSIXPASTE_UPDATE_PID", pid)
+                put("NEMESSIXPASTE_UPDATE_MARKER", applyFailureMarker().toString())
             }
 
             logger.info { "Applying portable zip update via $batPath" }
@@ -360,15 +384,20 @@ class WindowsZipUpdater(
         }
     }
 
-    private fun metadataUrl(): String = overrideMetadataUrl ?: appUrls.checkMetadataUrl
+    private fun metadataUrl(): String? =
+        overrideMetadataUrl
+            ?: appUrls.checkMetadataUrl.takeIf { OFFICIAL_RELEASE_FEED_CONFIGURED }
 
     /** Download mirrors to race, newest-tag aware. Override collapses to a single base. */
     private fun mirrorBases(release: RemoteRelease): List<String> =
         baseUrlOverride?.let { listOf(it.trimEnd('/') + "/") }
-            ?: listOf(
-                "https://github.com/CrossPaste/crosspaste-desktop/releases/download/${release.tag}/",
-                "https://oss.crosspaste.com/${release.tag}/",
-            )
+            ?: if (OFFICIAL_RELEASE_FEED_CONFIGURED) {
+                listOf(
+                    "https://github.com/DestroyedTeam/NemessixPaste/releases/download/${release.tag}/",
+                )
+            } else {
+                emptyList()
+            }
 
     private fun recreateDir(dir: Path) {
         if (fileUtils.existFile(dir)) {
@@ -377,17 +406,19 @@ class WindowsZipUpdater(
         fileUtils.createDir(dir, mustCreate = false)
     }
 
-    private suspend fun readLatestRelease(): RemoteRelease? =
-        metadataFetcher
+    private suspend fun readLatestRelease(): RemoteRelease? {
+        val metadataUrl = metadataUrl() ?: return null
+        return metadataFetcher
             .fetchLatest(
-                metadataPropertiesUrl = metadataUrl(),
-                // Under a test override that base is the single source of truth;
-                // otherwise fall back to crosspaste.com when GitHub is blocked.
-                versionApiUrl = if (baseUrlOverride != null) null else DesktopAppUrls.versionApiUrl,
+                metadataPropertiesUrl = metadataUrl,
+                // The fork has no separate version API. A QA override is the single
+                // source of truth and production stays disabled until fork assets exist.
+                versionApiUrl = null,
                 // Keep the resolved tag authoritative: it drives the download URLs
                 // ([mirrorBases]), so honor what the source reports rather than
                 // re-deriving and risking a mismatch.
             )?.let { RemoteRelease(it.version, it.revision, it.tag) }
+    }
 
     /** Returns the winning mirror base (with trailing slash) and its checksum.txt body. */
     private suspend fun fetchChecksumFromFastestSource(release: RemoteRelease): Pair<String, String>? =
@@ -484,18 +515,18 @@ class WindowsZipUpdater(
          * Lets QA point the updater at a test release source (serving
          * metadata.properties, checksum.txt and the zip), so the full flow can be tested
          * without publishing a release. The base URL comes from either the
-         * `crosspaste.update.base.url` JVM system property or the
-         * `CROSSPASTE_UPDATE_BASE_URL` env var, the property taking precedence.
+         * `nemessixpaste.update.base.url` JVM system property or the
+         * `NEMESSIXPASTE_UPDATE_BASE_URL` env var, the property taking precedence.
          *
          * Prefer the system property for packaged test builds: a Conveyor-launched app
-         * does not reliably inherit a `set CROSSPASTE_UPDATE_BASE_URL=...` from the
-         * shell, whereas a `-Dcrosspaste.update.base.url=...` baked into the build's
+         * does not reliably inherit a `set NEMESSIXPASTE_UPDATE_BASE_URL=...` from the
+         * shell, whereas a `-Dnemessixpaste.update.base.url=...` baked into the build's
          * `app.jvm.options` always reaches `System.getProperty`. The env var stays for
          * the local-server flow where it does propagate.
          *
          * Every build except PRODUCTION accepts any URL — in particular a BETA build
          * (the only packaged channel with a real Windows portable path provider) can be
-         * pointed at a remote test bucket such as `https://oss.crosspaste.com/test`,
+         * pointed at a private test bucket,
          * so the whole download/verify/replace/restart flow runs without a local server.
          * PRODUCTION accepts only a loopback server, so a stray override can never
          * redirect actual users to a remote update source.
@@ -503,8 +534,8 @@ class WindowsZipUpdater(
         private fun resolveDevBaseUrl(): String? {
             val url =
                 (
-                    System.getProperty("crosspaste.update.base.url")
-                        ?: System.getenv("CROSSPASTE_UPDATE_BASE_URL")
+                    System.getProperty("nemessixpaste.update.base.url")
+                        ?: System.getenv("NEMESSIXPASTE_UPDATE_BASE_URL")
                 )?.takeIf { it.isNotBlank() }
                     ?: return null
             return if (getAppEnvUtils().getCurrentAppEnv() != AppEnv.PRODUCTION || isLoopbackHost(url)) {
@@ -526,6 +557,16 @@ class WindowsZipUpdater(
                     else -> false
                 }
             }.getOrDefault(false)
+
+        /**
+         * Flip only when DestroyedTeam/NemessixPaste publishes a complete, signed
+         * metadata + checksum + package feed. Keeping this false prevents the fork
+         * from ever replacing itself with an upstream CrossPaste archive.
+         */
+        internal const val OFFICIAL_RELEASE_FEED_CONFIGURED: Boolean = false
+
+        /** True only after Microsoft assigns this fork its own Store identity. */
+        internal const val NEMESSIXPASTE_MICROSOFT_STORE_CONFIGURED: Boolean = false
 
         /**
          * Parses a `shasum -a 256` line for [fileName]. Each line is
@@ -566,7 +607,7 @@ class WindowsZipUpdater(
          * UTF-8 (readable when paths contain non-ASCII, e.g. a Chinese user folder),
          * every resolved variable and exit code is echoed, robocopy output is NOT
          * suppressed (so the failing file / reason is visible), and the failure reason
-         * is written to BOTH the log and the marker. All log lines are tagged `[cp-up]`.
+         * is written to BOTH the log and the marker. All log lines are tagged `[np-up]`.
          */
         private val APPLY_UPDATE_BAT =
             """
@@ -574,24 +615,24 @@ class WindowsZipUpdater(
             setlocal enableextensions
             chcp 65001 >nul
             :: Inputs via environment to avoid cmd quote-stripping on spaced paths.
-            set "SRC=%CROSSPASTE_UPDATE_SRC%"
-            set "DST=%CROSSPASTE_UPDATE_DST%"
-            set "EXE=%CROSSPASTE_UPDATE_EXE%"
-            set "PID=%CROSSPASTE_UPDATE_PID%"
-            set "MARKER=%CROSSPASTE_UPDATE_MARKER%"
-            set "BAK=%CROSSPASTE_UPDATE_BAK%"
+            set "SRC=%NEMESSIXPASTE_UPDATE_SRC%"
+            set "DST=%NEMESSIXPASTE_UPDATE_DST%"
+            set "EXE=%NEMESSIXPASTE_UPDATE_EXE%"
+            set "PID=%NEMESSIXPASTE_UPDATE_PID%"
+            set "MARKER=%NEMESSIXPASTE_UPDATE_MARKER%"
+            set "BAK=%NEMESSIXPASTE_UPDATE_BAK%"
 
-            echo [cp-up] === apply-update started ===
-            echo [cp-up] SRC   =[%SRC%]
-            echo [cp-up] DST   =[%DST%]
-            echo [cp-up] BAK   =[%BAK%]
-            echo [cp-up] EXE   =[%EXE%]
-            echo [cp-up] PID   =[%PID%]
-            echo [cp-up] MARKER=[%MARKER%]
-            if not exist "%SRC%\*" echo [cp-up] WARN: SRC missing or empty
-            if not exist "%DST%\*" echo [cp-up] WARN: DST missing
+            echo [np-up] === apply-update started ===
+            echo [np-up] SRC   =[%SRC%]
+            echo [np-up] DST   =[%DST%]
+            echo [np-up] BAK   =[%BAK%]
+            echo [np-up] EXE   =[%EXE%]
+            echo [np-up] PID   =[%PID%]
+            echo [np-up] MARKER=[%MARKER%]
+            if not exist "%SRC%\*" echo [np-up] WARN: SRC missing or empty
+            if not exist "%DST%\*" echo [np-up] WARN: DST missing
 
-            echo [cp-up] waiting for PID %PID% to exit...
+            echo [np-up] waiting for PID %PID% to exit...
             :CHECK_LOOP
             tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
             if %ERRORLEVEL% neq 0 goto APPLY
@@ -601,63 +642,63 @@ class WindowsZipUpdater(
             goto CHECK_LOOP
 
             :APPLY
-            echo [cp-up] process gone, applying
+            echo [np-up] process gone, applying
             if exist "%BAK%" rmdir /S /Q "%BAK%"
 
             :: Back up the current install into the (writable) update dir, by COPY. We do
             :: NOT rename/move the install dir: that needs write permission on its PARENT
             :: (often denied, e.g. C:\ root) and fails with "Access is denied". Reading the
             :: old files for backup tolerates shared locks.
-            echo [cp-up] backing up current install
+            echo [np-up] backing up current install
             robocopy "%DST%" "%BAK%" /E /R:1 /W:1 /NP
             set "BK=%ERRORLEVEL%"
-            echo [cp-up] backup exit=%BK%
+            echo [np-up] backup exit=%BK%
             if %BK% GEQ 8 goto BACKUP_FAILED
 
             :: Mirror the new build over the install dir in place. /MIR (= /E + /PURGE)
             :: copies the whole tree incl. root-level files AND removes files the new
             :: build dropped (renamed/deleted jars/dlls) — leaving stale libs behind risks
             :: a startup LinkageError when two versions of one lib land on the classpath.
-            :: Safe here: the install dir holds no user data (that lives in ~/.crosspaste),
+            :: Safe here: the install dir holds no user data (that lives in ~/.nemessixpaste),
             :: and staging is already SHA-256-verified + unzip-checked. Only needs the
             :: install dir itself writable, not its parent. Symmetric with the rollback.
-            echo [cp-up] mirroring new build over install
+            echo [np-up] mirroring new build over install
             robocopy "%SRC%" "%DST%" /MIR /R:3 /W:2 /NP
             set "RC=%ERRORLEVEL%"
-            echo [cp-up] apply exit=%RC%
+            echo [np-up] apply exit=%RC%
             if %RC% GEQ 8 goto APPLY_FAILED
 
             :: Success: drop the backup and staging, then relaunch the new build.
             rmdir /S /Q "%BAK%"
             rmdir /S /Q "%SRC%"
-            echo [cp-up] success, starting "%EXE%"
+            echo [np-up] success, starting "%EXE%"
             start "" "%EXE%"
-            echo [cp-up] === done: success ===
+            echo [np-up] === done: success ===
             exit /b 0
 
             :BACKUP_FAILED
-            echo [cp-up] FAILED: backup error %BK%, install left untouched
+            echo [np-up] FAILED: backup error %BK%, install left untouched
             > "%MARKER%" echo apply-update failed: backup code %BK% ^(install untouched^)
             goto START_OLD
 
             :APPLY_FAILED
-            echo [cp-up] FAILED: apply error %RC%, restoring from backup
+            echo [np-up] FAILED: apply error %RC%, restoring from backup
             robocopy "%BAK%" "%DST%" /MIR /R:3 /W:2 /NP
             set "RB=%ERRORLEVEL%"
-            echo [cp-up] rollback exit=%RB%
+            echo [np-up] rollback exit=%RB%
             if %RB% GEQ 8 goto ROLLBACK_FAILED
             > "%MARKER%" echo apply-update failed: apply code %RC%, rolled back ok
             goto START_OLD
 
             :ROLLBACK_FAILED
-            echo [cp-up] CRITICAL: rollback also failed code %RB%, install may be broken
+            echo [np-up] CRITICAL: rollback also failed code %RB%, install may be broken
             > "%MARKER%" echo apply-update failed: apply %RC% AND rollback %RB% - install may be broken
             goto START_OLD
 
             :START_OLD
-            echo [cp-up] starting previous version "%EXE%"
+            echo [np-up] starting previous version "%EXE%"
             start "" "%EXE%"
-            echo [cp-up] === done: failed ===
+            echo [np-up] === done: failed ===
             exit /b 1
             """.trimIndent().replace("\n", "\r\n")
     }

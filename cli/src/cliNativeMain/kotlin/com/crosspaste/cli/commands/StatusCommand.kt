@@ -48,7 +48,7 @@ data class StatusOutput(
 class StatusCommand : CliktCommand(name = "status") {
 
     override fun help(context: Context): String =
-        "Show the status of the CrossPaste application (never starts it; " +
+        "Show the status of the NemessixPaste application (never starts it; " +
             "exit code $EXIT_CODE_APP_NOT_RUNNING when it is not running)"
 
     private val ctx by requireObject<CliContext>()
@@ -120,7 +120,7 @@ class StatusCommand : CliktCommand(name = "status") {
             return
         }
         val listening = if (status.pasteboardListening) "Active" else "Inactive"
-        echo("CrossPaste v${status.appVersion}")
+        echo("NemessixPaste v${status.appVersion}")
         echo("  Status:      ${TextColors.green("Running")}")
         echo("  Port:        ${status.port}")
         echo("  Pasteboard:  $listening")
@@ -138,7 +138,7 @@ class StatusCommand : CliktCommand(name = "status") {
             echo(statusJson.encodeToString(StatusOutput.serializer(), output))
         } else {
             val styled = if (state == "starting") TextColors.yellow(label) else TextColors.red(label)
-            echo("CrossPaste")
+            echo("NemessixPaste")
             echo("  Status:      $styled")
         }
         throw ProgramResult(EXIT_CODE_APP_NOT_RUNNING)

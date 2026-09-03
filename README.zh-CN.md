@@ -1,39 +1,30 @@
 <div align="center">
    <img src="doc/zh/marketing.webp" width="986px" height="518px" alt="海报" />
-   <h1>CrossPaste: 跨设备的通用粘贴板</h1>
+   <h1>NemessixPaste: 跨设备的通用粘贴板</h1>
    <p>
       <b>在任意设备间复制粘贴，就像在同一台设备上操作一样自然流畅</b>
       <br />
       <br />
-      <a href="https://github.com/CrossPaste/crosspaste-desktop/blob/main/README.md">English</a>
+      <a href="https://github.com/DestroyedTeam/NemessixPaste/blob/main/README.md">English</a>
        ·
-      <a href="https://crosspaste.com/en/" target="_blank">Official Website</a>
-       ·
-      <a href="https://deepwiki.com/CrossPaste/crosspaste-desktop" target="_blank">Wiki</a>
-       ·
-      <a href="https://crosspaste.com/download" target="_blank">Download</a>
-       ·
-      <a href="https://crosspaste.com/video?from=github" target="_blank">Video</a>
+      <a href="https://github.com/CrossPaste/crosspaste-desktop" target="_blank">Upstream CrossPaste</a>
       <br />
    </p>
 
-   <a href="https://trendshift.io/repositories/15491?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-15491" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/15491" alt="CrossPaste%2Fcrosspaste-desktop | Trendshift" width="250" height="55"/></a>
-   <a href="https://trendshift.io/repositories/15491?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-15491" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/15491/weekly?language=Kotlin" alt="CrossPaste%2Fcrosspaste-desktop | Trendshift" width="250" height="55"/></a>
 
-   [![Main CI Test](https://github.com/CrossPaste/crosspaste-desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CrossPaste/crosspaste-desktop/actions/workflows/ci.yml)
-   [![Build Release](https://github.com/CrossPaste/crosspaste-desktop/actions/workflows/build-release.yml/badge.svg)](https://github.com/CrossPaste/crosspaste-desktop/actions/workflows/build-release.yml)
+   [![Main CI Test](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml)
+   [![Build Release](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml/badge.svg)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml)
    ![Dependabot](https://img.shields.io/badge/Dependabot-enabled-2cbe4e.svg?logo=dependabot&logoColor=white)
    [![Compose-Multiplatform](https://img.shields.io/badge/UI-Compose%20Multiplatform-3a7af2?logo=jetpackcompose&logoColor=white)](https://github.com/JetBrains/compose-multiplatform)
    [![Sqlite](https://img.shields.io/badge/Database-Sqlite-39477F?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
    ![Kotlin](https://img.shields.io/badge/Lang-Kotlin-0095D5.svg?logo=kotlin&logoColor=white)
    ![OS](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-2cbe4e)
-   [![Download](https://img.shields.io/badge/Download-v2.2.0-2cbe4e?logo=download&link=https://crosspaste.com/download)](https://crosspaste.com/download)
-   [![AGPL-3.0](https://img.shields.io/badge/License-AGPL%20v3-2cbe4e.svg)](https://github.com/CrossPaste/crosspaste-desktop/blob/main/LICENSE)
-   [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/CrossPaste/crosspaste-desktop)
+   [![AGPL-3.0](https://img.shields.io/badge/License-AGPL%20v3-2cbe4e.svg)](https://github.com/DestroyedTeam/NemessixPaste/blob/main/LICENSE)
 
-   <a href="https://github.com/sponsors/CrossPaste"><img src="https://img.shields.io/badge/sponsor-30363D?style=social&logo=GitHub-Sponsors&logoColor=#white" height="30px"></a>
-   <img src="https://img.shields.io/github/stars/CrossPaste/crosspaste-desktop?style=social" height="30px">
 </div>
+
+> [!NOTE]
+> NemessixPaste 是 DestroyedTeam 基于 [CrossPaste](https://github.com/CrossPaste/crosspaste-desktop) 维护的私有分支。项目保留上游 AGPL-3.0 署名，但产品名、包标识、签名、数据目录、更新通道和 Native Host 均为独立身份。
 
 ## ✨ 特性
 
@@ -53,13 +44,13 @@
 1. 克隆仓库
 
    ```bash
-   git clone https://github.com/CrossPaste/crosspaste-desktop.git
+   git clone https://github.com/DestroyedTeam/NemessixPaste.git
    ```
 
 2. 编译并启动应用
 
    ```bash
-   cd crosspaste-desktop
+   cd NemessixPaste
    ./gradlew clean app:run
    ```
 
@@ -84,7 +75,7 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-另外关于 CrossPaste 的[技术博客](https://crosspaste.com/blog/introduction)也正在连载（大概每周一篇），如果你对开发跨平台应用感兴趣，欢迎阅读。
+另外，上游 CrossPaste 项目的[技术博客](https://crosspaste.com/blog/introduction)也正在连载（大概每周一篇），如果你对开发跨平台应用感兴趣，欢迎阅读。
 
 ### 🌍 本地构建 Chrome 扩展
 
@@ -104,28 +95,27 @@ Chrome 扩展位于 [`web/`](./web) 目录下，通过 Gradle 构建。需要本
    - 在右上角开启 **开发者模式**
    - 点击 **加载已解压的扩展程序**，选择 `web/dist/` 目录
 
-扩展会自动发现同一台机器上运行的 CrossPaste 桌面端，并与之同步粘贴板内容。如果想快速迭代扩展代码，可以在 `web/` 目录下执行 `npm run dev` 进入 Vite 开发模式，然后在 Chrome 中点击重新加载扩展即可。扩展依赖由 `./gradlew :core:jsBrowserProductionLibraryDistribution` 生成的 Kotlin/JS `core` 库（`:web:build` 任务也会自动构建一次），修改 `core/` 源码后需要重跑这个任务，`npm run dev` 才能拿到最新产物。
+扩展会自动发现同一台机器上运行的 NemessixPaste 桌面端，并与之同步粘贴板内容。如果想快速迭代扩展代码，可以在 `web/` 目录下执行 `npm run dev` 进入 Vite 开发模式，然后在 Chrome 中点击重新加载扩展即可。扩展依赖由 `./gradlew :core:jsBrowserProductionLibraryDistribution` 生成的 Kotlin/JS `core` 库（`:web:build` 任务也会自动构建一次），修改 `core/` 源码后需要重跑这个任务，`npm run dev` 才能拿到最新产物。
 
 ## 🗺️ 路线图
-CrossPaste 正在持续发展中！**v2.0** 把 Chrome 扩展作为一等公民接入了同步网络。接下来我们正在筹备：
+NemessixPaste 作为私有分支正在持续改进！**v2.0** 把 Chrome 扩展作为一等公民接入了同步网络。接下来我们正在筹备：
 
-- [ ] **命令行模式**：让 CrossPaste 可以在终端和 Shell 脚本中被驱动
-- [ ] **插件系统**：让社区可以为 CrossPaste 扩展自定义粘贴类型与集成能力
+- [ ] **命令行模式**：让 NemessixPaste 可以在终端和 Shell 脚本中被驱动
+- [ ] **插件系统**：让社区可以为 NemessixPaste 扩展自定义粘贴类型与集成能力
 
 这只是我们计划的一小部分。想了解更多细节和长期规划？查看我们的[完整路线图](doc/zh/Roadmap.md)。
 
 ## 🙋 常见问题
-这是当前收集的一些[常见问题](doc/zh/FQA.md)，如果你有其他问题，请创建 [issue](https://github.com/CrossPaste/crosspaste-desktop/issues/new/choose) 让我们知道。
+这是当前收集的一些[常见问题](doc/zh/FQA.md)，如果你有其他问题，请创建 [issue](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose) 让我们知道。
 
 ## 🤝 支持项目
-- **🌟 Star 这个项目**：这是支持 CrossPaste 最简单的方法。
-- **🪲 报告错误**：在[问题追踪器](https://github.com/CrossPaste/crosspaste-desktop/issues/new/choose)上报告你发现的任何错误。
-- **📖 翻译**：帮助 CrossPaste 翻译、润色到你的[语言](https://github.com/CrossPaste/crosspaste-desktop/tree/main/app/src/desktopMain/resources/i18n)。
+- **🌟 Star 这个项目**：这是支持 NemessixPaste 最简单的方法。
+- **🪲 报告错误**：在[问题追踪器](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose)上报告你发现的任何错误。
+- **📖 翻译**：帮助 NemessixPaste 翻译、润色到你的[语言](https://github.com/DestroyedTeam/NemessixPaste/tree/main/app/src/desktopMain/resources/i18n)。
 - **📝 贡献**：[贡献代码](doc/zh/Contributing.md)、评论 issue，欢迎一切可以帮助到项目的贡献。
-- **💖 赞助支持**: 通过 [GitHub Sponsors](https://github.com/sponsors/CrossPaste) 在经济上支持项目，以帮助持续开发和维护。
 
-## 📝 贡献者
+## 📝 上游贡献者
 <!-- contributors --><a href="https://github.com/guiyanakuang"><img src="https://wsrv.nl/?url=github.com/guiyanakuang.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="guiyanakuang" /></a>&nbsp;<a href="https://github.com/amir1376"><img src="https://wsrv.nl/?url=github.com/amir1376.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="amir1376" /></a>&nbsp;<a href="https://github.com/Blushyes"><img src="https://wsrv.nl/?url=github.com/Blushyes.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Blushyes" /></a>&nbsp;<a href="https://github.com/emmanuel-ferdman"><img src="https://wsrv.nl/?url=github.com/emmanuel-ferdman.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="emmanuel-ferdman" /></a>&nbsp;<a href="https://github.com/Fldicoahkiin"><img src="https://wsrv.nl/?url=github.com/Fldicoahkiin.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Fldicoahkiin" /></a>&nbsp;<a href="https://github.com/swording-k"><img src="https://wsrv.nl/?url=github.com/swording-k.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="swording-k" /></a>&nbsp;<a href="https://github.com/sunxiang0918"><img src="https://wsrv.nl/?url=github.com/sunxiang0918.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="sunxiang0918" /></a>&nbsp;<!-- contributors -->
 
-## 💖 赞助
+## 💖 上游赞助者
 <!-- sponsors --><a href="https://github.com/liaokaime"><img src="https://wsrv.nl/?url=github.com/liaokaime.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="liaokai" /></a>&nbsp;<a href="https://github.com/jaepil-choi"><img src="https://wsrv.nl/?url=github.com/jaepil-choi.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Jaepil.Choi" /></a>&nbsp;<!-- sponsors -->

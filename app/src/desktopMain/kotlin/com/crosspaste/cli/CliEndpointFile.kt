@@ -3,7 +3,7 @@ package com.crosspaste.cli
 import com.crosspaste.app.AppFileType
 import com.crosspaste.path.LinuxAppPathProvider.Companion.LOCAL
 import com.crosspaste.path.LinuxAppPathProvider.Companion.SHARE
-import com.crosspaste.path.PlatformUserDataPathProvider.Companion.CROSSPASTE_DIR_NAME
+import com.crosspaste.path.PlatformUserDataPathProvider.Companion.USER_DATA_DIR_NAME
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.Platform
 import com.crosspaste.utils.getAppEnvUtils
@@ -58,11 +58,11 @@ internal fun installedAppDefaultUserDataDir(
     userHome: Path,
 ): Path? =
     if (platform.isWindows()) {
-        userHome.resolve(CROSSPASTE_DIR_NAME)
+        userHome.resolve(USER_DATA_DIR_NAME)
     } else if (platform.isMacos()) {
-        userHome.resolve("Library").resolve("Application Support").resolve("CrossPaste")
+        userHome.resolve("Library").resolve("Application Support").resolve("NemessixPaste")
     } else if (platform.isLinux()) {
-        userHome.resolve(LOCAL).resolve(SHARE).resolve(CROSSPASTE_DIR_NAME)
+        userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME)
     } else {
         null
     }

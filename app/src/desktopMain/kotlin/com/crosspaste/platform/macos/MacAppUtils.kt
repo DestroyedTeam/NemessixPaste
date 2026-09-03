@@ -48,6 +48,11 @@ object MacAppUtils {
         INSTANCE.applyAcrylicBackground(windowPtr, isDark)
     }
 
+    fun bringWindowToFront(
+        windowPtr: Pointer?,
+        showDockIcon: Boolean,
+    ): Int = INSTANCE.bringWindowToFront(windowPtr, if (showDockIcon) 1 else 0)
+
     fun bringToFront(
         appName: String,
         showDockIcon: Boolean,

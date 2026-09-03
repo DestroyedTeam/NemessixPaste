@@ -13,6 +13,17 @@ import kotlin.test.assertTrue
 class NativeMessagingHostServiceTest {
 
     @Test
+    fun bundledExtensionIds_preserveInstalledAndLegacyOrigins() {
+        assertEquals(
+            listOf(
+                "aajpcfbdbnaidaaljamjpmmjcfebhmlh",
+                "nhgceglolckclkadihbcjgnbdlfbkkal",
+            ),
+            NativeMessagingHostService.CHROME_EXTENSION_IDS,
+        )
+    }
+
+    @Test
     fun parseExtensionIds_emptyOrMissing() {
         assertEquals(emptyList(), NativeMessagingHostService.parseExtensionIds(Properties()))
 
@@ -60,6 +71,14 @@ class NativeMessagingHostServiceTest {
             NativeMessagingHostService.HOST_NAME,
             parsed.getValue("name").jsonPrimitive.content,
         )
+        assertEquals(
+            "com.destroyedteam.nemessixpaste.desktop",
+            NativeMessagingHostService.HOST_NAME,
+        )
+        assertEquals(
+            "NemessixPaste Desktop Native Messaging Host",
+            parsed.getValue("description").jsonPrimitive.content,
+        )
         assertEquals("stdio", parsed.getValue("type").jsonPrimitive.content)
         assertEquals(
             "/Users/me/data/native-messaging-host.sh",
@@ -104,11 +123,11 @@ class NativeMessagingHostServiceTest {
 
     @Test
     fun buildUnixBridgeScript_hasShebangAndPidFileSubstitution() {
-        val script = NativeMessagingHostService.buildUnixBridgeScript("/tmp/crosspaste.pid")
+        val script = NativeMessagingHostService.buildUnixBridgeScript("/tmp/nemessixpaste.pid")
 
         assertTrue(script.startsWith("#!/bin/bash"), "missing shebang")
         assertTrue(
-            script.contains("PID_FILE=\"/tmp/crosspaste.pid\""),
+            script.contains("PID_FILE=\"/tmp/nemessixpaste.pid\""),
             "PID_FILE not substituted",
         )
         assertTrue(
@@ -127,7 +146,7 @@ class NativeMessagingHostServiceTest {
         // is saved as UTF-8 but cmd.exe reads it in the OEM code page, so a
         // literal non-ASCII profile path would be garbled.
         assertTrue(
-            script.contains("\$pidFile='%~dp0crosspaste.pid'"),
+            script.contains("\$pidFile='%~dp0nemessixpaste.pid'"),
             "pidFile must be resolved via %~dp0",
         )
     }

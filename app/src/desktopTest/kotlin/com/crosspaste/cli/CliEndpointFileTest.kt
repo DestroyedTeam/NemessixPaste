@@ -141,15 +141,15 @@ class CliEndpointFileTest {
         fun platform(name: String) = Platform(name = name, arch = "x64", bitMode = 64, version = "1")
 
         assertEquals(
-            home.resolve(".crosspaste"),
+            home.resolve(".nemessixpaste"),
             installedAppDefaultUserDataDir(platform(Platform.WINDOWS), home),
         )
         assertEquals(
-            home.resolve("Library").resolve("Application Support").resolve("CrossPaste"),
+            home.resolve("Library").resolve("Application Support").resolve("NemessixPaste"),
             installedAppDefaultUserDataDir(platform(Platform.MACOS), home),
         )
         assertEquals(
-            home.resolve(".local").resolve("share").resolve(".crosspaste"),
+            home.resolve(".local").resolve("share").resolve(".nemessixpaste"),
             installedAppDefaultUserDataDir(platform(Platform.LINUX), home),
         )
         assertNull(installedAppDefaultUserDataDir(platform(Platform.ANDROID), home))
