@@ -25,10 +25,11 @@ readonly LEGACY_APP_CONFIG="${LEGACY_APP_SUPPORT}/appConfig.json"
 readonly CURRENT_APP_CONFIG="${CURRENT_APP_SUPPORT}/appConfig.json"
 readonly ROLLBACK_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Previous"
 readonly LEGACY_ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
-# Do not give the retained bundle a terminal .app suffix. LaunchServices scans
-# application bundles outside /Applications too and otherwise treats this
-# rollback copy as a second installed NemessixPaste instance.
-readonly ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app.backup"
+readonly LEGACY_ROLLBACK_BACKUP="${ROLLBACK_ROOT}/${APP_NAME}.app.backup"
+# LaunchServices registers bundle-shaped directories even when their terminal
+# suffix is not .app. Keep the verified previous bundle inside an archive so it
+# cannot become a second installed NemessixPaste instance.
+readonly ROLLBACK_ARCHIVE="${ROLLBACK_ROOT}/${APP_NAME}.rollback.zip"
 readonly LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 build=true
@@ -38,6 +39,7 @@ staging_dir=""
 install_transaction_dir=""
 backup_app=""
 rollback_staging=""
+rollback_archive_created_this_run=""
 runtime_state_backup_dir=""
 legacy_launch_agent_backup_dir=""
 install_in_progress=false
@@ -65,7 +67,8 @@ flags and the packaged entitlements. macOS may require Accessibility permission
 again after installing a different build; this avoids a spoofable identifier-only
 signing requirement. The previously installed NemessixPaste bundle is retained
 outside /Applications as a one-version rollback for Keychain authorization issues.
-Its .app.backup suffix keeps LaunchServices from treating it as an installed app.
+The rollback is stored as a verified zip archive so LaunchServices cannot treat
+it as an installed app.
 
 --verify-only builds/signs/verifies an isolated staging copy and exits before
 stopping any process or changing /Applications. It also runs the isolated
@@ -376,12 +379,22 @@ cleanup() {
             /bin/rm -rf "$legacy_launch_agent_backup_dir"
         fi
     fi
+    if [[ "$install_verified" == true && "$had_existing_target" == true && \
+        "$rollback_archive_created_this_run" != "$ROLLBACK_ARCHIVE" && \
+        -n "$backup_app" && -d "$backup_app" ]]; then
+        # The replacement is already committed, so do not roll it back merely
+        # because archive publication failed. Preserve the immediate previous
+        # bundle and any verified staged zip for explicit recovery instead of
+        # deleting the only rollback generation during EXIT cleanup.
+        echo "Retained the immediate previous app after rollback archive publication failed: ${backup_app}" >&2
+        rollback_failed=true
+    fi
     if [[ "$rollback_failed" == true ]]; then
         [[ -n "$install_transaction_dir" && -d "$install_transaction_dir" ]] && \
             echo "Retained installer transaction for manual recovery at ${install_transaction_dir}." >&2
         [[ -n "$staging_dir" && -d "$staging_dir" ]] && \
             echo "Retained installer runtime snapshots for manual recovery at ${staging_dir}." >&2
-        [[ -n "$rollback_staging" && -d "$rollback_staging" ]] && \
+        [[ -n "$rollback_staging" ]] && path_exists "$rollback_staging" && \
             echo "Retained rollback staging for manual recovery at ${rollback_staging}." >&2
     else
         if [[ -n "$install_transaction_dir" && -d "$install_transaction_dir" ]]; then
@@ -390,7 +403,7 @@ cleanup() {
         if [[ -n "$staging_dir" && -d "$staging_dir" ]]; then
             /bin/rm -rf "$staging_dir"
         fi
-        if [[ -n "$rollback_staging" && -d "$rollback_staging" ]]; then
+        if [[ -n "$rollback_staging" ]] && path_exists "$rollback_staging"; then
             /bin/rm -rf "$rollback_staging"
         fi
     fi
@@ -660,13 +673,45 @@ run_launch_services_parser_self_test() {
     ! launch_services_paths_are_target_only '' '/Applications/NemessixPaste.app'
 }
 
+prepare_rollback_storage_root() {
+    local rollback_root="$1"
+
+    # Inspect the nearest existing ancestor before mkdir. Creating first would
+    # allow a symlinked ancestor to redirect writes into the installed bundle
+    # before rollback_storage_paths_are_safe() had a chance to reject it.
+    if ! /usr/bin/python3 - "$rollback_root" <<'PY'
+import os
+import sys
+
+path = sys.argv[1]
+if not os.path.isabs(path) or os.path.abspath(path) != path:
+    raise SystemExit(1)
+cursor = path
+while not os.path.lexists(cursor):
+    parent = os.path.dirname(cursor)
+    if parent == cursor:
+        raise SystemExit(1)
+    cursor = parent
+if not os.path.isdir(cursor):
+    raise SystemExit(1)
+raise SystemExit(0 if os.path.abspath(cursor) == os.path.realpath(cursor) else 1)
+PY
+    then
+        return 1
+    fi
+    /bin/mkdir -p "$rollback_root"
+}
+
 rollback_storage_paths_are_safe() {
     local legacy_app="$1"
-    local rollback_app="$2"
-    local rollback_root="$3"
+    local legacy_backup="$2"
+    local rollback_archive="$3"
+    local rollback_root="$4"
+
     [[ "$rollback_root" == /* && -d "$rollback_root" && ! -L "$rollback_root" ]] || return 1
     [[ "$legacy_app" == "${rollback_root}/${APP_NAME}.app" ]] || return 1
-    [[ "$rollback_app" == "${rollback_root}/${APP_NAME}.app.backup" ]] || return 1
+    [[ "$legacy_backup" == "${rollback_root}/${APP_NAME}.app.backup" ]] || return 1
+    [[ "$rollback_archive" == "${rollback_root}/${APP_NAME}.rollback.zip" ]] || return 1
 
     # Reject a symlink in any ancestor of the storage root, not only a symlink
     # at the final component. Otherwise a crafted Previous -> /Applications
@@ -681,10 +726,13 @@ PY
         return 1
     fi
 
-    if [[ -e "$TARGET_APP" && "$legacy_app" -ef "$TARGET_APP" ]]; then
-        return 1
-    fi
-    if path_exists "$rollback_app" && [[ -e "$TARGET_APP" && "$rollback_app" -ef "$TARGET_APP" ]]; then
+    local candidate
+    for candidate in "$legacy_app" "$legacy_backup"; do
+        if path_exists "$candidate" && [[ -e "$TARGET_APP" && "$candidate" -ef "$TARGET_APP" ]]; then
+            return 1
+        fi
+    done
+    if path_exists "$rollback_archive" && [[ -L "$rollback_archive" || ! -f "$rollback_archive" ]]; then
         return 1
     fi
 }
@@ -713,53 +761,167 @@ rollback_bundle_is_usable() {
     /usr/bin/codesign --verify --deep --strict "$app_path" >/dev/null 2>&1
 }
 
-migrate_legacy_rollback_bundle() {
-    local legacy_app="${1:-$LEGACY_ROLLBACK_APP}"
-    local rollback_app="${2:-$ROLLBACK_APP}"
-    local rollback_root="${3:-$ROLLBACK_ROOT}"
-    local retirement_dir
-    local retired_app
+rollback_archive_is_usable() {
+    local archive_path="$1"
+    local verify_root="${staging_dir}/rollback-archive-verify-${RANDOM}-${RANDOM}"
+    local verified_app="${verify_root}/${APP_NAME}.app"
+    local result=1
 
-    path_exists "$legacy_app" || return 0
-    if ! rollback_storage_paths_are_safe "$legacy_app" "$rollback_app" "$rollback_root"; then
+    [[ -f "$archive_path" && ! -L "$archive_path" ]] || return 1
+    if ! /usr/bin/python3 - "$archive_path" "$APP_NAME" <<'PY'
+import pathlib
+import sys
+import zipfile
+
+archive = sys.argv[1]
+expected_root = f"{sys.argv[2]}.app"
+try:
+    with zipfile.ZipFile(archive) as source:
+        names = [item.filename for item in source.infolist()]
+except (OSError, zipfile.BadZipFile):
+    raise SystemExit(1)
+
+roots = set()
+for name in names:
+    path = pathlib.PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or "\\" in name:
+        raise SystemExit(1)
+    if path.parts and path.parts[0] != "__MACOSX":
+        roots.add(path.parts[0])
+raise SystemExit(0 if roots == {expected_root} else 1)
+PY
+    then
+        return 1
+    fi
+    /bin/rm -rf "$verify_root"
+    /bin/mkdir -p "$verify_root"
+    if /usr/bin/ditto -x -k "$archive_path" "$verify_root" >/dev/null 2>&1 && \
+        rollback_bundle_is_usable "$verified_app"; then
+        result=0
+    fi
+    /bin/rm -rf "$verify_root"
+    return "$result"
+}
+
+stage_previous_bundle_for_rollback() {
+    local previous_app="$1"
+    local rollback_archive="${2:-$ROLLBACK_ARCHIVE}"
+    local rollback_root="${3:-$ROLLBACK_ROOT}"
+    local legacy_app="${4:-${rollback_root}/${APP_NAME}.app}"
+    local legacy_backup="${5:-${rollback_root}/${APP_NAME}.app.backup}"
+    local bundle_staging_root="${staging_dir}/rollback-bundle-${RANDOM}-${RANDOM}"
+    local bundle_staging="${bundle_staging_root}/${APP_NAME}.app"
+
+    if ! prepare_rollback_storage_root "$rollback_root"; then
+        echo "Refusing a rollback storage root with an unsafe existing ancestor: ${rollback_root}" >&2
+        return 1
+    fi
+    if ! rollback_storage_paths_are_safe \
+        "$legacy_app" "$legacy_backup" "$rollback_archive" "$rollback_root"; then
+        echo "Refusing unsafe rollback storage before retaining the previous bundle." >&2
+        return 1
+    fi
+    if ! rollback_bundle_is_usable "$previous_app"; then
+        echo "Refusing to archive an unusable previous bundle: ${previous_app}" >&2
+        return 1
+    fi
+
+    /bin/rm -rf "$bundle_staging_root"
+    /bin/mkdir -p "$bundle_staging_root"
+    /usr/bin/ditto "$previous_app" "$bundle_staging"
+    rollback_bundle_is_usable "$bundle_staging"
+
+    rollback_staging="${rollback_root}/.${APP_NAME}.rollback-${RANDOM}-${RANDOM}.zip"
+    /bin/rm -f "$rollback_staging"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$bundle_staging" "$rollback_staging"
+    if ! rollback_archive_is_usable "$rollback_staging"; then
+        echo "The staged rollback archive failed extraction and signature verification." >&2
+        return 1
+    fi
+    /bin/rm -rf "$bundle_staging_root"
+}
+
+publish_staged_rollback_archive() {
+    local rollback_archive="${1:-$ROLLBACK_ARCHIVE}"
+    local rollback_root="${2:-$ROLLBACK_ROOT}"
+    local legacy_app="${3:-${rollback_root}/${APP_NAME}.app}"
+    local legacy_backup="${4:-${rollback_root}/${APP_NAME}.app.backup}"
+
+    [[ -n "$rollback_staging" && -f "$rollback_staging" && ! -L "$rollback_staging" ]] || return 1
+    rollback_storage_paths_are_safe \
+        "$legacy_app" "$legacy_backup" "$rollback_archive" "$rollback_root"
+    rollback_archive_is_usable "$rollback_staging"
+    # Staging and destination share one directory. A single forced rename
+    # atomically replaces an older archive; never unlink the known-good archive
+    # first, because a subsequent move failure would otherwise lose both
+    # rollback generations.
+    /bin/mv -f "$rollback_staging" "$rollback_archive"
+    rollback_staging=""
+    rollback_archive_created_this_run="$rollback_archive"
+}
+
+retain_previous_bundle_for_rollback() {
+    local previous_app="$1"
+    local rollback_archive="${2:-$ROLLBACK_ARCHIVE}"
+    local rollback_root="${3:-$ROLLBACK_ROOT}"
+    local legacy_app="${4:-${rollback_root}/${APP_NAME}.app}"
+    local legacy_backup="${5:-${rollback_root}/${APP_NAME}.app.backup}"
+
+    stage_previous_bundle_for_rollback \
+        "$previous_app" "$rollback_archive" "$rollback_root" "$legacy_app" "$legacy_backup"
+    publish_staged_rollback_archive \
+        "$rollback_archive" "$rollback_root" "$legacy_app" "$legacy_backup"
+}
+
+retire_legacy_rollback_bundles() {
+    local legacy_app="${1:-$LEGACY_ROLLBACK_APP}"
+    local legacy_backup="${2:-$LEGACY_ROLLBACK_BACKUP}"
+    local rollback_archive="${3:-$ROLLBACK_ARCHIVE}"
+    local rollback_root="${4:-$ROLLBACK_ROOT}"
+    local candidate
+    local source_bundle=""
+
+    if ! path_exists "$legacy_app" && ! path_exists "$legacy_backup"; then
+        return 0
+    fi
+    if ! rollback_storage_paths_are_safe \
+        "$legacy_app" "$legacy_backup" "$rollback_archive" "$rollback_root"; then
         echo "Refusing unsafe rollback storage paths under ${rollback_root}." >&2
         return 1
     fi
-    if ! rollback_bundle_is_usable "$legacy_app"; then
-        echo "Refusing to migrate an unusable legacy rollback: ${legacy_app}" >&2
-        return 1
-    fi
-
-    if ! path_exists "$rollback_app"; then
-        # Both paths are in ROLLBACK_ROOT, so this is an atomic metadata-only
-        # rename that preserves the existing rollback while removing its .app
-        # suffix from LaunchServices' filesystem view.
-        if ! /bin/mv "$legacy_app" "$rollback_app"; then
-            echo "Failed to migrate the legacy rollback to ${rollback_app}." >&2
+    # .app.backup was the immediately previous installed build written by the
+    # last installer generation; the plain .app is the still older legacy copy.
+    # Validate both, but prefer the newer backup whenever a current install has
+    # not already produced the authoritative archive for this run.
+    for candidate in "$legacy_backup" "$legacy_app"; do
+        path_exists "$candidate" || continue
+        if ! rollback_bundle_is_usable "$candidate"; then
+            echo "Refusing to retire an unusable legacy rollback: ${candidate}" >&2
             return 1
         fi
-        return 0
+        [[ -n "$source_bundle" ]] || source_bundle="$candidate"
+    done
+
+    # Never trust a preexisting user-writable archive as the sole reason to
+    # delete signed bundle backups. Either the current install already created
+    # this exact archive from its verified previous app, or recreate it now
+    # from one of the verified legacy bundles.
+    if [[ "$rollback_archive_created_this_run" != "$rollback_archive" ]]; then
+        retain_previous_bundle_for_rollback \
+            "$source_bundle" "$rollback_archive" "$rollback_root" "$legacy_app" "$legacy_backup"
+    fi
+    if ! rollback_archive_is_usable "$rollback_archive"; then
+        echo "Refusing to retire legacy rollback bundles without a verified archive." >&2
+        return 1
     fi
 
-    if [[ "$legacy_app" -ef "$rollback_app" ]] || ! rollback_bundle_is_usable "$rollback_app"; then
-        echo "Refusing to discard the legacy rollback without a distinct usable replacement: ${rollback_app}" >&2
-        return 1
-    fi
-
-    # A non-.app rollback already exists. Atomically move the older legacy
-    # copy under a non-application name before deleting it. If deletion fails,
-    # the bundle remains recoverable but cannot be rediscovered as an app.
-    retirement_dir="$(/usr/bin/mktemp -d "${rollback_root}/.legacy-rollback-retirement.XXXXXX")"
-    retired_app="${retirement_dir}/${APP_NAME}.app.backup"
-    if ! /bin/mv "$legacy_app" "$retired_app"; then
-        /bin/rm -rf "$retirement_dir"
-        echo "Failed to retire the legacy rollback at ${legacy_app}." >&2
-        return 1
-    fi
-    if ! /bin/rm -rf "$retirement_dir"; then
-        echo "Legacy rollback was moved out of LaunchServices view but remains at ${retired_app}." >&2
-        return 1
-    fi
+    for candidate in "$legacy_app" "$legacy_backup"; do
+        path_exists "$candidate" || continue
+        if ! /bin/rm -rf "$candidate"; then
+            echo "Failed to retire LaunchServices-visible rollback bundle: ${candidate}" >&2
+            return 1
+        fi
+    done
 }
 
 run_rollback_storage_self_test() {
@@ -772,8 +934,17 @@ print(os.path.realpath(sys.argv[1]))
 PY
     )"
     local legacy_app="${test_root}/${APP_NAME}.app"
-    local rollback_app="${test_root}/${APP_NAME}.app.backup"
+    local legacy_backup="${test_root}/${APP_NAME}.app.backup"
+    local rollback_archive="${test_root}/${APP_NAME}.rollback.zip"
+    local archive_extract="${test_root}.archive-extract"
     local unrelated_target="${test_root}/unrelated"
+    local ancestor_real="${test_root}.ancestor-real"
+    local ancestor_link="${test_root}.ancestor-link"
+    local redirected_root="${ancestor_link}/missing/Previous"
+    local ancestor_source="${staging_dir}/rollback-ancestor-source-${RANDOM}.app"
+    # Keep fixture calls from mutating the real install run's archive receipt.
+    # Bash dynamic scoping lets the helpers above update this local test value.
+    local rollback_archive_created_this_run=""
 
     create_signed_rollback_fixture() {
         local fixture="$1"
@@ -800,64 +971,73 @@ PY
         /usr/bin/codesign --force --deep --sign - "$fixture" >/dev/null
     }
 
+    # A missing storage root below a symlinked ancestor must be rejected before
+    # mkdir can create any redirected directory or write archive data there.
+    create_signed_rollback_fixture "$ancestor_source" ancestor
+    /bin/mkdir -p "$ancestor_real"
+    /bin/ln -s "$ancestor_real" "$ancestor_link"
+    ! retain_previous_bundle_for_rollback \
+        "$ancestor_source" \
+        "${redirected_root}/${APP_NAME}.rollback.zip" \
+        "$redirected_root" \
+        "${redirected_root}/${APP_NAME}.app" \
+        "${redirected_root}/${APP_NAME}.app.backup" 2>/dev/null
+    [[ ! -e "${ancestor_real}/missing" ]]
+    /bin/rm -rf "$ancestor_link" "$ancestor_real" "$ancestor_source"
+
     /bin/mkdir -p "$test_root"
     create_signed_rollback_fixture "$legacy_app" legacy
-
-    migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root"
+    retire_legacy_rollback_bundles "$legacy_app" "$legacy_backup" "$rollback_archive" "$test_root"
     ! path_exists "$legacy_app"
-    [[ -f "${rollback_app}/Contents/Resources/legacy-marker" ]]
+    rollback_archive_is_usable "$rollback_archive"
+    /bin/rm -rf "$archive_extract"
+    /bin/mkdir -p "$archive_extract"
+    /usr/bin/ditto -x -k "$rollback_archive" "$archive_extract"
+    [[ -f "${archive_extract}/${APP_NAME}.app/Contents/Resources/legacy-marker" ]]
 
-    # When both generations exist, preserve the non-.app generation and remove
-    # the older LaunchServices-visible copy only after moving it out of view.
+    # Both LaunchServices-visible legacy generations are retired only after a
+    # verified archive is already available. Simulate a fresh installer run so
+    # the newer .app.backup must replace the older archive created above.
+    rollback_archive_created_this_run=""
     create_signed_rollback_fixture "$legacy_app" older
-    /usr/bin/printf 'current rollback\n' >"${rollback_app}/Contents/Resources/current-marker"
-    /usr/bin/codesign --force --deep --sign - "$rollback_app" >/dev/null
-    migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root"
+    create_signed_rollback_fixture "$legacy_backup" backup
+    retire_legacy_rollback_bundles "$legacy_app" "$legacy_backup" "$rollback_archive" "$test_root"
     ! path_exists "$legacy_app"
-    [[ -f "${rollback_app}/Contents/Resources/legacy-marker" ]]
-    [[ -f "${rollback_app}/Contents/Resources/current-marker" ]]
-    [[ ! -e "${rollback_app}/Contents/Resources/older-marker" ]]
+    ! path_exists "$legacy_backup"
+    rollback_archive_is_usable "$rollback_archive"
+    /bin/rm -rf "$archive_extract"
+    /bin/mkdir -p "$archive_extract"
+    /usr/bin/ditto -x -k "$rollback_archive" "$archive_extract"
+    [[ -f "${archive_extract}/${APP_NAME}.app/Contents/Resources/backup-marker" ]]
+    [[ ! -e "${archive_extract}/${APP_NAME}.app/Contents/Resources/older-marker" ]]
 
-    # Never follow or delete a symlink placed at the legacy rollback path.
+    # Never follow or delete a symlink placed at a legacy rollback path.
     /bin/mkdir -p "$unrelated_target"
     /usr/bin/printf 'unrelated\n' >"${unrelated_target}/marker"
     /bin/ln -s "$unrelated_target" "$legacy_app"
-    ! migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root" 2>/dev/null
+    ! retire_legacy_rollback_bundles \
+        "$legacy_app" "$legacy_backup" "$rollback_archive" "$test_root" 2>/dev/null
     [[ -L "$legacy_app" ]]
     [[ -f "${unrelated_target}/marker" ]]
 
     [[ "$legacy_app" == *.app ]]
-    [[ "$rollback_app" != *.app ]]
+    [[ "$legacy_backup" == *.app.backup ]]
+    [[ "$rollback_archive" == *.zip ]]
 
-    # A symlinked storage root must never redirect migration into another
+    # A symlinked storage root must never redirect retirement into another
     # directory, even when the leaf itself is a normal application bundle.
-    /bin/rm -rf "$legacy_app" "$rollback_app"
-    /bin/mkdir -p "${test_root}.real"
     /bin/rm -rf "$test_root"
+    /bin/mkdir -p "${test_root}.real"
     /bin/ln -s "${test_root}.real" "$test_root"
     create_signed_rollback_fixture "${test_root}.real/${APP_NAME}.app" redirected
-    ! migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root" 2>/dev/null
+    ! retire_legacy_rollback_bundles \
+        "$legacy_app" "$legacy_backup" "$rollback_archive" "$test_root" 2>/dev/null
     [[ -f "${test_root}.real/${APP_NAME}.app/Contents/Resources/redirected-marker" ]]
 
     /bin/rm -rf "$test_root"
+    /bin/rm -rf "$archive_extract"
+    /bin/rm -rf "$ancestor_link" "$ancestor_real" "$ancestor_source"
     /bin/rm -rf "${test_root}.real"
-}
-
-retain_previous_bundle_for_rollback() {
-    local previous_app="$1"
-    rollback_staging="${ROLLBACK_ROOT}/.${APP_NAME}.app.backup-staging-${RANDOM}"
-
-    /bin/mkdir -p "$ROLLBACK_ROOT"
-    if ! rollback_storage_paths_are_safe "$LEGACY_ROLLBACK_APP" "$ROLLBACK_APP" "$ROLLBACK_ROOT"; then
-        echo "Refusing unsafe rollback storage before retaining the previous bundle." >&2
-        return 1
-    fi
-    /bin/rm -rf "$rollback_staging"
-    /usr/bin/ditto "$previous_app" "$rollback_staging"
-    /usr/bin/codesign --verify --deep --strict --verbose=2 "$rollback_staging"
-    /bin/rm -rf "$ROLLBACK_APP"
-    /bin/mv "$rollback_staging" "$ROLLBACK_APP"
-    rollback_staging=""
 }
 
 read_auto_start_preference() {
@@ -1293,7 +1473,7 @@ if [[ "$verify_only" == true ]]; then
     echo "Verified isolated LaunchAgent lifecycle decisions."
     echo "Verified isolated pre-commit application replacement rollback."
     echo "Verified isolated LaunchServices registration parser and target invariants."
-    echo "Verified isolated non-.app rollback storage migration."
+    echo "Verified isolated rollback archive storage and legacy retirement."
     exit 0
 fi
 
@@ -1367,10 +1547,14 @@ elif [[ "$launch_mode" == open ]]; then
     verify_launched_bundle_readiness "$APP_NAME" "$TARGET_APP"
 fi
 
-if [[ "$had_existing_target" == true ]]; then
-    retain_previous_bundle_for_rollback "$backup_app"
-fi
 /usr/bin/codesign -d --verbose=4 -r- "$TARGET_APP" 2>&1
+
+# Prepare and fully verify the rollback zip before the application transaction
+# commits, but do not replace the known-good prior archive yet. Any staging
+# failure therefore restores the old application through the normal EXIT trap.
+if [[ "$had_existing_target" == true ]]; then
+    stage_previous_bundle_for_rollback "$backup_app"
+fi
 
 # This is the single transaction commit point. For --no-launch it is reached
 # immediately after successful LaunchServices registration; for the default
@@ -1379,13 +1563,19 @@ fi
 install_verified=true
 install_in_progress=false
 
-# Older installer versions retained the previous build as NemessixPaste.app,
-# which LaunchServices registered as a second installed copy. Only retire that
-# path after the new installation is committed and, when replacing an existing
-# app, a distinct signed rollback has been retained under the non-.app suffix.
-# A failure here leaves the verified installation intact and preserves both
-# rollback generations rather than weakening the install transaction.
-migrate_legacy_rollback_bundle
+# The app transaction is already committed and its staged rollback was verified
+# above. Publish it with one same-directory rename; cleanup preserves both the
+# staged archive and backup_app if this final metadata operation cannot finish.
+if [[ "$had_existing_target" == true ]]; then
+    publish_staged_rollback_archive
+fi
+
+# Older installers retained bundle-shaped directories that LaunchServices
+# registered as additional installed copies. Only retire those paths after the
+# new installation is committed and a signed, extraction-verified zip rollback
+# exists. A failure here leaves the verified installation and legacy bundles
+# intact rather than weakening the install transaction.
+retire_legacy_rollback_bundles
 
 # LaunchServices cleanup is deliberately post-commit. Removing registrations
 # for build, transaction, and rollback copies is not part of the reversible app
@@ -1400,8 +1590,8 @@ fi
 backup_app=""
 
 echo "Installed ${TARGET_APP}"
-if [[ -d "$ROLLBACK_APP" ]]; then
-    echo "Retained one previous build for rollback at ${ROLLBACK_APP}"
+if [[ -f "$ROLLBACK_ARCHIVE" ]]; then
+    echo "Retained one previous build for rollback at ${ROLLBACK_ARCHIVE}"
 fi
 if [[ -n "$legacy_launch_agent_backup_dir" && -d "$legacy_launch_agent_backup_dir" ]]; then
     echo "Retired legacy LaunchAgent files to ${legacy_launch_agent_backup_dir}"
