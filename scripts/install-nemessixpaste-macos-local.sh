@@ -506,10 +506,11 @@ registered_nemessixpaste_bundle_paths_from_dump() {
 }
 
 registered_nemessixpaste_bundle_paths() {
-    local dump
-
-    dump="$("$LSREGISTER" -dump 2>/dev/null)" || return 1
-    /usr/bin/printf '%s\n' "$dump" | registered_nemessixpaste_bundle_paths_from_dump
+    # The LaunchServices dump can be tens of megabytes. Stream it through awk
+    # instead of expanding the full database as one argv entry to /usr/bin/printf
+    # (which fails with E2BIG on a populated machine). `pipefail` preserves a
+    # non-zero lsregister status.
+    "$LSREGISTER" -dump 2>/dev/null | registered_nemessixpaste_bundle_paths_from_dump
 }
 
 launch_services_paths_include_target() {
