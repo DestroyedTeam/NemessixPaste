@@ -110,7 +110,9 @@ class DesktopShortKeysAction(
             }
 
             if (appWindowManager.getCurrentSearchWindowInfo().show) {
-                appWindowManager.hideSearchWindow()
+                // HIDE_WINDOW is an explicit keyboard dismissal, unlike the passive
+                // WindowLostFocus path. Return focus to the application captured on open.
+                appWindowManager.dismissSearchWindow()
             }
         }
     }

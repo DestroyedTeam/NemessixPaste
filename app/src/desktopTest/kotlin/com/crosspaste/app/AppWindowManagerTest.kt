@@ -131,6 +131,85 @@ class AppWindowManagerTest {
     }
 
     @Test
+    fun `explicit shortcut toggle restores the application captured before search opened`() =
+        runBlocking {
+            val windowManager = createWindowManager()
+
+            // Simulate Chrome owning focus, then the shortcut opening the search shelf and
+            // NemessixPaste becoming active.
+            windowManager.saveActiveAppInfo("Chrome")
+            windowManager.switchSearchWindow(WindowTrigger.SHORTCUT) {
+                windowManager.saveActiveAppInfo("CrossPaste")
+            }
+            assertTrue(windowManager.getCurrentSearchWindowInfo().show)
+            assertEquals("CrossPaste", windowManager.getCurrentActiveAppName())
+
+            windowManager.switchSearchWindow(WindowTrigger.SHORTCUT) {
+                error("A visible-window dismissal must not replace the captured application")
+            }
+
+            assertFalse(windowManager.getCurrentSearchWindowInfo().show)
+            assertEquals("Chrome", windowManager.getCurrentActiveAppName())
+            assertEquals(1, windowManager.searchFocusRestoreCount)
+        }
+
+    @Test
+    fun `passive search focus loss hides without stealing focus from the selected application`() {
+        val windowManager = createWindowManager()
+
+        windowManager.saveActiveAppInfo("Chrome")
+        runBlocking {
+            windowManager.switchSearchWindow(WindowTrigger.SHORTCUT) {
+                windowManager.saveActiveAppInfo("CrossPaste")
+            }
+        }
+        // The user clicks Safari. WindowLostFocus must only hide the shelf; restoring Chrome
+        // here would override the user's explicit focus choice.
+        windowManager.saveActiveAppInfo("Safari")
+        windowManager.hideSearchWindow()
+        // A close callback that was already queued must observe that passive loss won and no-op.
+        runBlocking { windowManager.dismissSearchWindow() }
+
+        assertFalse(windowManager.getCurrentSearchWindowInfo().show)
+        assertEquals("Safari", windowManager.getCurrentActiveAppName())
+        assertEquals(0, windowManager.searchFocusRestoreCount)
+    }
+
+    @Test
+    fun `dismissing a preview never activates a stale external application`() =
+        runBlocking {
+            val windowManager = createWindowManager()
+
+            windowManager.saveActiveAppInfo("Settings")
+            windowManager.showBubbleWindow(1L)
+            windowManager.showSearchWindowPreview()
+
+            windowManager.dismissSearchWindow()
+
+            assertFalse(windowManager.getCurrentSearchWindowInfo().show)
+            assertEquals("Settings", windowManager.getCurrentActiveAppName())
+            assertEquals(0, windowManager.searchFocusRestoreCount)
+            assertTrue(windowManager.isBubbleWindowVisible())
+        }
+
+    @Test
+    fun `search paste restores the application captured before search opened`() =
+        runBlocking {
+            val windowManager = createWindowManager()
+
+            windowManager.saveActiveAppInfo("Chrome")
+            windowManager.switchSearchWindow(WindowTrigger.SHORTCUT) {
+                windowManager.saveActiveAppInfo("CrossPaste")
+            }
+
+            windowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { true })
+
+            assertFalse(windowManager.getCurrentSearchWindowInfo().show)
+            assertEquals("Chrome", windowManager.getCurrentActiveAppName())
+            assertEquals(1, windowManager.pasterId)
+        }
+
+    @Test
     fun `search window height is clamped when config is applied`() {
         val platform = getPlatformUtils().platform
         val oversized =

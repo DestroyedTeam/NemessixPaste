@@ -22,7 +22,6 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.crosspaste.app.DesktopAppWindowManager
 import com.crosspaste.app.WindowTrigger
 import com.crosspaste.platform.Platform
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
@@ -43,9 +42,9 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun SideSearchWindowContent(
     sessionState: SearchShelfSessionState,
     openSessionId: Long,
+    onDismiss: suspend () -> Unit,
     onHistoryNavigation: (SearchNavigationDirection) -> Unit,
 ) {
-    val appWindowManager = koinInject<DesktopAppWindowManager>()
     val viewModel = koinInject<PasteSelectionViewModel>()
     val searchViewModel = koinInject<PasteSearchViewModel>()
     val platform = koinInject<Platform>()
@@ -125,7 +124,7 @@ internal fun SideSearchWindowContent(
                                 resultCount = searchViewModel.searchResults.value.size,
                             )
                         },
-                        onDismiss = appWindowManager::hideSearchWindowAndRestoreFocus,
+                        onDismiss = onDismiss,
                     ),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {

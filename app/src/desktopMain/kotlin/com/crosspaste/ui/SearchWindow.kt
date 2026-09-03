@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.Painter
@@ -32,6 +33,7 @@ import com.sun.jna.Pointer
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.awt.event.WindowAdapter
@@ -65,6 +67,7 @@ fun SearchWindow(windowIcon: Painter?) {
         }
 
     val logger = remember { KotlinLogging.logger("SearchWindow") }
+    val scope = rememberCoroutineScope()
     val searchShelfSessionState = remember { SearchShelfSessionState() }
     val openSessionId =
         remember(searchWindowInfo.show, searchWindowInfo.trigger) {
@@ -164,7 +167,10 @@ fun SearchWindow(windowIcon: Painter?) {
 
     Window(
         onCloseRequest = {
-            appWindowManager.hideSearchWindow()
+            // Cmd+W / a native close request is an explicit dismissal. Do not use this
+            // path for WindowLostFocus below: a user who clicked another app already chose
+            // the next focus owner and must not be pulled back to the originally captured app.
+            scope.launch { appWindowManager.dismissSearchWindow() }
         },
         visible = searchWindowInfo.show,
         state = windowState,
@@ -223,6 +229,7 @@ fun SearchWindow(windowIcon: Painter?) {
                 SideSearchWindowContent(
                     sessionState = searchShelfSessionState,
                     openSessionId = openSessionId,
+                    onDismiss = appWindowManager::dismissSearchWindow,
                     onHistoryNavigation = { direction ->
                         searchShelfSessionState.recall(openSessionId)
                         if (searchShelfSessionState.isCurrent(openSessionId)) {

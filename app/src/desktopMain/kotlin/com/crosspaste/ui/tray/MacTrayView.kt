@@ -105,7 +105,9 @@ private class MacNativeTrayManager(
             mainCoroutineDispatcher.launch {
                 appWindowManager.hideMainWindow()
                 if (appWindowManager.getCurrentSearchWindowInfo().show) {
-                    appWindowManager.hideSearchWindow()
+                    // A second status-item click explicitly dismisses the recall shelf.
+                    // Preserve passive focus-loss semantics by restoring only here.
+                    appWindowManager.dismissSearchWindow()
                 } else {
                     appWindowManager.saveCurrentActiveAppInfo()
                     appWindowManager.showSearchWindow(WindowTrigger.TRAY_ICON)

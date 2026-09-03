@@ -211,17 +211,39 @@ abstract class DesktopAppWindowManager(
 
     abstract suspend fun focusMainWindow(windowTrigger: WindowTrigger)
 
+    /**
+     * Hides the search window without changing the operating-system focus owner.
+     *
+     * Use this for passive focus loss, previews, application shutdown, or a transition to another
+     * NemessixPaste window. User-initiated dismissal must use [dismissSearchWindow].
+     */
     fun hideSearchWindow() {
         hideBubbleWindow()
         _searchWindowInfo.value = _searchWindowInfo.value.copy(show = false)
     }
 
     /**
-     * Dismisses the recall shelf without pasting and restores the application that
-     * owned focus when the shelf was invoked. This is intentionally distinct from
-     * [hideSearchWindow]: callers such as Escape must not strand focus in CrossPaste.
+     * Platform primitive that hides interactive history and restores the application which owned
+     * focus when the shelf was invoked. UI callers should use [dismissSearchWindow], which rejects
+     * stale and preview sessions before invoking this operation.
      */
     abstract suspend fun hideSearchWindowAndRestoreFocus()
+
+    /**
+     * Resolves a user-requested close against the current window session.
+     *
+     * Interactive history restores its captured application. A preview never owned focus, and an
+     * already-hidden window means passive focus loss won the race, so neither may activate an older
+     * application.
+     */
+    suspend fun dismissSearchWindow() {
+        val current = _searchWindowInfo.value
+        when {
+            !current.show -> Unit
+            current.trigger == WindowTrigger.PREVIEW -> hideSearchWindowPreview()
+            else -> hideSearchWindowAndRestoreFocus()
+        }
+    }
 
     fun hideSearchWindowPreview() {
         _searchWindowInfo.update { current ->
@@ -233,13 +255,15 @@ abstract class DesktopAppWindowManager(
         }
     }
 
-    fun switchSearchWindow(
+    suspend fun switchSearchWindow(
         windowTrigger: WindowTrigger,
         saveCurrentActiveAppInfo: () -> Unit,
     ) {
         val currentShow = _searchWindowInfo.value.show
         if (currentShow) {
-            hideSearchWindow()
+            // Invoking the same shortcut again is an explicit dismissal. Restore the
+            // application that owned focus when this search-window session opened.
+            dismissSearchWindow()
         } else {
             saveCurrentActiveAppInfo()
             _searchWindowInfo.value =

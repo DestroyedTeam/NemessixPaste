@@ -14,6 +14,9 @@ class TestWindowManager(
 
     var pasterId: Int = 0
 
+    var searchFocusRestoreCount: Int = 0
+        private set
+
     override fun getPrevAppName(): Flow<String?> = prevApp
 
     override fun getCurrentActiveAppName(): String? = mockOS.currentApp
@@ -34,6 +37,7 @@ class TestWindowManager(
     override suspend fun focusBubbleWindow() {}
 
     override suspend fun hideSearchWindowAndRestoreFocus() {
+        searchFocusRestoreCount++
         bringToBack(toPaste = false)
         hideSearchWindow()
     }
