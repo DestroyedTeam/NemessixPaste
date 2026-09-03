@@ -24,7 +24,11 @@ readonly CURRENT_APP_SUPPORT="${HOME}/Library/Application Support/NemessixPaste"
 readonly LEGACY_APP_CONFIG="${LEGACY_APP_SUPPORT}/appConfig.json"
 readonly CURRENT_APP_CONFIG="${CURRENT_APP_SUPPORT}/appConfig.json"
 readonly ROLLBACK_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Previous"
-readonly ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
+readonly LEGACY_ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
+# Do not give the retained bundle a terminal .app suffix. LaunchServices scans
+# application bundles outside /Applications too and otherwise treats this
+# rollback copy as a second installed NemessixPaste instance.
+readonly ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app.backup"
 readonly LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 build=true
@@ -61,6 +65,7 @@ flags and the packaged entitlements. macOS may require Accessibility permission
 again after installing a different build; this avoids a spoofable identifier-only
 signing requirement. The previously installed NemessixPaste bundle is retained
 outside /Applications as a one-version rollback for Keychain authorization issues.
+Its .app.backup suffix keeps LaunchServices from treating it as an installed app.
 
 --verify-only builds/signs/verifies an isolated staging copy and exits before
 stopping any process or changing /Applications. It also runs the isolated
@@ -655,11 +660,198 @@ run_launch_services_parser_self_test() {
     ! launch_services_paths_are_target_only '' '/Applications/NemessixPaste.app'
 }
 
+rollback_storage_paths_are_safe() {
+    local legacy_app="$1"
+    local rollback_app="$2"
+    local rollback_root="$3"
+    [[ "$rollback_root" == /* && -d "$rollback_root" && ! -L "$rollback_root" ]] || return 1
+    [[ "$legacy_app" == "${rollback_root}/${APP_NAME}.app" ]] || return 1
+    [[ "$rollback_app" == "${rollback_root}/${APP_NAME}.app.backup" ]] || return 1
+
+    # Reject a symlink in any ancestor of the storage root, not only a symlink
+    # at the final component. Otherwise a crafted Previous -> /Applications
+    # alias could make a rollback migration move the production bundle.
+    if ! /usr/bin/python3 - "$rollback_root" <<'PY'
+import os
+import sys
+path = sys.argv[1]
+raise SystemExit(0 if os.path.abspath(path) == os.path.realpath(path) else 1)
+PY
+    then
+        return 1
+    fi
+
+    if [[ -e "$TARGET_APP" && "$legacy_app" -ef "$TARGET_APP" ]]; then
+        return 1
+    fi
+    if path_exists "$rollback_app" && [[ -e "$TARGET_APP" && "$rollback_app" -ef "$TARGET_APP" ]]; then
+        return 1
+    fi
+}
+
+rollback_bundle_is_usable() {
+    local app_path="$1"
+    local bundle_id
+    local executable
+    local bundle_name
+
+    [[ -d "$app_path" && ! -L "$app_path" ]] || return 1
+    bundle_id="$(
+        /usr/bin/plutil -extract CFBundleIdentifier raw \
+            "${app_path}/Contents/Info.plist" 2>/dev/null || true
+    )"
+    executable="$(
+        /usr/bin/plutil -extract CFBundleExecutable raw \
+            "${app_path}/Contents/Info.plist" 2>/dev/null || true
+    )"
+    bundle_name="$(
+        /usr/bin/plutil -extract CFBundleName raw \
+            "${app_path}/Contents/Info.plist" 2>/dev/null || true
+    )"
+    [[ "$bundle_id" == "$BUNDLE_ID" ]] || return 1
+    [[ "$executable" == "$APP_NAME" && "$bundle_name" == "$APP_NAME" ]] || return 1
+    /usr/bin/codesign --verify --deep --strict "$app_path" >/dev/null 2>&1
+}
+
+migrate_legacy_rollback_bundle() {
+    local legacy_app="${1:-$LEGACY_ROLLBACK_APP}"
+    local rollback_app="${2:-$ROLLBACK_APP}"
+    local rollback_root="${3:-$ROLLBACK_ROOT}"
+    local retirement_dir
+    local retired_app
+
+    path_exists "$legacy_app" || return 0
+    if ! rollback_storage_paths_are_safe "$legacy_app" "$rollback_app" "$rollback_root"; then
+        echo "Refusing unsafe rollback storage paths under ${rollback_root}." >&2
+        return 1
+    fi
+    if ! rollback_bundle_is_usable "$legacy_app"; then
+        echo "Refusing to migrate an unusable legacy rollback: ${legacy_app}" >&2
+        return 1
+    fi
+
+    if ! path_exists "$rollback_app"; then
+        # Both paths are in ROLLBACK_ROOT, so this is an atomic metadata-only
+        # rename that preserves the existing rollback while removing its .app
+        # suffix from LaunchServices' filesystem view.
+        if ! /bin/mv "$legacy_app" "$rollback_app"; then
+            echo "Failed to migrate the legacy rollback to ${rollback_app}." >&2
+            return 1
+        fi
+        return 0
+    fi
+
+    if [[ "$legacy_app" -ef "$rollback_app" ]] || ! rollback_bundle_is_usable "$rollback_app"; then
+        echo "Refusing to discard the legacy rollback without a distinct usable replacement: ${rollback_app}" >&2
+        return 1
+    fi
+
+    # A non-.app rollback already exists. Atomically move the older legacy
+    # copy under a non-application name before deleting it. If deletion fails,
+    # the bundle remains recoverable but cannot be rediscovered as an app.
+    retirement_dir="$(/usr/bin/mktemp -d "${rollback_root}/.legacy-rollback-retirement.XXXXXX")"
+    retired_app="${retirement_dir}/${APP_NAME}.app.backup"
+    if ! /bin/mv "$legacy_app" "$retired_app"; then
+        /bin/rm -rf "$retirement_dir"
+        echo "Failed to retire the legacy rollback at ${legacy_app}." >&2
+        return 1
+    fi
+    if ! /bin/rm -rf "$retirement_dir"; then
+        echo "Legacy rollback was moved out of LaunchServices view but remains at ${retired_app}." >&2
+        return 1
+    fi
+}
+
+run_rollback_storage_self_test() {
+    local test_root
+    test_root="$(
+        /usr/bin/python3 - "${staging_dir}/rollback-storage-self-test" <<'PY'
+import os
+import sys
+print(os.path.realpath(sys.argv[1]))
+PY
+    )"
+    local legacy_app="${test_root}/${APP_NAME}.app"
+    local rollback_app="${test_root}/${APP_NAME}.app.backup"
+    local unrelated_target="${test_root}/unrelated"
+
+    create_signed_rollback_fixture() {
+        local fixture="$1"
+        local marker="$2"
+
+        /bin/mkdir -p "${fixture}/Contents/MacOS" "${fixture}/Contents/Resources"
+        /usr/bin/python3 - "${fixture}/Contents/Info.plist" "$BUNDLE_ID" "$APP_NAME" <<'PY'
+import plistlib
+import sys
+with open(sys.argv[1], "wb") as output:
+    plistlib.dump(
+        {
+            "CFBundleIdentifier": sys.argv[2],
+            "CFBundleExecutable": sys.argv[3],
+            "CFBundleName": sys.argv[3],
+            "CFBundlePackageType": "APPL",
+        },
+        output,
+    )
+PY
+        /usr/bin/printf '#!/bin/sh\nexit 0\n' >"${fixture}/Contents/MacOS/${APP_NAME}"
+        /bin/chmod 0700 "${fixture}/Contents/MacOS/${APP_NAME}"
+        /usr/bin/printf '%s\n' "$marker" >"${fixture}/Contents/Resources/${marker}-marker"
+        /usr/bin/codesign --force --deep --sign - "$fixture" >/dev/null
+    }
+
+    /bin/mkdir -p "$test_root"
+    create_signed_rollback_fixture "$legacy_app" legacy
+
+    migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root"
+    ! path_exists "$legacy_app"
+    [[ -f "${rollback_app}/Contents/Resources/legacy-marker" ]]
+
+    # When both generations exist, preserve the non-.app generation and remove
+    # the older LaunchServices-visible copy only after moving it out of view.
+    create_signed_rollback_fixture "$legacy_app" older
+    /usr/bin/printf 'current rollback\n' >"${rollback_app}/Contents/Resources/current-marker"
+    /usr/bin/codesign --force --deep --sign - "$rollback_app" >/dev/null
+    migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root"
+    ! path_exists "$legacy_app"
+    [[ -f "${rollback_app}/Contents/Resources/legacy-marker" ]]
+    [[ -f "${rollback_app}/Contents/Resources/current-marker" ]]
+    [[ ! -e "${rollback_app}/Contents/Resources/older-marker" ]]
+
+    # Never follow or delete a symlink placed at the legacy rollback path.
+    /bin/mkdir -p "$unrelated_target"
+    /usr/bin/printf 'unrelated\n' >"${unrelated_target}/marker"
+    /bin/ln -s "$unrelated_target" "$legacy_app"
+    ! migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root" 2>/dev/null
+    [[ -L "$legacy_app" ]]
+    [[ -f "${unrelated_target}/marker" ]]
+
+    [[ "$legacy_app" == *.app ]]
+    [[ "$rollback_app" != *.app ]]
+
+    # A symlinked storage root must never redirect migration into another
+    # directory, even when the leaf itself is a normal application bundle.
+    /bin/rm -rf "$legacy_app" "$rollback_app"
+    /bin/mkdir -p "${test_root}.real"
+    /bin/rm -rf "$test_root"
+    /bin/ln -s "${test_root}.real" "$test_root"
+    create_signed_rollback_fixture "${test_root}.real/${APP_NAME}.app" redirected
+    ! migrate_legacy_rollback_bundle "$legacy_app" "$rollback_app" "$test_root" 2>/dev/null
+    [[ -f "${test_root}.real/${APP_NAME}.app/Contents/Resources/redirected-marker" ]]
+
+    /bin/rm -rf "$test_root"
+    /bin/rm -rf "${test_root}.real"
+}
+
 retain_previous_bundle_for_rollback() {
     local previous_app="$1"
-    rollback_staging="${ROLLBACK_ROOT}/.${APP_NAME}.staging-${RANDOM}.app"
+    rollback_staging="${ROLLBACK_ROOT}/.${APP_NAME}.app.backup-staging-${RANDOM}"
 
     /bin/mkdir -p "$ROLLBACK_ROOT"
+    if ! rollback_storage_paths_are_safe "$LEGACY_ROLLBACK_APP" "$ROLLBACK_APP" "$ROLLBACK_ROOT"; then
+        echo "Refusing unsafe rollback storage before retaining the previous bundle." >&2
+        return 1
+    fi
     /bin/rm -rf "$rollback_staging"
     /usr/bin/ditto "$previous_app" "$rollback_staging"
     /usr/bin/codesign --verify --deep --strict --verbose=2 "$rollback_staging"
@@ -1095,11 +1287,13 @@ if [[ "$verify_only" == true ]]; then
     run_launch_agent_lifecycle_self_test
     run_precommit_rollback_self_test
     run_launch_services_parser_self_test
+    run_rollback_storage_self_test
     echo "Verified isolated ${APP_NAME} staging bundle (no installed app was changed)."
     echo "Verified isolated legacy LaunchAgent relocation and rollback."
     echo "Verified isolated LaunchAgent lifecycle decisions."
     echo "Verified isolated pre-commit application replacement rollback."
     echo "Verified isolated LaunchServices registration parser and target invariants."
+    echo "Verified isolated non-.app rollback storage migration."
     exit 0
 fi
 
@@ -1184,6 +1378,14 @@ fi
 # through the startup readiness grace period.
 install_verified=true
 install_in_progress=false
+
+# Older installer versions retained the previous build as NemessixPaste.app,
+# which LaunchServices registered as a second installed copy. Only retire that
+# path after the new installation is committed and, when replacing an existing
+# app, a distinct signed rollback has been retained under the non-.app suffix.
+# A failure here leaves the verified installation intact and preserves both
+# rollback generations rather than weakening the install transaction.
+migrate_legacy_rollback_bundle
 
 # LaunchServices cleanup is deliberately post-commit. Removing registrations
 # for build, transaction, and rollback copies is not part of the reversible app
