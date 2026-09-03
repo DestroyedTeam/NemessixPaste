@@ -486,6 +486,161 @@ verify_signed_app() {
     fi
 }
 
+registered_nemessixpaste_bundle_paths_from_dump() {
+    /usr/bin/awk -v expected_id="$BUNDLE_ID" '
+        /^---/ || /^bundle id:[[:space:]]+/ {
+            path = ""
+        }
+        /^path:[[:space:]]+/ {
+            path = $0
+            sub(/^path:[[:space:]]+/, "", path)
+            sub(/[[:space:]]+\(0x[[:xdigit:]]+\)$/, "", path)
+        }
+        /^identifier:[[:space:]]+/ {
+            identifier = $0
+            sub(/^identifier:[[:space:]]+/, "", identifier)
+            if (identifier == expected_id && path != "") print path
+            path = ""
+        }
+    ' | /usr/bin/sort -u
+}
+
+registered_nemessixpaste_bundle_paths() {
+    local dump
+
+    dump="$("$LSREGISTER" -dump 2>/dev/null)" || return 1
+    /usr/bin/printf '%s\n' "$dump" | registered_nemessixpaste_bundle_paths_from_dump
+}
+
+launch_services_paths_include_target() {
+    local paths="$1"
+    local expected_target="$2"
+    local candidate
+
+    while IFS= read -r candidate; do
+        if [[ "$candidate" == "$expected_target" ]]; then
+            return 0
+        fi
+    done <<<"$paths"
+    return 1
+}
+
+launch_services_paths_are_target_only() {
+    local paths="$1"
+    local expected_target="$2"
+    local candidate
+    local target_count=0
+
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        if [[ "$candidate" != "$expected_target" ]]; then
+            return 1
+        fi
+        target_count=$((target_count + 1))
+    done <<<"$paths"
+    [[ "$target_count" -eq 1 ]]
+}
+
+verify_target_launch_services_registration() {
+    local registered_paths
+
+    registered_paths="$(registered_nemessixpaste_bundle_paths)" || return 1
+    if ! launch_services_paths_include_target "$registered_paths" "$TARGET_APP"; then
+        echo "LaunchServices did not retain the installed bundle registration: ${TARGET_APP}" >&2
+        return 1
+    fi
+}
+
+unregister_duplicate_bundle_paths() {
+    local candidate
+    local candidate_bundle_id
+    local registered_paths
+
+    # LaunchServices can remember jpackage output, installer transaction and
+    # rollback copies even after those paths disappear. Multiple registrations
+    # with one production bundle ID make TCC and menu-bar managers resolve an
+    # arbitrary copy. Keep only the installed /Applications bundle registered.
+    registered_paths="$(registered_nemessixpaste_bundle_paths)" || return 1
+    if ! launch_services_paths_include_target "$registered_paths" "$TARGET_APP"; then
+        echo "LaunchServices is missing the installed bundle before deduplication: ${TARGET_APP}" >&2
+        return 1
+    fi
+
+    # Validate every live path before mutating LaunchServices. In particular,
+    # never pass a path alias for TARGET_APP to `lsregister -u`: LaunchServices
+    # may treat it as the production registration and remove the target too.
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" && "$candidate" != "$TARGET_APP" ]] || continue
+        if [[ -d "$candidate" ]]; then
+            if [[ "$candidate" -ef "$TARGET_APP" ]]; then
+                echo "Refusing to unregister a LaunchServices alias of ${TARGET_APP}: ${candidate}" >&2
+                return 1
+            fi
+            candidate_bundle_id="$(
+                /usr/bin/plutil -extract CFBundleIdentifier raw \
+                    "${candidate}/Contents/Info.plist" 2>/dev/null || true
+            )"
+            if [[ "$candidate_bundle_id" != "$BUNDLE_ID" ]]; then
+                echo "LaunchServices path changed identity while deduplicating: ${candidate}" >&2
+                return 1
+            fi
+        fi
+    done <<<"$registered_paths"
+
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" && "$candidate" != "$TARGET_APP" ]] || continue
+        if ! "$LSREGISTER" -u "$candidate" >/dev/null 2>&1; then
+            echo "Failed to unregister duplicate LaunchServices bundle: ${candidate}" >&2
+            return 1
+        fi
+        echo "Unregistered duplicate LaunchServices bundle: ${candidate}"
+    done <<<"$registered_paths"
+
+    # Reassert the production path even if LaunchServices coalesced one of the
+    # removed records more broadly than its literal path.
+    if ! "$LSREGISTER" -f "$TARGET_APP" >/dev/null 2>&1; then
+        echo "Failed to reassert the production LaunchServices registration: ${TARGET_APP}" >&2
+        return 1
+    fi
+    registered_paths="$(registered_nemessixpaste_bundle_paths)" || return 1
+    if ! launch_services_paths_are_target_only "$registered_paths" "$TARGET_APP"; then
+        echo "LaunchServices registration is not uniquely bound to ${TARGET_APP}." >&2
+        /usr/bin/printf '%s\n' "$registered_paths" >&2
+        return 1
+    fi
+}
+
+run_launch_services_parser_self_test() {
+    local parsed
+    local expected
+
+    parsed="$(
+        /usr/bin/printf '%s\n' \
+            'path:                       /Applications/NemessixPaste.app (0x1)' \
+            'identifier:                 com.destroyedteam.nemessixpaste' \
+            'path:                       /tmp/build/NemessixPaste.app (0x2)' \
+            'identifier:                 com.destroyedteam.nemessixpaste' \
+            'path:                       /Applications/Unrelated.app (0x3)' \
+            'identifier:                 example.unrelated' \
+            'path:                       /tmp/stale/NemessixPaste.app (0x4)' \
+            '--------------------------------------------------------------------------------' \
+            'identifier:                 com.destroyedteam.nemessixpaste' |
+            registered_nemessixpaste_bundle_paths_from_dump
+    )"
+    expected="$(
+        /usr/bin/printf '%s\n' \
+            '/Applications/NemessixPaste.app' \
+            '/tmp/build/NemessixPaste.app'
+    )"
+    [[ "$parsed" == "$expected" ]]
+    launch_services_paths_include_target "$parsed" '/Applications/NemessixPaste.app'
+    ! launch_services_paths_include_target '' '/Applications/NemessixPaste.app'
+    ! launch_services_paths_include_target '/tmp/build/NemessixPaste.app' '/Applications/NemessixPaste.app'
+    ! launch_services_paths_are_target_only "$parsed" '/Applications/NemessixPaste.app'
+    launch_services_paths_are_target_only '/Applications/NemessixPaste.app' '/Applications/NemessixPaste.app'
+    ! launch_services_paths_are_target_only '' '/Applications/NemessixPaste.app'
+}
+
 retain_previous_bundle_for_rollback() {
     local previous_app="$1"
     rollback_staging="${ROLLBACK_ROOT}/.${APP_NAME}.staging-${RANDOM}.app"
@@ -802,9 +957,11 @@ verify_signed_app "$staged_app" "$packaged_entitlements"
 if [[ "$verify_only" == true ]]; then
     run_launch_agent_transaction_self_test
     run_precommit_rollback_self_test
+    run_launch_services_parser_self_test
     echo "Verified isolated ${APP_NAME} staging bundle (no installed app was changed)."
     echo "Verified isolated legacy LaunchAgent relocation and rollback."
     echo "Verified isolated pre-commit application replacement rollback."
+    echo "Verified isolated LaunchServices registration parser and target invariants."
     exit 0
 fi
 
@@ -838,14 +995,12 @@ verify_signed_app "$TARGET_APP" "$packaged_entitlements"
 retire_legacy_launch_agent_files
 
 if [[ -x "$LSREGISTER" ]]; then
-    # The build product has the production bundle identifier too. Keep it out
-    # of LaunchServices so macOS/TCC resolves only the installed application.
-    "$LSREGISTER" -u "$SOURCE_APP" 2>/dev/null || true
     target_registration_attempted=true
     if ! "$LSREGISTER" -f "$TARGET_APP"; then
         echo "LaunchServices refused to register ${TARGET_APP}." >&2
         exit 1
     fi
+    verify_target_launch_services_registration
 else
     echo "LaunchServices registration tool is missing: ${LSREGISTER}" >&2
     exit 1
@@ -874,6 +1029,13 @@ if ! /bin/rm -rf "$backup_app"; then
     echo "Installed successfully, but could not remove the temporary previous-bundle copy at ${backup_app}." >&2
 fi
 backup_app=""
+
+# LaunchServices cleanup is deliberately post-commit. Removing registrations
+# for build, transaction, and rollback copies is not part of the reversible app
+# replacement transaction. If cleanup fails, the verified installation remains
+# intact and this script reports failure without pretending those registrations
+# were restored. The target registration itself was verified before commit.
+unregister_duplicate_bundle_paths
 
 echo "Installed ${TARGET_APP}"
 if [[ -d "$ROLLBACK_APP" ]]; then
