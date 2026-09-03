@@ -843,7 +843,7 @@ public func trayInit(
 
         let tooltipString = String(cString: tooltip)
         let identifierString = String(cString: statusItemIdentifier)
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
         trayStatusItem = statusItem
         trayLeftClickCallback = leftClickCallback
