@@ -124,6 +124,32 @@ interface MacosApi : Library {
         thumbnailPath: String,
     ): Boolean
 
+    fun trayInit(
+        iconData: ByteArray,
+        iconDataLength: Int,
+        tooltip: String,
+        statusItemIdentifier: String,
+        leftClickCallback: LeftClickCallback,
+    ): Int
+
+    fun trayAddMenuItem(
+        itemId: Int,
+        title: String,
+        enabled: Int,
+    )
+
+    fun trayAddSeparator()
+
+    fun traySetCallback(callback: MenuCallback)
+
+    fun trayUpdateMenuItem(
+        itemId: Int,
+        title: String,
+        enabled: Int,
+    )
+
+    fun trayCleanup()
+
     fun startNetworkStateMonitor(callback: NetworkChangeCallback)
 
     fun stopNetworkStateMonitor()
@@ -140,6 +166,14 @@ interface MacosApi : Library {
             }
         }
     }
+}
+
+fun interface MenuCallback : Callback {
+    fun invoke(itemId: Int)
+}
+
+fun interface LeftClickCallback : Callback {
+    fun invoke()
 }
 
 fun interface FileResolverCallback : Callback {

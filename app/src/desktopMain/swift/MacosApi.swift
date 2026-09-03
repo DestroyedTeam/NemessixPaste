@@ -769,6 +769,222 @@ public func createVideoThumbnail(
     }
 }
 
+// MARK: - Native macOS status item
+
+private var trayStatusItem: NSStatusItem?
+private var trayMenu: NSMenu?
+private var trayMenuCallback: (@convention(c) (Int32) -> Void)?
+private var trayLeftClickCallback: (@convention(c) () -> Void)?
+private var trayMenuHandlers: [TrayMenuActionHandler] = []
+private var trayMenuItems: [Int32: NSMenuItem] = [:]
+
+private final class TrayMenuActionHandler: NSObject {
+    let itemId: Int32
+
+    init(itemId: Int32) {
+        self.itemId = itemId
+    }
+
+    @objc func menuItemClicked(_ sender: NSMenuItem) {
+        trayMenuCallback?(itemId)
+    }
+}
+
+private final class TrayStatusItemHandler: NSObject {
+    @objc func statusItemClicked(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        let shouldOpenMenu =
+            event?.type == .rightMouseUp ||
+            event?.modifierFlags.contains(.control) == true
+
+        if shouldOpenMenu,
+           let statusItem = trayStatusItem,
+           let button = statusItem.button,
+           let menu = trayMenu {
+            // Assign the menu only for this click. A permanent menu would make
+            // AppKit consume left clicks before the primary action can run.
+            statusItem.menu = menu
+            button.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            trayLeftClickCallback?()
+        }
+    }
+}
+
+private var trayStatusItemHandler: TrayStatusItemHandler?
+
+@_cdecl("trayInit")
+public func trayInit(
+    iconData: UnsafePointer<UInt8>,
+    iconDataLength: Int32,
+    tooltip: UnsafePointer<CChar>,
+    statusItemIdentifier: UnsafePointer<CChar>,
+    leftClickCallback: @escaping @convention(c) () -> Void
+) -> Int32 {
+    return autoreleasepool {
+        if !Thread.isMainThread {
+            var result: Int32 = 0
+            DispatchQueue.main.sync {
+                result = trayInit(
+                    iconData: iconData,
+                    iconDataLength: iconDataLength,
+                    tooltip: tooltip,
+                    statusItemIdentifier: statusItemIdentifier,
+                    leftClickCallback: leftClickCallback
+                )
+            }
+            return result
+        }
+
+        if let existingStatusItem = trayStatusItem {
+            NSStatusBar.system.removeStatusItem(existingStatusItem)
+        }
+
+        let tooltipString = String(cString: tooltip)
+        let identifierString = String(cString: statusItemIdentifier)
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+
+        trayStatusItem = statusItem
+        trayLeftClickCallback = leftClickCallback
+
+        guard let button = statusItem.button else {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            trayStatusItem = nil
+            trayLeftClickCallback = nil
+            return 0
+        }
+
+        let data = Data(bytes: iconData, count: Int(iconDataLength))
+        guard let image = NSImage(data: data) else {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            trayStatusItem = nil
+            trayLeftClickCallback = nil
+            return 0
+        }
+
+        image.size = NSSize(width: 20, height: 20)
+        image.isTemplate = true
+        image.accessibilityDescription = tooltipString
+        button.image = image
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.toolTip = tooltipString
+
+        // Bartender and VoiceOver must not have to infer identity from an
+        // untitled, image-only button. Keep both AppKit and AX identifiers.
+        button.identifier = NSUserInterfaceItemIdentifier(identifierString)
+        button.setAccessibilityElement(true)
+        button.setAccessibilityLabel(tooltipString)
+        button.setAccessibilityIdentifier(identifierString)
+        button.setAccessibilityHelp(tooltipString)
+
+        trayMenu = NSMenu(title: tooltipString)
+        trayMenuItems.removeAll()
+        trayMenuHandlers.removeAll()
+
+        let handler = TrayStatusItemHandler()
+        trayStatusItemHandler = handler
+        button.action = #selector(TrayStatusItemHandler.statusItemClicked(_:))
+        button.target = handler
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+
+        return 1
+    }
+}
+
+@_cdecl("traySetCallback")
+public func traySetCallback(callback: @escaping @convention(c) (Int32) -> Void) {
+    trayMenuCallback = callback
+}
+
+@_cdecl("trayAddMenuItem")
+public func trayAddMenuItem(
+    itemId: Int32,
+    title: UnsafePointer<CChar>,
+    enabled: Int32
+) {
+    autoreleasepool {
+        if !Thread.isMainThread {
+            DispatchQueue.main.sync {
+                trayAddMenuItem(itemId: itemId, title: title, enabled: enabled)
+            }
+            return
+        }
+
+        let menuItem = NSMenuItem(
+            title: String(cString: title),
+            action: nil,
+            keyEquivalent: ""
+        )
+        menuItem.isEnabled = enabled != 0
+
+        let handler = TrayMenuActionHandler(itemId: itemId)
+        trayMenuHandlers.append(handler)
+        menuItem.target = handler
+        menuItem.action = #selector(TrayMenuActionHandler.menuItemClicked(_:))
+
+        trayMenuItems[itemId] = menuItem
+        trayMenu?.addItem(menuItem)
+    }
+}
+
+@_cdecl("trayAddSeparator")
+public func trayAddSeparator() {
+    autoreleasepool {
+        if !Thread.isMainThread {
+            DispatchQueue.main.sync {
+                trayAddSeparator()
+            }
+            return
+        }
+        trayMenu?.addItem(NSMenuItem.separator())
+    }
+}
+
+@_cdecl("trayUpdateMenuItem")
+public func trayUpdateMenuItem(
+    itemId: Int32,
+    title: UnsafePointer<CChar>,
+    enabled: Int32
+) {
+    autoreleasepool {
+        if !Thread.isMainThread {
+            DispatchQueue.main.sync {
+                trayUpdateMenuItem(itemId: itemId, title: title, enabled: enabled)
+            }
+            return
+        }
+
+        guard let menuItem = trayMenuItems[itemId] else { return }
+        menuItem.title = String(cString: title)
+        menuItem.isEnabled = enabled != 0
+    }
+}
+
+@_cdecl("trayCleanup")
+public func trayCleanup() {
+    autoreleasepool {
+        if !Thread.isMainThread {
+            DispatchQueue.main.sync {
+                trayCleanup()
+            }
+            return
+        }
+
+        if let statusItem = trayStatusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+        }
+        trayStatusItem = nil
+        trayStatusItemHandler = nil
+        trayMenu = nil
+        trayMenuItems.removeAll()
+        trayMenuHandlers.removeAll()
+        trayMenuCallback = nil
+        trayLeftClickCallback = nil
+    }
+}
+
 // MARK: - Network state monitor
 
 private var networkPathMonitor: NWPathMonitor?
