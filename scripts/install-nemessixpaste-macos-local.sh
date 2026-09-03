@@ -555,6 +555,7 @@ verify_target_launch_services_registration() {
 unregister_duplicate_bundle_paths() {
     local candidate
     local candidate_bundle_id
+    local remaining_paths
     local registered_paths
 
     # LaunchServices can remember jpackage output, installer transaction and
@@ -591,8 +592,17 @@ unregister_duplicate_bundle_paths() {
     while IFS= read -r candidate; do
         [[ -n "$candidate" && "$candidate" != "$TARGET_APP" ]] || continue
         if ! "$LSREGISTER" -u "$candidate" >/dev/null 2>&1; then
-            echo "Failed to unregister duplicate LaunchServices bundle: ${candidate}" >&2
-            return 1
+            # LaunchServices may coalesce stale records while processing an
+            # earlier unregister and then return non-zero for a path that has
+            # already disappeared. Re-read the database before treating that
+            # idempotent state as a failure.
+            remaining_paths="$(registered_nemessixpaste_bundle_paths)" || return 1
+            if launch_services_paths_include_target "$remaining_paths" "$candidate"; then
+                echo "Failed to unregister duplicate LaunchServices bundle: ${candidate}" >&2
+                return 1
+            fi
+            echo "Duplicate LaunchServices bundle was already absent: ${candidate}"
+            continue
         fi
         echo "Unregistered duplicate LaunchServices bundle: ${candidate}"
     done <<<"$registered_paths"
@@ -1026,10 +1036,6 @@ fi
 # through the startup readiness grace period.
 install_verified=true
 install_in_progress=false
-if ! /bin/rm -rf "$backup_app"; then
-    echo "Installed successfully, but could not remove the temporary previous-bundle copy at ${backup_app}." >&2
-fi
-backup_app=""
 
 # LaunchServices cleanup is deliberately post-commit. Removing registrations
 # for build, transaction, and rollback copies is not part of the reversible app
@@ -1037,6 +1043,11 @@ backup_app=""
 # intact and this script reports failure without pretending those registrations
 # were restored. The target registration itself was verified before commit.
 unregister_duplicate_bundle_paths
+
+if ! /bin/rm -rf "$backup_app"; then
+    echo "Installed successfully, but could not remove the temporary previous-bundle copy at ${backup_app}." >&2
+fi
+backup_app=""
 
 echo "Installed ${TARGET_APP}"
 if [[ -d "$ROLLBACK_APP" ]]; then
