@@ -16,10 +16,14 @@ class DesktopCurrentPaste(
         updateCreateTime: Boolean,
     ) {
         logger.info { "Setting current paste id to $id" }
-        currentId.set(id)
+        publishPasteId(id)
         if (updateCreateTime) {
             pasteDao.updateCreateTime(id)
         }
+    }
+
+    override fun publishPasteId(id: Long) {
+        currentId.set(id)
     }
 
     override fun getPasteId(): Long? = currentId.get()

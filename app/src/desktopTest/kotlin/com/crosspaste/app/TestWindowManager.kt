@@ -1,5 +1,6 @@
 package com.crosspaste.app
 
+import com.crosspaste.paste.PasteboardCommit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,13 +58,13 @@ class TestWindowManager(
 
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
-        preparePaste: suspend (Int) -> Boolean,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
-        val toPaste = preparePaste(0)
+        val toPaste = preparePaste(0, PasteboardCommit.IMMEDIATE)
         bringToBack(toPaste)
         for (i in 1 until size) {
             delay(1000.milliseconds)
-            if (preparePaste(i)) {
+            if (preparePaste(i, PasteboardCommit.IMMEDIATE)) {
                 toPaste()
             }
         }

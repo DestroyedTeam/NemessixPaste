@@ -202,12 +202,13 @@ class DesktopPasteMenuService(
 
     override fun quickPasteFromSearchWindow(pasteData: PasteData) {
         menuScope.launch {
-            desktopAppWindowManager.hideSearchWindowAndPaste(0) {
+            desktopAppWindowManager.hideSearchWindowAndPaste(0) { _, commit ->
                 pasteboardService
                     .tryWritePasteboard(
                         pasteData = pasteData,
                         localOnly = true,
                         updateCreateTime = true,
+                        commit = commit,
                     ).isSuccess
             }
         }

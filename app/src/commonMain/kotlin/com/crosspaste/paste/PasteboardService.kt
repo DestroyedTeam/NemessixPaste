@@ -47,6 +47,7 @@ interface PasteboardService : PasteboardMonitor {
         localOnly: Boolean = false,
         primary: Boolean = configManager.getCurrentConfig().pastePrimaryTypeOnly,
         updateCreateTime: Boolean = false,
+        commit: PasteboardCommit? = null,
     ): Result<Unit?>
 
     suspend fun tryWriteRemotePasteboard(pasteData: PasteData): Result<Unit?>
@@ -54,4 +55,20 @@ interface PasteboardService : PasteboardMonitor {
     suspend fun tryWriteRemotePasteboardList(pasteDataList: List<PasteData>): Result<Unit?>
 
     suspend fun tryWriteRemotePasteboardWithFile(pasteId: Long): Result<Unit?>
+}
+
+/**
+ * Publishes an already-produced clipboard payload under a platform ownership guard. Production of
+ * rich text/files may suspend, but [publish] itself must remain a short, synchronous commit.
+ */
+fun interface PasteboardCommit {
+    fun publish(action: () -> Unit): Boolean
+
+    companion object {
+        val IMMEDIATE =
+            PasteboardCommit { action ->
+                action()
+                true
+            }
+    }
 }

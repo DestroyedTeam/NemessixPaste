@@ -275,7 +275,7 @@ public func mainToBack(
 ) {
     let appNameString = String(cString: appName)
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
+        _ = hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
     }
 }
 
@@ -288,7 +288,7 @@ public func mainToBack(
     let appNameString = String(cString: appName)
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
+        _ = hideWindowAndActivateApp(hideTitle: "NemessixPaste", appName: appNameString)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             keyCodes.withUnsafeBufferPointer { buffer in
@@ -301,35 +301,310 @@ public func mainToBack(
 
 @_cdecl("searchToBack")
 public func searchToBack(
-    appName: UnsafePointer<CChar>
+    appName: UnsafePointer<CChar>,
+    generation: Int64
 ) {
     let appNameString = String(cString: appName)
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "NemessixPaste Search", appName: appNameString)
+        // Kotlin already hid the owned shelf before scheduling this restore. Never hide a window
+        // by title here: if B becomes visible while A is queued, A must not be able to hide B.
+        // If A already crossed this check, its activation is running on AppKit main before B's
+        // focus request; the serial queue therefore guarantees that B's later focus wins.
+        guard windowFocusGenerationGate.isLatest(generation) else { return }
+        _ = activateApp(appName: appNameString)
     }
+}
+
+private let searchPasteFailed: Int32 = 0
+private let searchPasteSucceeded: Int32 = 1
+private let searchPasteCancelled: Int32 = 2
+private let searchPasteTimedOut: Int32 = 3
+
+/** One blocking JNA caller, completed exactly once by its AppKit paste operation or timeout. */
+private final class SearchPasteCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    // 0 = waiting for AppKit/delay, -1 = injection claimed, positive = terminal ABI status.
+    private var state: Int32 = 0
+
+    func isWaiting() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state == 0
+    }
+
+    func completeWaiting(_ status: Int32) -> Bool {
+        lock.lock()
+        guard state == 0 else {
+            lock.unlock()
+            return false
+        }
+        state = status
+        lock.unlock()
+        semaphore.signal()
+        return true
+    }
+
+    func claimInjection() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state == 0 else { return false }
+        state = -1
+        return true
+    }
+
+    func completeInjection(_ status: Int32) {
+        lock.lock()
+        guard state == -1 else {
+            lock.unlock()
+            return
+        }
+        state = status
+        lock.unlock()
+        semaphore.signal()
+    }
+
+    func wait(timeoutMillis: Int32) -> Int32 {
+        let boundedTimeout = max(1, Int(timeoutMillis))
+        if semaphore.wait(timeout: .now() + .milliseconds(boundedTimeout)) == .timedOut {
+            if completeWaiting(searchPasteTimedOut) {
+                return searchPasteTimedOut
+            }
+            // Injection has already been atomically claimed. CGEvent posting is synchronous and
+            // short; wait for its real completion rather than reporting a false timeout and
+            // dropping JVM suppression while synthetic events are already in flight.
+            semaphore.wait()
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        return state > 0 ? state : searchPasteFailed
+    }
+}
+
+/**
+ * Process-wide ownership for one native paste attempt. Request ids are monotonic tombstones, just
+ * like focus generations: a cancellation that wins before the blocking JNA call starts prevents
+ * that late call from registering itself and posting keys.
+ */
+private final class SearchPasteRequestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var highWatermark: Int64 = 0
+    private var activeRequest: Int64 = 0
+    private var activeGeneration: Int64 = 0
+    private var activeCompletion: SearchPasteCompletion?
+    private var activePhase: Int32 = 0
+    private var pasteTargetGeneration: Int64 = 0
+    private var pasteTargetPID: pid_t = 0
+
+    func begin(
+        request: Int64,
+        generation: Int64,
+        completion: SearchPasteCompletion
+    ) -> Bool {
+        guard request > 0, generation > 0 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard request > highWatermark else { return false }
+        // Fixed lock order is request -> focus everywhere. A stale generation must not advance the
+        // request watermark or evict a newer generation's active paste request.
+        guard windowFocusGenerationGate.isLatest(generation) else { return false }
+        highWatermark = request
+        activeRequest = request
+        activeGeneration = generation
+        activeCompletion = completion
+        activePhase = 1
+        return true
+    }
+
+    func isActive(request: Int64, generation: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeRequest == request && activeGeneration == generation
+    }
+
+    func markRestored(request: Int64, generation: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRequest == request, activeGeneration == generation else { return false }
+        activePhase = 2
+        return true
+    }
+
+    func phase(request: Int64) -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeRequest == request ? activePhase : 0
+    }
+
+    /**
+     * Runs a short CGEvent posting operation atomically with request cancellation. No AppKit work
+     * may be performed by [operation]. A cancellation that returns therefore guarantees that this
+     * request cannot post any later keyboard event.
+     */
+    func performIfActive(
+        request: Int64,
+        generation: Int64,
+        operation: () -> Bool
+    ) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRequest == request, activeGeneration == generation else { return false }
+        return operation()
+    }
+
+    func recordTarget(request: Int64, generation: Int64, processIdentifier: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRequest == request, activeGeneration == generation else { return false }
+        pasteTargetGeneration = generation
+        pasteTargetPID = processIdentifier
+        return true
+    }
+
+    func target(generation: Int64) -> pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation > 0, pasteTargetGeneration == generation, pasteTargetPID > 0 else {
+            return nil
+        }
+        return pasteTargetPID
+    }
+
+    func finish(request: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRequest == request else { return }
+        activeRequest = 0
+        activeGeneration = 0
+        activeCompletion = nil
+        activePhase = 0
+    }
+
+    func cancel(request: Int64) -> SearchPasteCompletion? {
+        guard request > 0 else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+
+        if request > highWatermark {
+            highWatermark = request
+        }
+        guard activeRequest == request else { return nil }
+        activeRequest = 0
+        activeGeneration = 0
+        let completion = activeCompletion
+        activeCompletion = nil
+        activePhase = 0
+        return completion
+    }
+}
+
+private let searchPasteRequestGate = SearchPasteRequestGate()
+
+@_cdecl("cancelSearchPasteRequest")
+public func cancelSearchPasteRequest(_ request: Int64) -> Int32 {
+    let completion = searchPasteRequestGate.cancel(request: request)
+    // Signal outside the request lock. If injection already owns completion, performIfActive has
+    // either finished or is finishing its bounded CGEvent post before cancel() can return.
+    _ = completion?.completeWaiting(searchPasteCancelled)
+    return completion == nil ? 0 : 1
+}
+
+@_cdecl("getSearchPasteRequestPhase")
+public func getSearchPasteRequestPhase(_ request: Int64) -> Int32 {
+    searchPasteRequestGate.phase(request: request)
 }
 
 @_cdecl("searchToBackAndPaste")
 public func searchToBackAndPaste(
     appName: UnsafePointer<CChar>,
     keyCodesPointer: UnsafePointer<Int32>,
-    count: Int
-) {
+    count: Int,
+    generation: Int64,
+    request: Int64,
+    timeoutMillis: Int32
+) -> Int32 {
+    // This API intentionally blocks until the actual delayed paste is posted. Kotlin must invoke
+    // it only from its IO dispatcher; returning here prevents an accidental AppKit-main deadlock.
+    guard !Thread.isMainThread, count > 0 else { return searchPasteFailed }
+
     let appNameString = String(cString: appName)
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
+    let completion = SearchPasteCompletion()
+    guard searchPasteRequestGate.begin(
+        request: request,
+        generation: generation,
+        completion: completion
+    ) else {
+        return searchPasteCancelled
+    }
     DispatchQueue.main.async {
-        hideWindowAndActivateApp(hideTitle: "NemessixPaste Search", appName: appNameString)
+        // The restore belongs only to the latest committed recall generation. This closes the
+        // gap between the Kotlin ownership guard and execution on AppKit's main queue.
+        guard completion.isWaiting(),
+              searchPasteRequestGate.isActive(request: request, generation: generation)
+        else { return }
+        guard windowFocusGenerationGate.isLatest(generation) else {
+            _ = completion.completeWaiting(searchPasteCancelled)
+            return
+        }
+        guard completion.isWaiting() else { return }
+        // Kotlin atomically hid the shelf while it still owned this generation. Native code must
+        // only restore the captured application; hiding by title here could hide a newer B shelf.
+        guard let targetPID = activateApp(appName: appNameString) else {
+            _ = completion.completeWaiting(searchPasteFailed)
+            return
+        }
+        guard searchPasteRequestGate.markRestored(request: request, generation: generation) else {
+            _ = completion.completeWaiting(searchPasteCancelled)
+            return
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            // Restoring the captured app and injecting paste are two distinct asynchronous
+            // effects. A new recall may legitimately take ownership during the 200 ms delay.
+            guard windowFocusGenerationGate.isLatest(generation),
+                  searchPasteRequestGate.isActive(request: request, generation: generation)
+            else {
+                _ = completion.completeWaiting(searchPasteCancelled)
+                return
+            }
+            guard completion.claimInjection() else { return }
             keyCodes.withUnsafeBufferPointer { buffer in
-                guard let baseAddress = buffer.baseAddress else { return }
-                simulatePasteCommand(keyCodesPointer: baseAddress, count: buffer.count)
+                guard let baseAddress = buffer.baseAddress else {
+                    completion.completeInjection(searchPasteFailed)
+                    return
+                }
+                let pasted = searchPasteRequestGate.performIfActive(
+                    request: request,
+                    generation: generation
+                ) {
+                    windowFocusGenerationGate.performIfLatest(generation) {
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
+                            return false
+                        }
+                        simulatePasteCommand(keyCodesPointer: baseAddress, count: buffer.count)
+                        return true
+                    }
+                }
+                if pasted {
+                    _ = searchPasteRequestGate.recordTarget(
+                        request: request,
+                        generation: generation,
+                        processIdentifier: targetPID
+                    )
+                }
+                completion.completeInjection(pasted ? searchPasteSucceeded : searchPasteCancelled)
             }
         }
     }
+    let status = completion.wait(timeoutMillis: timeoutMillis)
+    searchPasteRequestGate.finish(request: request)
+    return status
 }
 
-private func hideWindowAndActivateApp(hideTitle: String, appName: String) {
+private func hideWindowAndActivateApp(hideTitle: String, appName: String) -> pid_t? {
     let windows = NSApplication.shared.windows
     for window in windows {
         if window.title == hideTitle {
@@ -341,9 +616,33 @@ private func hideWindowAndActivateApp(hideTitle: String, appName: String) {
         }
     }
 
+    return activateApp(appName: appName)
+}
+
+private func activateApp(appName: String) -> pid_t? {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: appName)
     if let app = apps.first {
-        app.activate(options: [.activateIgnoringOtherApps])
+        let accepted = app.isActive || app.activate(options: [.activateIgnoringOtherApps])
+        return accepted ? app.processIdentifier : nil
+    }
+    return nil
+}
+
+@_cdecl("isSearchPasteTargetCurrent")
+public func isSearchPasteTargetCurrent(_ generation: Int64) -> Int32 {
+    guard generation > 0,
+          windowFocusGenerationGate.isLatest(generation),
+          let targetPID = searchPasteRequestGate.target(generation: generation)
+    else {
+        return 0
+    }
+    return runOnMainThread {
+        guard windowFocusGenerationGate.isLatest(generation),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+        else {
+            return 0
+        }
+        return 1
     }
 }
 
@@ -477,6 +776,131 @@ private func applyActivationPolicy(showDockIcon: Bool) -> Bool {
 private let windowFocusVisible: Int32 = 1
 private let windowFocusKey: Int32 = 1 << 1
 private let windowFocusAppActive: Int32 = 1 << 2
+private let windowFocusCancelled: Int32 = 1 << 3
+
+// Process-wide monotonic generation state. The lock protects only these two integers; it is never
+// held while AppKit runs. A retired generation is a tombstone and can never be activated again.
+private final class WindowFocusGenerationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var highWatermark: Int64 = 0
+    private var activeGeneration: Int64 = 0
+
+    func activate(_ generation: Int64) -> Int32 {
+        guard generation > 0 else { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+
+        if generation < highWatermark {
+            return 0
+        }
+        if generation == highWatermark {
+            return activeGeneration == generation ? 1 : 0
+        }
+
+        highWatermark = generation
+        activeGeneration = generation
+        return 1
+    }
+
+    // Returns true when this generation is the current high-watermark (including a previously
+    // retired tombstone). A future cancel advances the watermark so a late activate cannot revive it.
+    func retire(_ generation: Int64) -> Bool {
+        guard generation > 0 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+
+        if generation < highWatermark {
+            return false
+        }
+        if generation > highWatermark {
+            highWatermark = generation
+        }
+        activeGeneration = 0
+        return true
+    }
+
+    func isActive(_ generation: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation > 0 && activeGeneration == generation
+    }
+
+    // Explicit restore/paste is allowed after the generation has been retired, but only while no
+    // newer recall has advanced the process-wide watermark.
+    func isLatest(_ generation: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation > 0 && highWatermark == generation
+    }
+
+    /**
+     * Serializes only a bounded CGEvent post with generation publication. It deliberately must not
+     * wrap any AppKit focus/window operation: activate() is called synchronously from AWT and must
+     * remain a short, non-blocking state transition.
+     */
+    func performIfLatest(_ generation: Int64, operation: () -> Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation > 0, highWatermark == generation else { return false }
+        return operation()
+    }
+}
+
+private let windowFocusGenerationGate = WindowFocusGenerationGate()
+
+// A separate generation lease for the one AppKit-main ordering turn established when a recall is
+// committed. Window-gained-focus may finish the regular focus request early, but it must not cancel
+// this lease: an older restore that already crossed its generation check can still be inside
+// NSRunningApplication.activate. The queued B turn runs after that restore and makes B final.
+private final class WindowFocusOrderingGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var highWatermark: Int64 = 0
+    private var activeGeneration: Int64 = 0
+    private var completedGeneration: Int64 = 0
+
+    func activate(_ generation: Int64) -> Bool {
+        guard generation > 0 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        if generation < highWatermark { return false }
+        if generation == highWatermark { return activeGeneration == generation }
+        highWatermark = generation
+        activeGeneration = generation
+        return true
+    }
+
+    func isActive(_ generation: Int64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation > 0 && activeGeneration == generation
+    }
+
+    func complete(_ generation: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if activeGeneration == generation {
+            activeGeneration = 0
+            completedGeneration = max(completedGeneration, generation)
+        }
+    }
+
+    func latestCompletion() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return completedGeneration
+    }
+
+    func retire(_ generation: Int64) {
+        guard generation > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if generation < highWatermark { return }
+        if generation > highWatermark { highWatermark = generation }
+        activeGeneration = 0
+    }
+}
+
+private let windowFocusOrderingGate = WindowFocusOrderingGate()
 
 private func currentWindowFocusStatus(_ window: NSWindow) -> Int32 {
     var status: Int32 = 0
@@ -516,11 +940,86 @@ private func runOnMainThread(_ operation: @escaping () -> Int32) -> Int32 {
     return DispatchQueue.main.sync(execute: operation)
 }
 
-@_cdecl("bringWindowToFront")
-public func bringWindowToFront(_ rawPtr: UnsafeRawPointer?, showDockIcon: Int32) -> Int32 {
-    guard let rawPtr = rawPtr else { return 0 }
+@_cdecl("activateWindowFocusGeneration")
+public func activateWindowFocusGeneration(_ generation: Int64) -> Int32 {
+    windowFocusGenerationGate.activate(generation)
+}
 
+@_cdecl("retireWindowFocusGeneration")
+public func retireWindowFocusGeneration(_ generation: Int64) -> Int32 {
+    windowFocusOrderingGate.retire(generation)
+    return windowFocusGenerationGate.retire(generation) ? 1 : 0
+}
+
+@_cdecl("completeWindowFocusGeneration")
+public func completeWindowFocusGeneration(_ generation: Int64) -> Int32 {
+    windowFocusGenerationGate.retire(generation) ? 1 : 0
+}
+
+@_cdecl("enqueueSearchWindowFocusOrdering")
+public func enqueueSearchWindowFocusOrdering(
+    _ generation: Int64,
+    windowTitle: UnsafePointer<CChar>,
+    showDockIcon: Int32
+) -> Int32 {
+    guard windowFocusGenerationGate.isActive(generation),
+          windowFocusOrderingGate.activate(generation)
+    else { return 0 }
+
+    let title = String(cString: windowTitle)
+    DispatchQueue.main.async {
+        guard windowFocusOrderingGate.isActive(generation),
+              windowFocusGenerationGate.isLatest(generation)
+        else { return }
+        defer { windowFocusOrderingGate.complete(generation) }
+
+        // This main-queue turn is the ordering barrier even if the Compose peer is not ready yet.
+        // If A had already entered activate(), it finished before this block. If A was merely
+        // queued, B's committed watermark makes A fail its own guard. Focus B opportunistically;
+        // the bounded coordinator remains responsible for peer-readiness retries.
+        guard let window = NSApplication.shared.windows.first(where: { $0.title == title }),
+              window.windowNumber > 0
+        else { return }
+        _ = showAndFocusWindow(window, showDockIcon: showDockIcon != 0)
+    }
+    return 1
+}
+
+@_cdecl("isWindowFocusOrderingGenerationActive")
+public func isWindowFocusOrderingGenerationActive(_ generation: Int64) -> Int32 {
+    windowFocusOrderingGate.isActive(generation) ? 1 : 0
+}
+
+@_cdecl("getLastCompletedWindowFocusOrderingGeneration")
+public func getLastCompletedWindowFocusOrderingGeneration() -> Int64 {
+    windowFocusOrderingGate.latestCompletion()
+}
+
+@_cdecl("drainWindowFocusMainQueue")
+public func drainWindowFocusMainQueue() {
+    // Retire is intentionally a separate, EDT-safe short-lock operation. The potentially blocking
+    // AppKit barrier is invoked by Kotlin on its IO dispatcher after the generation is tombstoned.
+    if !Thread.isMainThread {
+        DispatchQueue.main.sync {}
+    }
+}
+
+@_cdecl("isWindowFocusGenerationLatest")
+public func isWindowFocusGenerationLatest(_ generation: Int64) -> Int32 {
+    windowFocusGenerationGate.isLatest(generation) ? 1 : 0
+}
+
+@_cdecl("bringWindowToFront")
+public func bringWindowToFront(
+    _ rawPtr: UnsafeRawPointer?,
+    showDockIcon: Int32,
+    generation: Int64
+) -> Int32 {
     return runOnMainThread {
+        guard windowFocusGenerationGate.isActive(generation) else {
+            return windowFocusCancelled
+        }
+        guard let rawPtr = rawPtr else { return 0 }
         let window = Unmanaged<NSWindow>.fromOpaque(rawPtr).takeUnretainedValue()
         let popUpMenuLevel = CGWindowLevelForKey(.popUpMenuWindow)
         window.level = NSWindow.Level(rawValue: Int(popUpMenuLevel))
@@ -598,6 +1097,41 @@ public func simulatePasteCommand(keyCodesPointer: UnsafePointer<Int32>, count: I
             keyUp.post(tap: .cghidEventTap)
         }
     }
+}
+
+@_cdecl("simulatePasteCommandForGeneration")
+public func simulatePasteCommandForGeneration(
+    keyCodesPointer: UnsafePointer<Int32>,
+    count: Int,
+    generation: Int64,
+    request: Int64
+) -> Int32 {
+    guard count > 0 else {
+        return searchPasteCancelled
+    }
+    let completion = SearchPasteCompletion()
+    guard searchPasteRequestGate.begin(
+        request: request,
+        generation: generation,
+        completion: completion
+    ) else {
+        return searchPasteCancelled
+    }
+    guard let targetPID = searchPasteRequestGate.target(generation: generation) else {
+        searchPasteRequestGate.finish(request: request)
+        return searchPasteCancelled
+    }
+    let pasted = searchPasteRequestGate.performIfActive(request: request, generation: generation) {
+        windowFocusGenerationGate.performIfLatest(generation) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
+                return false
+            }
+            simulatePasteCommand(keyCodesPointer: keyCodesPointer, count: count)
+            return true
+        }
+    }
+    searchPasteRequestGate.finish(request: request)
+    return pasted ? searchPasteSucceeded : searchPasteCancelled
 }
 
 @_cdecl("checkAccessibilityPermissions")

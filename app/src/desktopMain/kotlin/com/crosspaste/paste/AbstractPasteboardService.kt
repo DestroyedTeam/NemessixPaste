@@ -13,6 +13,9 @@ import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.ClipboardOwner
 import java.awt.datatransfer.Transferable
 
+private object PasteboardCommitRejectedException :
+    IllegalStateException("Clipboard publication ownership expired before commit")
+
 abstract class AbstractPasteboardService :
     PasteboardService,
     ClipboardOwner {
@@ -74,18 +77,40 @@ abstract class AbstractPasteboardService :
         localOnly: Boolean,
         primary: Boolean,
         updateCreateTime: Boolean,
-    ): Result<Unit?> =
-        runCatching {
-            pasteProducer.produce(pasteData, localOnly, primary)?.let {
-                it as DesktopWriteTransferable
-                writePasteboard(pasteData, it)
-                ownerTransferable = it
-                owner = true
-                currentPaste.setPasteId(pasteData.id, updateCreateTime)
-            }
-        }.onFailure { e ->
-            logger.error(e) { "tryWritePasteboard error" }
+        commit: PasteboardCommit?,
+    ): Result<Unit?> {
+        val produced =
+            runCatching {
+                pasteProducer.produce(pasteData, localOnly, primary) as? DesktopWriteTransferable
+            }.onFailure { e ->
+                logger.error(e) { "tryWritePasteboard produce error" }
+            }.getOrElse { return Result.failure(it) }
+                ?: return Result.success(null)
+
+        val publish = {
+            writePasteboard(pasteData, produced)
+            ownerTransferable = produced
+            owner = true
+            currentPaste.publishPasteId(pasteData.id)
         }
+        val published =
+            runCatching {
+                commit?.publish(publish) ?: run {
+                    publish()
+                    true
+                }
+            }.onFailure { e ->
+                logger.error(e) { "tryWritePasteboard publish error" }
+            }.getOrElse { return Result.failure(it) }
+
+        if (!published) return Result.failure(PasteboardCommitRejectedException)
+
+        return runCatching {
+            if (updateCreateTime) currentPaste.pasteDao.updateCreateTime(pasteData.id)
+        }.onFailure { e ->
+            logger.error(e) { "tryWritePasteboard post-commit error" }
+        }
+    }
 
     open fun writePasteboard(
         pasteItem: PasteItem,

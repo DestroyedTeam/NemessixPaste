@@ -14,6 +14,9 @@ abstract class CurrentPaste {
         updateCreateTime: Boolean = false,
     )
 
+    /** Synchronously publishes the logical clipboard owner alongside the system clipboard write. */
+    abstract fun publishPasteId(id: Long)
+
     abstract fun getPasteId(): Long?
 
     suspend fun getCurrentPaste(): PasteData? =

@@ -71,7 +71,7 @@ class AppWindowManagerTest {
         }
         assertEquals("CrossPaste", testAppWindowManager.getCurrentActiveAppName())
         assertEquals("Chrome", runBlocking { testAppWindowManager.getPrevAppName().first() })
-        runBlocking { testAppWindowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { true }) }
+        runBlocking { testAppWindowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { _, _ -> true }) }
         assertEquals(2, testAppWindowManager.pasterId)
         assertEquals("Chrome", testAppWindowManager.getCurrentActiveAppName())
         runBlocking {
@@ -84,7 +84,7 @@ class AppWindowManagerTest {
         }
         assertEquals("CrossPaste", testAppWindowManager.getCurrentActiveAppName())
         assertEquals("Chrome", runBlocking { testAppWindowManager.getPrevAppName().first() })
-        runBlocking { testAppWindowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { false }) }
+        runBlocking { testAppWindowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { _, _ -> false }) }
         assertEquals(2, testAppWindowManager.pasterId)
         runBlocking { testAppWindowManager.toPaste() }
         assertEquals(3, testAppWindowManager.pasterId)
@@ -202,7 +202,7 @@ class AppWindowManagerTest {
                 windowManager.saveActiveAppInfo("CrossPaste")
             }
 
-            windowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { true })
+            windowManager.hideSearchWindowAndPaste(size = 1, preparePaste = { _, _ -> true })
 
             assertFalse(windowManager.getCurrentSearchWindowInfo().show)
             assertEquals("Chrome", windowManager.getCurrentActiveAppName())

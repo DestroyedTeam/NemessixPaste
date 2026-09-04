@@ -1,6 +1,9 @@
 package com.crosspaste.listener
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 interface ShortcutKeysListener {
@@ -10,6 +13,7 @@ interface ShortcutKeysListener {
         // paste sequence is observed. macOS schedules the focus hand-off 200ms before
         // injection, so retain enough headroom for a temporarily busy UI/main queue.
         val PASTE_INJECTION_SUPPRESS_TIMEOUT = 2.seconds
+        val PASTE_INJECTION_EVENT_ACK_TIMEOUT = 500.milliseconds
     }
 
     var editShortcutKeysMode: Boolean
@@ -26,5 +30,28 @@ interface ShortcutKeysListener {
      * soon as the injected keystroke is observed released (i.e. the simulation actually
      * finished), or after [timeout] as a safety net.
      */
-    fun beginPasteSuppression(timeout: Duration)
+    fun beginPasteSuppression(timeout: Duration): PasteSuppressionToken
+
+    /**
+     * Ends the pending phase only when [token] still owns it. Exact synthetic events already in
+     * flight remain recognizable, but unrelated physical shortcuts immediately resume dispatch.
+     */
+    fun abortPasteSuppression(token: PasteSuppressionToken)
+
+    /** Waits until the matching synthetic primary release is observed by the native listener. */
+    suspend fun awaitPasteSuppressionCompletion(
+        token: PasteSuppressionToken,
+        timeout: Duration,
+    ): Boolean = withTimeoutOrNull(timeout.inWholeMilliseconds) { token.completion.await() } == true
+}
+
+class PasteSuppressionToken internal constructor(
+    val value: Long,
+    internal val completion: CompletableDeferred<Boolean> = CompletableDeferred(),
+) {
+    override fun equals(other: Any?): Boolean = other is PasteSuppressionToken && value == other.value
+
+    override fun hashCode(): Int = value.hashCode()
+
+    override fun toString(): String = "PasteSuppressionToken($value)"
 }

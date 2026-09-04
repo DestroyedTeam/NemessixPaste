@@ -5,6 +5,7 @@ import com.crosspaste.listener.DesktopShortcutKeys.Companion.PASTE
 import com.crosspaste.listener.ShortcutKeys
 import com.crosspaste.listener.ShortcutKeysAction
 import com.crosspaste.listener.ShortcutKeysListener
+import com.crosspaste.paste.PasteboardCommit
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.linux.LinuxActiveAppResolver
 import com.crosspaste.platform.linux.LinuxDesktopAppIcon
@@ -175,13 +176,13 @@ class LinuxAppWindowManager(
 
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
-        preparePaste: suspend (Int) -> Boolean,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
         logger.info { "unActive search window" }
-        bringToBack(preparePaste(0))
+        bringToBack(preparePaste(0, PasteboardCommit.IMMEDIATE))
         for (i in 1 until size) {
             delay(1000.milliseconds)
-            if (preparePaste(i)) {
+            if (preparePaste(i, PasteboardCommit.IMMEDIATE)) {
                 toPaste()
             }
         }

@@ -6,6 +6,7 @@ import com.crosspaste.config.DesktopConfigManager
 import com.crosspaste.listener.ShortcutKeys
 import com.crosspaste.listener.ShortcutKeysAction
 import com.crosspaste.listener.ShortcutKeysListener
+import com.crosspaste.paste.PasteboardCommit
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.Platform
 import com.crosspaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
@@ -321,7 +322,7 @@ abstract class DesktopAppWindowManager(
 
     abstract suspend fun hideSearchWindowAndPaste(
         size: Int,
-        preparePaste: suspend (Int) -> Boolean = { false },
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean = { _, _ -> false },
     )
 
     abstract fun getPrevAppName(): Flow<String?>

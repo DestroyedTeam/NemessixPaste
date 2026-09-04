@@ -3,6 +3,7 @@ package com.crosspaste.headless
 import com.crosspaste.config.CommonConfigManager
 import com.crosspaste.paste.PasteData
 import com.crosspaste.paste.PasteReleaseService
+import com.crosspaste.paste.PasteboardCommit
 import com.crosspaste.paste.PasteboardService
 import com.crosspaste.paste.item.PasteItem
 import com.crosspaste.utils.ioDispatcher
@@ -59,6 +60,7 @@ class HeadlessPasteboardService(
         localOnly: Boolean,
         primary: Boolean,
         updateCreateTime: Boolean,
+        commit: PasteboardCommit?,
     ): Result<Unit?> =
         runCatching {
             logger.info { "Headless mode: paste data stored to DB only (no system clipboard)" }

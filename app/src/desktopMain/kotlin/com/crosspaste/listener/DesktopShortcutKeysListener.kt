@@ -28,6 +28,12 @@ class DesktopShortcutKeysListener(
 
     private var pasteSuppressing: Boolean = false
 
+    private var pasteSuppressionPending: Boolean = false
+
+    private var nextPasteSuppressionToken: Long = 0L
+
+    private var activePasteSuppressionToken: PasteSuppressionToken? = null
+
     private var pasteSuppressDeadlineMillis: Long = 0L
 
     private var injectedPastePrimaryPressed: Boolean = false
@@ -38,6 +44,8 @@ class DesktopShortcutKeysListener(
 
     private var pasteInjectionPrimaryKeyCode: Int? = null
 
+    private var pasteInjectionModifierMask: Int = 0
+
     /**
      * Primary keys whose press was consumed as an exclusive global shortcut. Keeping
      * the key latched until its physical release prevents auto-repeat from toggling the
@@ -47,16 +55,32 @@ class DesktopShortcutKeysListener(
 
     override var currentKeys: MutableList<KeyboardKey> = mutableStateListOf()
 
-    override fun beginPasteSuppression(timeout: Duration) {
+    override fun beginPasteSuppression(timeout: Duration): PasteSuppressionToken =
         synchronized(pasteSuppressionLock) {
             val injectionSequence = pasteKeys().map { it.code }
+            val token = PasteSuppressionToken(++nextPasteSuppressionToken)
+            activePasteSuppressionToken?.completion?.complete(false)
             pasteInjectionKeyDownSequence = injectionSequence
             pasteInjectionKeyDownIndex = 0
             pasteInjectionPrimaryKeyCode =
                 injectionSequence.lastOrNull { keyCode -> groupKeys[false]?.containsKey(keyCode) == true }
+            pasteInjectionModifierMask = injectionSequence.fold(0) { mask, keyCode -> mask or modifierMask(keyCode) }
             injectedPastePrimaryPressed = false
             pasteSuppressDeadlineMillis = nowEpochMilliseconds() + timeout.inWholeMilliseconds
             pasteSuppressing = true
+            pasteSuppressionPending = true
+            activePasteSuppressionToken = token
+            token
+        }
+
+    override fun abortPasteSuppression(token: PasteSuppressionToken) {
+        synchronized(pasteSuppressionLock) {
+            if (activePasteSuppressionToken == token && pasteSuppressionIsActive()) {
+                // Do not discard the exact matcher: synthetic events may already have been posted
+                // by native code. Cleanup mode lets only those events bypass the recognizer; every
+                // mismatching physical event is processed normally.
+                enterPasteSuppressionCleanupMode()
+            }
         }
     }
 
@@ -64,7 +88,10 @@ class DesktopShortcutKeysListener(
         pasteInjectionKeyDownSequence = emptyList()
         pasteInjectionKeyDownIndex = 0
         pasteInjectionPrimaryKeyCode = null
+        pasteInjectionModifierMask = 0
         injectedPastePrimaryPressed = false
+        activePasteSuppressionToken = null
+        pasteSuppressionPending = false
     }
 
     private fun pasteKeys(): List<KeyboardKey> =
@@ -85,8 +112,15 @@ class DesktopShortcutKeysListener(
 
             val sequence = pasteInjectionKeyDownSequence
             val index = pasteInjectionKeyDownIndex
-            if (index !in sequence.indices || nativeEvent.keyCode != sequence[index]) {
-                return@synchronized PasteInjectionEvent.PENDING
+            val matchesSynthetic =
+                index in sequence.indices &&
+                    nativeEvent.keyCode == sequence[index] &&
+                    nativeEvent.modifiers and ALL_MODIFIER_MASK == pasteInjectionModifierMask
+            if (!matchesSynthetic) {
+                // A new physical chord (notably Shift+Cmd+V) must be allowed to reach the shortcut
+                // recognizer. Keep only an exact-event cleanup matcher for any A events in flight.
+                enterPasteSuppressionCleanupMode()
+                return@synchronized PasteInjectionEvent.INACTIVE
             }
 
             pasteInjectionKeyDownIndex = index + 1
@@ -102,24 +136,51 @@ class DesktopShortcutKeysListener(
                 return@synchronized PasteInjectionEvent.INACTIVE
             }
 
-            if (nativeEvent.keyCode == pasteInjectionPrimaryKeyCode && injectedPastePrimaryPressed) {
+            if (
+                nativeEvent.keyCode == pasteInjectionPrimaryKeyCode &&
+                injectedPastePrimaryPressed &&
+                nativeEvent.modifiers and ALL_MODIFIER_MASK == 0
+            ) {
+                activePasteSuppressionToken?.completion?.complete(true)
                 resetPasteInjectionSequence()
                 pasteSuppressing = false
                 PasteInjectionEvent.SYNTHETIC
             } else {
-                PasteInjectionEvent.PENDING
+                PasteInjectionEvent.INACTIVE
             }
         }
+
+    /** Must be called with [pasteSuppressionLock] held. */
+    private fun enterPasteSuppressionCleanupMode() {
+        if (!pasteSuppressionPending) return
+        pasteSuppressionPending = false
+        activePasteSuppressionToken?.completion?.complete(false)
+        pasteSuppressDeadlineMillis =
+            minOf(
+                pasteSuppressDeadlineMillis,
+                nowEpochMilliseconds() + PASTE_ABORT_CLEANUP_MILLIS,
+            )
+    }
 
     /** Must be called with [pasteSuppressionLock] held. */
     private fun pasteSuppressionIsActive(): Boolean {
         if (!pasteSuppressing) return false
         if (pasteSuppressDeadlineMillis - nowEpochMilliseconds() > 0) return true
 
+        activePasteSuppressionToken?.completion?.complete(false)
         resetPasteInjectionSequence()
         pasteSuppressing = false
         return false
     }
+
+    private fun modifierMask(keyCode: Int): Int =
+        when (keyCode) {
+            NativeKeyEvent.VC_SHIFT -> NativeKeyEvent.SHIFT_MASK
+            NativeKeyEvent.VC_CONTROL -> NativeKeyEvent.CTRL_MASK
+            NativeKeyEvent.VC_ALT -> NativeKeyEvent.ALT_MASK
+            NativeKeyEvent.VC_META -> NativeKeyEvent.META_MASK
+            else -> 0
+        }
 
     override fun nativeKeyPressed(nativeEvent: NativeKeyEvent) {
         if (!editShortcutKeysMode) {
@@ -128,12 +189,6 @@ class DesktopShortcutKeysListener(
             // sequence is treated as synthetic; a held recall-key repeat remains exclusive.
             when (classifyPasteInjectionPress(nativeEvent)) {
                 PasteInjectionEvent.SYNTHETIC -> return
-                PasteInjectionEvent.PENDING -> {
-                    if (nativeEvent.keyCode in consumedPressedKeyCodes) {
-                        nativeInputEventSuppressor.suppress(nativeEvent)
-                    }
-                    return
-                }
                 PasteInjectionEvent.INACTIVE -> Unit
             }
             if (nativeEvent.keyCode in consumedPressedKeyCodes) {
@@ -174,15 +229,6 @@ class DesktopShortcutKeysListener(
                 // still-held physical recall key latched until its own later release.
                 return
             }
-            PasteInjectionEvent.PENDING -> {
-                // A physical release can arrive while the native focus hand-off is waiting
-                // to inject Cmd/Ctrl+V. Finish its exclusive latch without ending injection
-                // suppression; the synthetic paste is still pending.
-                if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
-                    nativeInputEventSuppressor.suppress(nativeEvent)
-                }
-                return
-            }
             PasteInjectionEvent.INACTIVE -> Unit
         }
 
@@ -193,7 +239,15 @@ class DesktopShortcutKeysListener(
 
     private enum class PasteInjectionEvent {
         INACTIVE,
-        PENDING,
         SYNTHETIC,
+    }
+
+    private companion object {
+        const val PASTE_ABORT_CLEANUP_MILLIS: Long = 1_000L
+        const val ALL_MODIFIER_MASK: Int =
+            NativeKeyEvent.SHIFT_MASK or
+                NativeKeyEvent.CTRL_MASK or
+                NativeKeyEvent.ALT_MASK or
+                NativeKeyEvent.META_MASK
     }
 }

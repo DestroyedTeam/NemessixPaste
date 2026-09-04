@@ -39,4 +39,12 @@ class MacPasteUtils(
         val (memory, size) = getPasteMemory()
         MacosApi.INSTANCE.simulatePasteCommand(memory, size)
     }
+
+    fun simulatePasteCommandForGeneration(
+        generation: Long,
+        request: Long,
+    ): Int {
+        val (memory, size) = getPasteMemory()
+        return MacosApi.INSTANCE.simulatePasteCommandForGeneration(memory, size, generation, request)
+    }
 }

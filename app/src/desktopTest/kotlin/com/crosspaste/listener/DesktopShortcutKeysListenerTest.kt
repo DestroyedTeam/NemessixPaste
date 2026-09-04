@@ -3,10 +3,15 @@ package com.crosspaste.listener
 import com.crosspaste.platform.Platform
 import com.github.kwhat.jnativehook.NativeInputEvent
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 
@@ -203,6 +208,135 @@ class DesktopShortcutKeysListenerTest {
         assertEquals(2, shortcutKeys.acceptCount, "the synthetic V release must end injection suppression")
     }
 
+    @Test
+    fun `pending paste lets a Shift-started recall reach the shortcut recognizer`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        val listener = listener(shortcutKeys, suppressor)
+
+        listener.beginPasteSuppression(Duration.parse("500ms"))
+        pressRecallPaste(listener, includeShiftPress = true)
+
+        assertEquals(1, shortcutKeys.recallCount)
+        assertEquals(
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED),
+            suppressor.eventIds,
+            "the physical recall V must remain exclusive instead of leaking Cmd+V",
+        )
+
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+        assertEquals(
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            suppressor.eventIds,
+        )
+    }
+
+    @Test
+    fun `pending paste lets recall dispatch when Shift was already held`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        val listener = listener(shortcutKeys, suppressor)
+
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.SHIFT_MASK,
+                rawCode = MacKeyboardKeys.SHIFT.rawCode,
+                keyCode = NativeKeyEvent.VC_SHIFT,
+            ),
+        )
+        listener.beginPasteSuppression(Duration.parse("500ms"))
+        pressRecallPaste(listener, includeShiftPress = false)
+
+        assertEquals(1, shortcutKeys.recallCount)
+        assertEquals(listOf(NativeKeyEvent.NATIVE_KEY_PRESSED), suppressor.eventIds)
+    }
+
+    @Test
+    fun `old synthetic release does not clear a newer physical recall latch`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        val listener = listener(shortcutKeys, suppressor)
+
+        listener.beginPasteSuppression(Duration.parse("500ms"))
+        pressSyntheticPaste(listener)
+        pressRecallPaste(listener, includeShiftPress = true)
+
+        // A's already-posted synthetic V release must complete only A's matcher. It must not
+        // release B's physical recall latch, whose own later key-up is still exclusive.
+        listener.nativeKeyReleased(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = 0,
+            ),
+        )
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+
+        assertEquals(1, shortcutKeys.recallCount)
+        assertEquals(
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            suppressor.eventIds,
+        )
+    }
+
+    @Test
+    fun `stale suppression token cannot abort the current matcher`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        val listener = listener(shortcutKeys, suppressor)
+
+        val stale = listener.beginPasteSuppression(Duration.parse("500ms"))
+        val current = listener.beginPasteSuppression(Duration.parse("500ms"))
+        listener.abortPasteSuppression(stale)
+        pressSyntheticPaste(listener)
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED, modifiers = 0))
+
+        assertEquals(0, shortcutKeys.recallCount)
+        assertTrue(suppressor.eventIds.isEmpty())
+
+        listener.abortPasteSuppression(current)
+        pressRecallPaste(listener, includeShiftPress = true)
+        assertEquals(1, shortcutKeys.recallCount)
+    }
+
+    @Test
+    fun `suppression completion waits for its own synthetic primary release`() =
+        runBlocking {
+            val shortcutKeys = RecallRecordingShortcutKeys()
+            val listener = listener(shortcutKeys, RecordingSuppressor())
+            val first = listener.beginPasteSuppression(Duration.parse("500ms"))
+
+            var second: PasteSuppressionToken? = null
+            val advance =
+                async {
+                    if (listener.awaitPasteSuppressionCompletion(first, Duration.parse("500ms"))) {
+                        second = listener.beginPasteSuppression(Duration.parse("500ms"))
+                    }
+                }
+            yield()
+            assertFalse(advance.isCompleted)
+            assertEquals(null, second, "item B cannot replace A's matcher before A release ack")
+
+            pressSyntheticPaste(listener)
+            assertFalse(advance.isCompleted)
+            listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED, modifiers = 0))
+            withTimeout(500) { advance.await() }
+
+            assertTrue(second != null)
+        }
+
+    @Test
+    fun `aborting the owning suppression token fails its pending completion immediately`() =
+        runBlocking {
+            val listener = listener(RecallRecordingShortcutKeys(), RecordingSuppressor())
+            val token = listener.beginPasteSuppression(Duration.parse("500ms"))
+            listener.abortPasteSuppression(token)
+
+            assertFalse(
+                listener.awaitPasteSuppressionCompletion(token, Duration.parse("500ms")),
+            )
+        }
+
     private fun pressSyntheticPaste(listener: DesktopShortcutKeysListener) {
         listener.nativeKeyPressed(
             keyEvent(
@@ -216,6 +350,37 @@ class DesktopShortcutKeysListenerTest {
             vEvent(
                 id = NativeKeyEvent.NATIVE_KEY_PRESSED,
                 modifiers = NativeKeyEvent.META_MASK,
+            ),
+        )
+    }
+
+    private fun pressRecallPaste(
+        listener: DesktopShortcutKeysListener,
+        includeShiftPress: Boolean,
+    ) {
+        val recallModifiers = NativeKeyEvent.SHIFT_MASK or NativeKeyEvent.META_MASK
+        if (includeShiftPress) {
+            listener.nativeKeyPressed(
+                keyEvent(
+                    id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                    modifiers = NativeKeyEvent.SHIFT_MASK,
+                    rawCode = MacKeyboardKeys.SHIFT.rawCode,
+                    keyCode = NativeKeyEvent.VC_SHIFT,
+                ),
+            )
+        }
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = recallModifiers,
+                rawCode = MacKeyboardKeys.COMMAND.rawCode,
+                keyCode = NativeKeyEvent.VC_META,
+            ),
+        )
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = recallModifiers,
             ),
         )
     }
@@ -268,6 +433,39 @@ class DesktopShortcutKeysListenerTest {
                         EventConsumer {
                             acceptCount += 1
                             suppress
+                        },
+                    keys =
+                        mapOf(
+                            DesktopShortcutKeys.PASTE to
+                                listOf(
+                                    MacKeyboardKeys.COMMAND,
+                                    MacKeyboardKeys.V,
+                                ),
+                        ),
+                ),
+            )
+
+        override fun update(
+            keyName: String,
+            keys: List<KeyboardKey>,
+        ) = Unit
+    }
+
+    private class RecallRecordingShortcutKeys : ShortcutKeys {
+        var recallCount = 0
+
+        override val shortcutKeysCore: StateFlow<ShortcutKeysCore> =
+            MutableStateFlow(
+                ShortcutKeysCore(
+                    eventConsumer =
+                        EventConsumer { event ->
+                            event as NativeKeyEvent
+                            val isRecall =
+                                event.keyCode == NativeKeyEvent.VC_V &&
+                                    event.modifiers and NativeKeyEvent.SHIFT_MASK != 0 &&
+                                    event.modifiers and NativeKeyEvent.META_MASK != 0
+                            if (isRecall) recallCount += 1
+                            isRecall
                         },
                     keys =
                         mapOf(

@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import com.crosspaste.app.DesktopAppWindowManager
+import com.crosspaste.app.MacAppWindowManager
+import com.crosspaste.app.MacWindowFocusGenerationSource
 import com.crosspaste.app.WindowTrigger
 import com.crosspaste.platform.Platform
 import com.crosspaste.platform.macos.MacAppUtils
@@ -38,7 +40,7 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -56,6 +58,10 @@ fun SearchWindow(windowIcon: Painter?) {
     val resolvedRequestFingerprint by pasteSearchViewModel.resolvedRequestFingerprint.collectAsState()
 
     val isMac = remember { platform.isMacos() }
+    val macAppWindowManager =
+        remember(isMac, appWindowManager) {
+            if (isMac) appWindowManager as? MacAppWindowManager else null
+        }
 
     val windowState =
         remember {
@@ -75,22 +81,40 @@ fun SearchWindow(windowIcon: Painter?) {
                 interactive = searchWindowInfo.show && searchWindowInfo.trigger != WindowTrigger.PREVIEW,
             )
         }
+    // Swift keeps a process-wide monotonic tombstone. Keep its generation independent from the
+    // composable-local selection session, which may restart if this composition is recreated.
+    val macFocusGeneration =
+        remember(isMac, openSessionId) {
+            reserveMacSearchFocusGeneration(isMac, openSessionId)
+        }
+    val activeMacFocusGeneration = remember { AtomicLong(0L) }
+    val focusLossStartupGate = remember { SearchFocusLossStartupGate() }
     // Reserving an id is harmless during speculative composition. Only a successfully committed
     // composition may replace the active input session and disarm its gate.
     SideEffect {
         searchShelfSessionState.commitSession(openSessionId)
+    }
+    DisposableEffect(macAppWindowManager, macFocusGeneration, openSessionId, searchWindowInfo.show) {
+        // Arm before any suspending activation/focus work. An A restore already executing on
+        // AppKit main can transiently take focus while B is becoming visible; that callback must
+        // not close B before B's own main-queue focus request gets its turn.
+        if (searchWindowInfo.show && openSessionId > 0L) {
+            focusLossStartupGate.arm(openSessionId)
+            if (macFocusGeneration > 0L) activeMacFocusGeneration.set(macFocusGeneration)
+        }
+        onDispose {
+            focusLossStartupGate.disarm(openSessionId)
+            if (macFocusGeneration > 0L) {
+                macAppWindowManager?.cancelSearchWindowFocusSession(macFocusGeneration)
+                activeMacFocusGeneration.compareAndSet(macFocusGeneration, 0L)
+            }
+        }
     }
     val navigationReplayQueue = remember { SearchNavigationReplayQueue() }
     val requestFingerprint =
         remember(inputSearch, searchBaseParams) {
             pasteSearchViewModel.currentRequestFingerprint()
         }
-
-    // AtomicBoolean instead of mutableStateOf: this flag is read from the AWT EDT thread
-    // in the WindowAdapter callback, so it needs thread-safe access rather than Compose snapshot state.
-    // Note: kotlinx.atomicfu.atomic() cannot be used here because the atomicfu compiler plugin
-    // only supports class property initializers, not local variables inside functions.
-    val ignoreFocusLoss = remember { AtomicBoolean(true) }
 
     // Prime this while the search window is hidden, then refresh whenever its visibility
     // changes so a system accessibility change is applied by the next interactive frame.
@@ -110,33 +134,51 @@ fun SearchWindow(windowIcon: Painter?) {
         windowState.position = searchWindowInfo.state.position
     }
 
-    LaunchedEffect(searchWindowInfo.show, searchWindowInfo.trigger) {
+    LaunchedEffect(searchWindowInfo.show, searchWindowInfo.trigger, openSessionId, macFocusGeneration) {
         if (searchWindowInfo.show) {
+            // Generation publication is a short lock-only native call. Any prior restore already
+            // executing on AppKit main cannot hide this shelf; B's focus request is queued after it
+            // and therefore wins without an activation-time barrier.
+            val macActivationConfirmed =
+                if (macAppWindowManager != null && macFocusGeneration > 0L) {
+                    macAppWindowManager.activateSearchWindowFocusSession(macFocusGeneration).also { activated ->
+                        if (activated) activeMacFocusGeneration.set(macFocusGeneration)
+                    }
+                } else {
+                    true
+                }
             searchShelfSessionState.recall(openSessionId)
             // Clear any prior query from the outer composition, which remains active while the
             // native Window content is hidden. The child show effect cannot reliably observe a
             // reopen and must not leave a stale query armed for a trailing IME edit.
             pasteSearchViewModel.resetSearch()
-            ignoreFocusLoss.set(true)
             if (searchWindowInfo.trigger != WindowTrigger.PREVIEW) {
                 // Reset selection and scroll before an interactive window paints. Preview must
                 // not mutate user state, and a user action can claim an already-visible preview.
                 // Selection reset and focus must happen in the same turn. The scroll is a
                 // non-blocking request applied by LazyListState on its next measure pass.
                 pasteSelectionViewModel.resetToTop()
-                val windowFocusConfirmed = appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
-                if (windowFocusConfirmed) {
+                val windowFocusConfirmed =
+                    if (macActivationConfirmed) {
+                        macAppWindowManager?.focusSearchWindowForSession(
+                            windowTrigger = searchWindowInfo.trigger,
+                            generation = macFocusGeneration,
+                        ) ?: appWindowManager.focusSearchWindow(searchWindowInfo.trigger)
+                    } else {
+                        false
+                    }
+                if (windowFocusConfirmed && searchShelfSessionState.isCurrent(openSessionId)) {
                     // On macOS this is reached only after the owned NSWindow is showing and
                     // AppKit confirms it is key/active. Requesting Compose focus any earlier
                     // can be silently discarded during the visible=true peer transition.
                     pasteSelectionViewModel.requestSearchInputFocus()
-                } else {
+                } else if (searchShelfSessionState.isCurrent(openSessionId)) {
                     logger.warn { "Search window focus was not confirmed; input focus was deferred" }
                 }
             }
             delay(1000.milliseconds)
+            focusLossStartupGate.disarm(openSessionId)
         }
-        ignoreFocusLoss.set(false)
     }
 
     LaunchedEffect(openSessionId, requestFingerprint) {
@@ -170,6 +212,9 @@ fun SearchWindow(windowIcon: Painter?) {
             // Cmd+W / a native close request is an explicit dismissal. Do not use this
             // path for WindowLostFocus below: a user who clicked another app already chose
             // the next focus owner and must not be pulled back to the originally captured app.
+            // The suspend dismissal path first waits for the native generation gate, then queues
+            // focus restoration. Do not pre-cancel only the Kotlin session here or it would lose
+            // the generation needed to enforce that ordering.
             scope.launch { appWindowManager.dismissSearchWindow() }
         },
         visible = searchWindowInfo.show,
@@ -199,19 +244,37 @@ fun SearchWindow(windowIcon: Painter?) {
                 object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent) {
                         logger.info { "Search window gained focus" }
-                        searchShelfSessionState.recall(searchShelfSessionState.currentSessionId())
+                        val focusedSessionId = searchShelfSessionState.currentSessionId()
+                        macAppWindowManager?.signalSearchWindowFocused(activeMacFocusGeneration.get())
+                        searchShelfSessionState.recall(focusedSessionId)
                         pasteSelectionViewModel.requestSearchInputFocus()
                     }
 
                     override fun windowLostFocus(e: WindowEvent) {
-                        if (ignoreFocusLoss.get()) {
+                        if (focusLossStartupGate.isArmed(searchShelfSessionState.currentSessionId())) {
                             logger.info { "Ignored focus loss during startup grace period" }
                             return
                         }
 
                         logger.info { "Search window lost focus" }
                         if (!appWindowManager.isBubbleWindowVisible()) {
-                            appWindowManager.hideSearchWindow()
+                            val lostGeneration = activeMacFocusGeneration.get()
+                            if (macAppWindowManager != null && lostGeneration > 0L) {
+                                // The short native tombstone must be visible before this AWT
+                                // callback returns. Drain the AppKit queue off EDT, then hide only
+                                // if this generation still owns the shelf. Passive loss never
+                                // activates the app captured when the shelf opened.
+                                macAppWindowManager.retireSearchWindowFocusSessionForPassiveLoss(
+                                    lostGeneration,
+                                )
+                                scope.launch {
+                                    macAppWindowManager.finishPassiveSearchWindowFocusLoss(
+                                        lostGeneration,
+                                    )
+                                }
+                            } else {
+                                appWindowManager.hideSearchWindow()
+                            }
                         }
                     }
                 }
@@ -247,6 +310,29 @@ fun SearchWindow(windowIcon: Painter?) {
             }
         }
     }
+}
+
+/** PREVIEW reserves session zero, so it can never allocate or activate native focus ordering. */
+internal fun reserveMacSearchFocusGeneration(
+    isMac: Boolean,
+    openSessionId: Long,
+    nextGeneration: () -> Long = MacWindowFocusGenerationSource::next,
+): Long = if (isMac && openSessionId > 0L) nextGeneration() else 0L
+
+/**
+ * Generation-safe startup grace for AWT focus callbacks. An old effect may dispose after a newer
+ * recall has armed the gate, so only the owning session may disarm it.
+ */
+internal class SearchFocusLossStartupGate {
+    private val session = AtomicLong(0L)
+
+    fun arm(candidate: Long) {
+        if (candidate > 0L) session.set(candidate)
+    }
+
+    fun disarm(candidate: Long): Boolean = candidate > 0L && session.compareAndSet(candidate, 0L)
+
+    fun isArmed(candidate: Long): Boolean = candidate > 0L && session.get() == candidate
 }
 
 internal data class SearchNavigationReplay(

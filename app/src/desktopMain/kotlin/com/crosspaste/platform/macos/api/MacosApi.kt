@@ -66,13 +66,26 @@ interface MacosApi : Library {
         count: Int,
     )
 
-    fun searchToBack(appName: String)
+    fun searchToBack(
+        appName: String,
+        generation: Long,
+    )
 
     fun searchToBackAndPaste(
         appName: String,
         array: Pointer,
         count: Int,
-    )
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int
+
+    /** Short-lock tombstone; safe from AWT/coroutine cancellation callbacks. */
+    fun cancelSearchPasteRequest(request: Long): Int
+
+    fun getSearchPasteRequestPhase(request: Long): Int
+
+    fun isSearchPasteTargetCurrent(generation: Long): Int
 
     fun setWindowLevelPopUpMenu(windowPtr: Pointer?)
 
@@ -85,9 +98,31 @@ interface MacosApi : Library {
      * Orders and focuses a specific NSWindow, returning the observed AppKit
      * visibility/key/application-active bit mask after the operation.
      */
+    fun activateWindowFocusGeneration(generation: Long): Int
+
+    fun retireWindowFocusGeneration(generation: Long): Int
+
+    /** Completes regular focus work without cancelling the queued AppKit ordering turn. */
+    fun completeWindowFocusGeneration(generation: Long): Int
+
+    fun enqueueSearchWindowFocusOrdering(
+        generation: Long,
+        windowTitle: String,
+        showDockIcon: Int,
+    ): Int
+
+    fun isWindowFocusOrderingGenerationActive(generation: Long): Int
+
+    fun getLastCompletedWindowFocusOrderingGeneration(): Long
+
+    fun drainWindowFocusMainQueue()
+
+    fun isWindowFocusGenerationLatest(generation: Long): Int
+
     fun bringWindowToFront(
         windowPtr: Pointer?,
         showDockIcon: Int,
+        generation: Long,
     ): Int
 
     // showDockIcon is an Int (0/1) rather than Boolean: JNA marshals Java boolean
@@ -103,6 +138,13 @@ interface MacosApi : Library {
         array: Pointer,
         count: Int,
     )
+
+    fun simulatePasteCommandForGeneration(
+        array: Pointer,
+        count: Int,
+        generation: Long,
+        request: Long,
+    ): Int
 
     fun checkAccessibilityPermissions(): Boolean
 

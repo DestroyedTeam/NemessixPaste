@@ -2,10 +2,12 @@ package com.crosspaste.ui.search.side
 
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import com.crosspaste.ui.SearchFocusLossStartupGate
 import com.crosspaste.ui.SearchNavigationReplayQueue
 import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchState
 import com.crosspaste.ui.model.SearchRequestFingerprint
+import com.crosspaste.ui.reserveMacSearchFocusGeneration
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
 import kotlin.test.Test
@@ -15,6 +17,38 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SideSearchWindowKeyPolicyTest {
+
+    @Test
+    fun `preview session cannot allocate native mac focus ordering`() {
+        val state = SearchShelfSessionState()
+        var allocations = 0
+        val previewSession = state.reserveSession(interactive = false)
+
+        assertEquals(0L, previewSession)
+        assertEquals(
+            0L,
+            reserveMacSearchFocusGeneration(isMac = true, openSessionId = previewSession) {
+                allocations += 1
+                99L
+            },
+        )
+        assertEquals(0, allocations, "PREVIEW must not call the native focus generation source")
+    }
+
+    @Test
+    fun `new recall ignores focus loss while prior AppKit restore is still finishing`() {
+        val gate = SearchFocusLossStartupGate()
+        val firstSession = 41L
+        val secondSession = 42L
+
+        gate.arm(firstSession)
+        gate.arm(secondSession)
+
+        assertFalse(gate.disarm(firstSession), "old effect disposal must not disarm the new recall")
+        assertTrue(gate.isArmed(secondSession), "lostFocus during B startup must not hide B")
+        assertTrue(gate.disarm(secondSession))
+        assertFalse(gate.isArmed(secondSession))
+    }
 
     @Test
     fun `primary modifier plus number resolves quick paste before focused child consumes event`() {

@@ -156,13 +156,14 @@ class PasteSelectionViewModel(
         val pasteDataList = selectedPasteDataSnapshot(resultsSnapshot, normalizedIndexes)
         if (pasteDataList.isEmpty()) return
 
-        appWindowManager.hideSearchWindowAndPaste(pasteDataList.size) { index ->
+        appWindowManager.hideSearchWindowAndPaste(pasteDataList.size) { index, commit ->
             withContext(ioDispatcher) {
                 pasteboardService
                     .tryWritePasteboard(
                         pasteData = pasteDataList[index],
                         localOnly = true,
                         updateCreateTime = true,
+                        commit = commit,
                     ).isSuccess
             }
         }
@@ -170,13 +171,14 @@ class PasteSelectionViewModel(
     }
 
     suspend fun toPaste(pasteData: PasteData) {
-        appWindowManager.hideSearchWindowAndPaste(1) {
+        appWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
             withContext(ioDispatcher) {
                 pasteboardService
                     .tryWritePasteboard(
                         pasteData = pasteData,
                         localOnly = true,
                         updateCreateTime = true,
+                        commit = commit,
                     ).isSuccess
             }
         }

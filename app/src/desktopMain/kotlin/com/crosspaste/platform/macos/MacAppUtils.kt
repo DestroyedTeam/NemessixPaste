@@ -3,6 +3,7 @@ package com.crosspaste.platform.macos
 import com.crosspaste.platform.macos.api.MacosApi
 import com.crosspaste.platform.macos.api.MacosApi.Companion.INSTANCE
 import com.sun.jna.Pointer
+import java.util.concurrent.atomic.AtomicLong
 
 object MacAppUtils {
 
@@ -25,17 +26,25 @@ object MacAppUtils {
         INSTANCE.mainToBackAndPaste(appName, array, count)
     }
 
-    fun searchToBack(appName: String) {
-        INSTANCE.searchToBack(appName)
+    fun searchToBack(
+        appName: String,
+        generation: Long,
+    ) {
+        INSTANCE.searchToBack(appName, generation)
     }
 
     fun searchToBackAndPaste(
         appName: String,
         array: Pointer,
         count: Int,
-    ) {
-        INSTANCE.searchToBackAndPaste(appName, array, count)
-    }
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int = INSTANCE.searchToBackAndPaste(appName, array, count, generation, request, timeoutMillis)
+
+    fun cancelSearchPasteRequest(request: Long): Boolean = INSTANCE.cancelSearchPasteRequest(request) != 0
+
+    fun isSearchPasteTargetCurrent(generation: Long): Boolean = INSTANCE.isSearchPasteTargetCurrent(generation) != 0
 
     fun setWindowLevelPopUpMenu(windowPtr: Pointer?) {
         INSTANCE.setWindowLevelPopUpMenu(windowPtr)
@@ -51,7 +60,31 @@ object MacAppUtils {
     fun bringWindowToFront(
         windowPtr: Pointer?,
         showDockIcon: Boolean,
-    ): Int = INSTANCE.bringWindowToFront(windowPtr, if (showDockIcon) 1 else 0)
+        generation: Long,
+    ): Int = INSTANCE.bringWindowToFront(windowPtr, if (showDockIcon) 1 else 0, generation)
+
+    fun activateWindowFocusGeneration(generation: Long): Boolean =
+        INSTANCE.activateWindowFocusGeneration(generation) != 0
+
+    fun retireWindowFocusGeneration(generation: Long): Boolean = INSTANCE.retireWindowFocusGeneration(generation) != 0
+
+    fun completeWindowFocusGeneration(generation: Long): Boolean =
+        INSTANCE.completeWindowFocusGeneration(generation) != 0
+
+    fun enqueueSearchWindowFocusOrdering(
+        generation: Long,
+        windowTitle: String,
+        showDockIcon: Boolean,
+    ): Boolean =
+        INSTANCE.enqueueSearchWindowFocusOrdering(
+            generation,
+            windowTitle,
+            if (showDockIcon) 1 else 0,
+        ) != 0
+
+    fun drainWindowFocusMainQueue() {
+        INSTANCE.drainWindowFocusMainQueue()
+    }
 
     fun bringToFront(
         appName: String,
@@ -95,4 +128,19 @@ object MacAppUtils {
         videoPath: String,
         thumbnailPath: String,
     ): Boolean = INSTANCE.createVideoThumbnail(videoPath, thumbnailPath)
+}
+
+internal object MacSearchPasteStatus {
+    const val FAILED: Int = 0
+    const val SUCCEEDED: Int = 1
+    const val CANCELLED: Int = 2
+    const val TIMED_OUT: Int = 3
+
+    fun succeeded(status: Int): Boolean = status == SUCCEEDED
+}
+
+internal object MacSearchPasteRequestSource {
+    private val allocatedRequest = AtomicLong(0L)
+
+    fun next(): Long = allocatedRequest.incrementAndGet().also { check(it > 0L) }
 }
