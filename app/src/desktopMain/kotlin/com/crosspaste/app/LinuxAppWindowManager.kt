@@ -190,6 +190,9 @@ class LinuxAppWindowManager(
 
     private suspend fun bringToBack(toPaste: Boolean) {
         if (toPaste) {
+            lazyShortcutKeysListener.value.beginPasteSuppression(
+                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+            )
             val keyCodes =
                 lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]?.let {
                     it.map { key -> key.rawCode }

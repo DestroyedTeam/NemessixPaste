@@ -24,44 +24,117 @@ class DesktopShortcutKeysListener(
     @Volatile
     override var editShortcutKeysMode: Boolean = false
 
-    @Volatile
+    private val pasteSuppressionLock = Any()
+
     private var pasteSuppressing: Boolean = false
 
-    @Volatile
     private var pasteSuppressDeadlineMillis: Long = 0L
 
+    private var injectedPastePrimaryPressed: Boolean = false
+
+    private var pasteInjectionKeyDownSequence: List<Int> = emptyList()
+
+    private var pasteInjectionKeyDownIndex: Int = 0
+
+    private var pasteInjectionPrimaryKeyCode: Int? = null
+
     /**
-     * Keys whose press was consumed as an exclusive global shortcut.  Keeping the
-     * primary key latched until release prevents key-repeat from toggling the shelf
-     * open/closed while still suppressing every repeated native press.
+     * Primary keys whose press was consumed as an exclusive global shortcut. Keeping
+     * the key latched until its physical release prevents auto-repeat from toggling the
+     * shelf while an independently injected paste uses the same V key code.
      */
     private val consumedPressedKeyCodes = ConcurrentHashMap.newKeySet<Int>()
 
     override var currentKeys: MutableList<KeyboardKey> = mutableStateListOf()
 
     override fun beginPasteSuppression(timeout: Duration) {
-        pasteSuppressDeadlineMillis = nowEpochMilliseconds() + timeout.inWholeMilliseconds
-        pasteSuppressing = true
+        synchronized(pasteSuppressionLock) {
+            val injectionSequence = pasteKeys().map { it.code }
+            pasteInjectionKeyDownSequence = injectionSequence
+            pasteInjectionKeyDownIndex = 0
+            pasteInjectionPrimaryKeyCode =
+                injectionSequence.lastOrNull { keyCode -> groupKeys[false]?.containsKey(keyCode) == true }
+            injectedPastePrimaryPressed = false
+            pasteSuppressDeadlineMillis = nowEpochMilliseconds() + timeout.inWholeMilliseconds
+            pasteSuppressing = true
+        }
     }
 
-    private fun isPasteSuppressed(): Boolean {
-        if (!pasteSuppressing) {
-            return false
+    private fun resetPasteInjectionSequence() {
+        pasteInjectionKeyDownSequence = emptyList()
+        pasteInjectionKeyDownIndex = 0
+        pasteInjectionPrimaryKeyCode = null
+        injectedPastePrimaryPressed = false
+    }
+
+    private fun pasteKeys(): List<KeyboardKey> =
+        shortcutKeys.shortcutKeysCore.value
+            .keys[DesktopShortcutKeys.PASTE]
+            .orEmpty()
+
+    /**
+     * Paste injectors on every desktop target emit the configured key-downs in their
+     * stored order. Requiring that complete sequence prevents a held physical V repeat
+     * from masquerading as our synthetic V after Shift has already been released.
+     */
+    private fun classifyPasteInjectionPress(nativeEvent: NativeKeyEvent): PasteInjectionEvent =
+        synchronized(pasteSuppressionLock) {
+            if (!pasteSuppressionIsActive()) {
+                return@synchronized PasteInjectionEvent.INACTIVE
+            }
+
+            val sequence = pasteInjectionKeyDownSequence
+            val index = pasteInjectionKeyDownIndex
+            if (index !in sequence.indices || nativeEvent.keyCode != sequence[index]) {
+                return@synchronized PasteInjectionEvent.PENDING
+            }
+
+            pasteInjectionKeyDownIndex = index + 1
+            if (nativeEvent.keyCode == pasteInjectionPrimaryKeyCode) {
+                injectedPastePrimaryPressed = true
+            }
+            PasteInjectionEvent.SYNTHETIC
         }
-        // Safety net: stop suppressing if the injected key-release echo never arrived.
-        if (pasteSuppressDeadlineMillis - nowEpochMilliseconds() <= 0) {
-            pasteSuppressing = false
-            return false
+
+    private fun classifyPasteInjectionRelease(nativeEvent: NativeKeyEvent): PasteInjectionEvent =
+        synchronized(pasteSuppressionLock) {
+            if (!pasteSuppressionIsActive()) {
+                return@synchronized PasteInjectionEvent.INACTIVE
+            }
+
+            if (nativeEvent.keyCode == pasteInjectionPrimaryKeyCode && injectedPastePrimaryPressed) {
+                resetPasteInjectionSequence()
+                pasteSuppressing = false
+                PasteInjectionEvent.SYNTHETIC
+            } else {
+                PasteInjectionEvent.PENDING
+            }
         }
-        return true
+
+    /** Must be called with [pasteSuppressionLock] held. */
+    private fun pasteSuppressionIsActive(): Boolean {
+        if (!pasteSuppressing) return false
+        if (pasteSuppressDeadlineMillis - nowEpochMilliseconds() > 0) return true
+
+        resetPasteInjectionSequence()
+        pasteSuppressing = false
+        return false
     }
 
     override fun nativeKeyPressed(nativeEvent: NativeKeyEvent) {
         if (!editShortcutKeysMode) {
-            // Drop events while suppressed: this is CrossPaste's own injected paste
-            // keystroke coming back, which would otherwise loop (issue #4500).
-            if (isPasteSuppressed()) {
-                return
+            // Ignore our injected paste in the shortcut recognizer, but never consume
+            // it from the foreground application. Only the complete configured key-down
+            // sequence is treated as synthetic; a held recall-key repeat remains exclusive.
+            when (classifyPasteInjectionPress(nativeEvent)) {
+                PasteInjectionEvent.SYNTHETIC -> return
+                PasteInjectionEvent.PENDING -> {
+                    if (nativeEvent.keyCode in consumedPressedKeyCodes) {
+                        nativeInputEventSuppressor.suppress(nativeEvent)
+                    }
+                    return
+                }
+                PasteInjectionEvent.INACTIVE -> Unit
             }
             if (nativeEvent.keyCode in consumedPressedKeyCodes) {
                 nativeInputEventSuppressor.suppress(nativeEvent)
@@ -95,14 +168,32 @@ class DesktopShortcutKeysListener(
     }
 
     override fun nativeKeyReleased(nativeEvent: NativeKeyEvent) {
-        // The injected paste keystroke releasing marks the end of our own simulation:
-        // lift suppression now rather than waiting for the safety timeout (issue #4500).
-        if (pasteSuppressing) {
-            pasteSuppressing = false
+        when (classifyPasteInjectionRelease(nativeEvent)) {
+            PasteInjectionEvent.SYNTHETIC -> {
+                // The matching synthetic primary-key press/release completed. Keep a
+                // still-held physical recall key latched until its own later release.
+                return
+            }
+            PasteInjectionEvent.PENDING -> {
+                // A physical release can arrive while the native focus hand-off is waiting
+                // to inject Cmd/Ctrl+V. Finish its exclusive latch without ending injection
+                // suppression; the synthetic paste is still pending.
+                if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
+                    nativeInputEventSuppressor.suppress(nativeEvent)
+                }
+                return
+            }
+            PasteInjectionEvent.INACTIVE -> Unit
         }
 
         if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
             nativeInputEventSuppressor.suppress(nativeEvent)
         }
+    }
+
+    private enum class PasteInjectionEvent {
+        INACTIVE,
+        PENDING,
+        SYNTHETIC,
     }
 }

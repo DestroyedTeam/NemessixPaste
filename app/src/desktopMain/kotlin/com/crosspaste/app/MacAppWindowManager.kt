@@ -144,6 +144,9 @@ class MacAppWindowManager(
         val toPaste = preparePaste()
         val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
         if (toPaste) {
+            lazyShortcutKeysListener.value.beginPasteSuppression(
+                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+            )
             val pair = macPasteUtils.getPasteMemory()
             MacAppUtils.mainToBackAndPaste(
                 prevAppId,
@@ -197,6 +200,9 @@ class MacAppWindowManager(
         val toPaste = preparePaste(0)
         val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
         if (toPaste) {
+            lazyShortcutKeysListener.value.beginPasteSuppression(
+                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+            )
             val pair = macPasteUtils.getPasteMemory()
             MacAppUtils.searchToBackAndPaste(
                 prevAppId,

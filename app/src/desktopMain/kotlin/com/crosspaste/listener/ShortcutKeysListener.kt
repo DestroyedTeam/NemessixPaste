@@ -1,15 +1,15 @@
 package com.crosspaste.listener
 
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 interface ShortcutKeysListener {
 
     companion object {
-        // Safety net only. Normally suppression is lifted the moment the injected paste
-        // keystroke is observed released; this timeout just guarantees recognition can't
-        // stay disabled forever if that echo is ever dropped by the OS.
-        val PASTE_INJECTION_SUPPRESS_TIMEOUT = 500.milliseconds
+        // Safety net only. Normally suppression is lifted the moment the complete injected
+        // paste sequence is observed. macOS schedules the focus hand-off 200ms before
+        // injection, so retain enough headroom for a temporarily busy UI/main queue.
+        val PASTE_INJECTION_SUPPRESS_TIMEOUT = 2.seconds
     }
 
     var editShortcutKeysMode: Boolean
