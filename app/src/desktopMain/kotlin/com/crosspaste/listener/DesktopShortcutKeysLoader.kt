@@ -80,13 +80,19 @@ class DesktopShortcutKeysLoader(
                     }.let { match ->
                         if (match) {
                             if (entry.key in reservedConflictKeys) {
-                                return@EventConsumer
+                                return@EventConsumer false
                             }
                             shortcutKeysAction.action(entry.key, event)
-                            return@EventConsumer
+                            // SHOW_SEARCH is an exclusive global hotkey.  Without
+                            // native suppression, Shift/Ctrl+Cmd+V also falls through
+                            // to the foreground application's Cmd+V handler after the
+                            // shelf opens.  PASTE is deliberately not exclusive: it is
+                            // the system paste combination used by our paste injector.
+                            return@EventConsumer entry.key == DesktopShortcutKeys.SHOW_SEARCH
                         }
                     }
             }
+            false
         }
     }
 

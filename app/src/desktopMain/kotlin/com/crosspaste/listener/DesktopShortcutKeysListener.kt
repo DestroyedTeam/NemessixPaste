@@ -5,11 +5,13 @@ import com.crosspaste.platform.Platform
 import com.crosspaste.utils.DateUtils.nowEpochMilliseconds
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
 import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 
 class DesktopShortcutKeysListener(
     platform: Platform,
     private val shortcutKeys: ShortcutKeys,
+    private val nativeInputEventSuppressor: NativeInputEventSuppressor = ReflectiveNativeInputEventSuppressor,
 ) : ShortcutKeysListener,
     NativeKeyListener {
 
@@ -27,6 +29,13 @@ class DesktopShortcutKeysListener(
 
     @Volatile
     private var pasteSuppressDeadlineMillis: Long = 0L
+
+    /**
+     * Keys whose press was consumed as an exclusive global shortcut.  Keeping the
+     * primary key latched until release prevents key-repeat from toggling the shelf
+     * open/closed while still suppressing every repeated native press.
+     */
+    private val consumedPressedKeyCodes = ConcurrentHashMap.newKeySet<Int>()
 
     override var currentKeys: MutableList<KeyboardKey> = mutableStateListOf()
 
@@ -54,8 +63,18 @@ class DesktopShortcutKeysListener(
             if (isPasteSuppressed()) {
                 return
             }
-            shortcutKeys.shortcutKeysCore.value.eventConsumer
-                .accept(nativeEvent)
+            if (nativeEvent.keyCode in consumedPressedKeyCodes) {
+                nativeInputEventSuppressor.suppress(nativeEvent)
+                return
+            }
+
+            val suppressNativeEvent =
+                shortcutKeys.shortcutKeysCore.value.eventConsumer
+                    .accept(nativeEvent)
+            if (suppressNativeEvent) {
+                consumedPressedKeyCodes.add(nativeEvent.keyCode)
+                nativeInputEventSuppressor.suppress(nativeEvent)
+            }
         } else {
             val list: MutableList<KeyboardKeyDefine> = mutableListOf()
             val combineKeys = groupKeys[true]!!
@@ -80,6 +99,10 @@ class DesktopShortcutKeysListener(
         // lift suppression now rather than waiting for the safety timeout (issue #4500).
         if (pasteSuppressing) {
             pasteSuppressing = false
+        }
+
+        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
+            nativeInputEventSuppressor.suppress(nativeEvent)
         }
     }
 }

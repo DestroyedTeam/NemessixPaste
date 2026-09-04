@@ -4,8 +4,12 @@ import com.crosspaste.listener.DesktopShortcutKeys.Companion.PASTE
 import com.crosspaste.listener.DesktopShortcutKeys.Companion.SHOW_SEARCH
 import com.crosspaste.platform.Platform
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
+import okio.Path.Companion.toOkioPath
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class DesktopShortcutKeysLoaderTest {
 
@@ -34,20 +38,47 @@ class DesktopShortcutKeysLoaderTest {
     fun `Control Command V dispatches search before the paste subset`() {
         val shortcutKeys = loader.load(Platform.MACOS)
 
-        shortcutKeys.eventConsumer.accept(
-            vKeyEvent(NativeKeyEvent.CTRL_MASK or NativeKeyEvent.META_MASK),
-        )
+        val suppressNativeEvent =
+            shortcutKeys.eventConsumer.accept(
+                vKeyEvent(NativeKeyEvent.CTRL_MASK or NativeKeyEvent.META_MASK),
+            )
 
         assertEquals(listOf(SHOW_SEARCH), action.names)
+        assertTrue(suppressNativeEvent)
     }
 
     @Test
     fun `Command V still dispatches system paste`() {
         val shortcutKeys = loader.load(Platform.MACOS)
 
-        shortcutKeys.eventConsumer.accept(vKeyEvent(NativeKeyEvent.META_MASK))
+        val suppressNativeEvent = shortcutKeys.eventConsumer.accept(vKeyEvent(NativeKeyEvent.META_MASK))
 
         assertEquals(listOf(PASTE), action.names)
+        assertFalse(suppressNativeEvent)
+    }
+
+    @Test
+    fun `custom Shift Command V dispatches search and suppresses system paste`() {
+        val shortcutFile = Files.createTempFile("nemessixpaste-shortcuts", ".properties").toFile()
+        shortcutFile.writeText(
+            """
+            paste=3675+47
+            show_search=42+3675+47
+            """.trimIndent(),
+        )
+
+        try {
+            val shortcutKeys = loader.load(shortcutFile.toOkioPath())
+            val suppressNativeEvent =
+                shortcutKeys.eventConsumer.accept(
+                    vKeyEvent(NativeKeyEvent.SHIFT_MASK or NativeKeyEvent.META_MASK),
+                )
+
+            assertEquals(listOf(SHOW_SEARCH), action.names)
+            assertTrue(suppressNativeEvent)
+        } finally {
+            shortcutFile.delete()
+        }
     }
 
     private fun vKeyEvent(modifiers: Int): NativeKeyEvent =

@@ -32,5 +32,9 @@ fun List<KeyboardKey>.sameShortcutAs(other: List<KeyboardKey>): Boolean {
 
 fun interface EventConsumer<T> {
 
-    fun accept(event: T)
+    /**
+     * Dispatch [event] and report whether the underlying native event must be
+     * suppressed before it reaches the foreground application.
+     */
+    fun accept(event: T): Boolean
 }
