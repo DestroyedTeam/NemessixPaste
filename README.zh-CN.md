@@ -1,5 +1,4 @@
 <div align="center">
-   <img src="doc/zh/marketing.webp" width="986px" height="518px" alt="海报" />
    <h1>NemessixPaste: 跨设备的通用粘贴板</h1>
    <p>
       <b>在任意设备间复制粘贴，就像在同一台设备上操作一样自然流畅</b>
@@ -7,7 +6,7 @@
       <br />
       <a href="https://github.com/DestroyedTeam/NemessixPaste/blob/main/README.md">English</a>
        ·
-      <a href="https://github.com/CrossPaste/crosspaste-desktop" target="_blank">Upstream CrossPaste</a>
+      <a href="UPSTREAM_NOTICES.md">License & source notices</a>
       <br />
    </p>
 

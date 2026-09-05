@@ -1,0 +1,38 @@
+package com.destroyedteam.nemessixpaste.paste.plugin.process
+
+import com.destroyedteam.nemessixpaste.paste.item.PasteCoordinate
+import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
+import com.destroyedteam.nemessixpaste.paste.item.PasteItem
+import com.destroyedteam.nemessixpaste.paste.item.clear
+import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.utils.isDirectory
+
+class RemoveFolderImagePlugin(
+    private val userDataPathProvider: UserDataPathProvider,
+) : PasteProcessPlugin {
+    override fun process(
+        pasteCoordinate: PasteCoordinate,
+        pasteItems: List<PasteItem>,
+        source: String?,
+    ): List<PasteItem> {
+        pasteItems.firstOrNull { it.getPasteType().isImage() }?.let { imageItem ->
+            val files = imageItem as PasteFiles
+            if (files.getFilePaths(userDataPathProvider).size == 1) {
+                pasteItems.firstOrNull { it.getPasteType().isFile() }?.let {
+                    val pasteFiles = it as PasteFiles
+                    if (it.getFilePaths(userDataPathProvider).size == 1 &&
+                        pasteFiles.getFilePaths(userDataPathProvider)[0].isDirectory
+                    ) {
+                        imageItem.clear(
+                            clearResource = true,
+                            userDataPathProvider = userDataPathProvider,
+                        )
+                        return pasteItems.filter { item -> item != imageItem }
+                    }
+                }
+            }
+        }
+        return pasteItems
+    }
+}

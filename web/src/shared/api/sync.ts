@@ -3,7 +3,7 @@ import type { SyncInfo } from "@/shared/models/sync-info";
 import type { TrustResponse } from "@/shared/models/trust";
 import type { KeyExchangeResponse, TrustConfirmResponse } from "@/shared/models/key-exchange";
 import { KeyStore, toInt8Array, type StoredKeyPair } from "@/shared/storage/key-store";
-import { CrossPasteCrypto, CrossPasteHash } from "@/shared/core";
+import { NemessixPasteCrypto, NemessixPasteHash } from "@/shared/core";
 
 async function ensureKeys(): Promise<StoredKeyPair> {
   return (await KeyStore.getKeys()) ?? (await KeyStore.generateAndStore());
@@ -70,7 +70,7 @@ export const SyncApi = {
     const keys = await ensureKeys();
 
     // Build signed trust request via core crypto
-    const trustRequestJson = await CrossPasteCrypto.buildTrustRequest(
+    const trustRequestJson = await NemessixPasteCrypto.buildTrustRequest(
       toInt8Array(keys.signPrivateKey),
       toInt8Array(keys.signPublicKey),
       toInt8Array(keys.cryptPublicKey),
@@ -107,7 +107,7 @@ export const SyncApi = {
     targetAppInstanceId: string;
   }): Promise<KeyExchangeResponse & { requestTimestamp: number }> {
     const keys = await ensureKeys();
-    const requestJson = await CrossPasteCrypto.buildKeyExchangeRequest(
+    const requestJson = await NemessixPasteCrypto.buildKeyExchangeRequest(
       toInt8Array(keys.signPrivateKey),
       toInt8Array(keys.signPublicKey),
       toInt8Array(keys.cryptPublicKey),
@@ -119,7 +119,7 @@ export const SyncApi = {
         "/sync/trust/v2/exchange",
         request,
       );
-      const valid = await CrossPasteCrypto.verifyKeyExchangeResponse(JSON.stringify(response));
+      const valid = await NemessixPasteCrypto.verifyKeyExchangeResponse(JSON.stringify(response));
       if (!valid) {
         throw new Error("Key exchange response failed verification");
       }
@@ -139,9 +139,9 @@ export const SyncApi = {
    */
   async computeLocalSAS(serverCryptPublicKeyB64: string): Promise<number> {
     const keys = await ensureKeys();
-    return CrossPasteCrypto.computeSAS(
+    return NemessixPasteCrypto.computeSAS(
       toInt8Array(keys.cryptPublicKey),
-      CrossPasteHash.base64Decode(serverCryptPublicKeyB64),
+      NemessixPasteHash.base64Decode(serverCryptPublicKeyB64),
     );
   },
 
@@ -162,7 +162,7 @@ export const SyncApi = {
     clientSyncInfo: SyncInfo,
   ): Promise<void> {
     const keys = await ensureKeys();
-    const requestJson = await CrossPasteCrypto.buildTrustConfirmRequest(
+    const requestJson = await NemessixPasteCrypto.buildTrustConfirmRequest(
       toInt8Array(keys.signPrivateKey),
     );
     const response = await apiPost<TrustConfirmResponse>(
@@ -174,8 +174,8 @@ export const SyncApi = {
         "crosspaste-sync-info": syncInfoHeader(clientSyncInfo),
       },
     );
-    const valid = await CrossPasteCrypto.verifyTrustConfirmResponse(
-      CrossPasteHash.base64Decode(serverSignPublicKeyB64),
+    const valid = await NemessixPasteCrypto.verifyTrustConfirmResponse(
+      NemessixPasteHash.base64Decode(serverSignPublicKeyB64),
       JSON.stringify(response),
     );
     if (!valid) {

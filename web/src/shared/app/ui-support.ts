@@ -1,4 +1,4 @@
-import { CrossPasteWebService } from "./cross-paste-web-service";
+import { NemessixPasteWebService } from "./nemessix-paste-web-service";
 
 /**
  * Extension-side equivalent of the Kotlin [UISupport] interface — only the
@@ -17,7 +17,7 @@ export function openUrlInBrowser(url: string): void {
 }
 
 /** Open the NemessixPaste project home, or a localized fork website when configured. */
-export async function openCrossPasteWebInBrowser(path = ""): Promise<void> {
-  const url = await CrossPasteWebService.getLocalizedUrl(path);
+export async function openNemessixPasteWebInBrowser(path = ""): Promise<void> {
+  const url = await NemessixPasteWebService.getLocalizedUrl(path);
   openUrlInBrowser(url);
 }

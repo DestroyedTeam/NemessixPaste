@@ -7,7 +7,7 @@ versionProperties.load(
         project.projectDir
             .toPath()
             .parent
-            .resolve("app/src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("app/src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile(),
     ),
 )

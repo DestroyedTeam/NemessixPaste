@@ -1,21 +1,14 @@
-# Chrome extension identity compatibility
+# NemessixPaste extension identity
 
-NemessixPaste currently retains the existing public `key` in `manifest.json`.
-That keeps the installed extension ID stable as
-`aajpcfbdbnaidaaljamjpmmjcfebhmlh`, so existing browser profiles remain
-connected after the user-visible product rename.
+Active product and source identities are NemessixPaste, @nemessixpaste/core,
+and com.destroyedteam.nemessixpaste. The old Kotlin/JS export ABI is no longer
+published; desktop and extension must be built together from this revision.
 
-The desktop native-messaging allowlist in
-`app/src/desktopMain/resources/native-messaging.properties` deliberately keeps
-that extension ID (and the historical development ID) during this compatibility
-period. Do not remove either allowed origin as part of a cosmetic rename.
+The manifest public key and native-messaging allowed extension IDs are retained
+for installed browser profile compatibility. This key is public, not a signing
+private key. A separately planned, stable extension-ID migration is required
+before independent store publishing; no ephemeral signing key is generated.
 
-A future independent extension identity requires a fork-controlled signing key
-or a store-assigned ID. That must be a planned migration: add the new ID to the
-desktop allowlist, ship the desktop update first, then publish the new extension
-while retaining the old allowed origin for an overlap period. Never generate an
-ephemeral private key during a build.
-
-Protocol headers, cryptographic domain separators, the `@crosspaste/core` ABI,
-and the existing `crosspaste` IndexedDB names are also compatibility contracts;
-they are intentionally unchanged.
+The existing IndexedDB database names, sync headers and cryptographic domain
+separators are retained byte-for-byte. They are storage/protocol contracts,
+not branding. See ../IDENTITY_COMPATIBILITY.md and ../UPSTREAM_NOTICES.md.

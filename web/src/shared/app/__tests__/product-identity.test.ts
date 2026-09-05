@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../../../../manifest.json";
 import { AppUrls } from "../app-urls";
-import { CrossPasteWebService } from "../cross-paste-web-service";
+import { NemessixPasteWebService } from "../nemessix-paste-web-service";
 
 describe("NemessixPaste extension identity", () => {
   it("brands the installed extension while retaining the compatibility key", () => {
@@ -18,10 +18,10 @@ describe("NemessixPaste extension identity", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = fetchMock as typeof fetch;
     try {
-      await CrossPasteWebService.refresh();
+      await NemessixPasteWebService.refresh();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(AppUrls.downloadUrl).toBeNull();
-      expect(CrossPasteWebService.getWebUrl("en", "download")).toBe(AppUrls.homeUrl);
+      expect(NemessixPasteWebService.getWebUrl("en", "download")).toBe(AppUrls.homeUrl);
       expect(AppUrls.homeUrl).toBe("https://github.com/DestroyedTeam/NemessixPaste");
     } finally {
       globalThis.fetch = originalFetch;

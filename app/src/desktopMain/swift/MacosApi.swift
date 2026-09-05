@@ -22,12 +22,12 @@ public func isReduceMotionEnabled() -> Bool {
 @_cdecl("getPasteboardChangeCount")
 public func getPasteboardChangeCount(currentChangeCount: Int,
                                      isRemote: UnsafeMutablePointer<Bool>,
-                                     isCrossPaste: UnsafeMutablePointer<Bool>) -> Int {
+                                     isNemessixPaste: UnsafeMutablePointer<Bool>) -> Int {
     let pasteboard = NSPasteboard.general
     let newChangeCount = pasteboard.changeCount
 
     isRemote.pointee = false
-    isCrossPaste.pointee = false
+    isNemessixPaste.pointee = false
 
     if newChangeCount != currentChangeCount, let items = pasteboard.pasteboardItems {
         for item in items {
@@ -38,7 +38,7 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
                     type.rawValue == "com.destroyedteam.nemessixpaste" ||
                     type.rawValue == "com.crosspaste"
                 {
-                    isCrossPaste.pointee = true
+                    isNemessixPaste.pointee = true
                 }
             }
         }

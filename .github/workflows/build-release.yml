@@ -177,7 +177,7 @@ jobs:
           CALCULATED_REVISION=$(git rev-list --count HEAD)
           if [ "$CALCULATED_REVISION" = "$REVISION" ]; then
             echo "Calculated revision matches the one in GitHub environment."
-            echo -e "\nrevision=$CALCULATED_REVISION" >> app/src/desktopMain/resources/crosspaste-version.properties
+            echo -e "\nrevision=$CALCULATED_REVISION" >> app/src/desktopMain/resources/nemessixpaste-version.properties
             echo "Revision has been written to properties file."
           else
             echo "Error: Calculated revision ($CALCULATED_REVISION) does not match the one in GitHub environment ($REVISION)."

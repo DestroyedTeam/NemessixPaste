@@ -1,0 +1,289 @@
+package com.destroyedteam.nemessixpaste.ui.base
+
+import com.destroyedteam.nemessixpaste.app.AppFileType
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.NemessixPasteWebService
+import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.notification.MessageType
+import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.PasteType
+import com.destroyedteam.nemessixpaste.paste.item.ColorPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
+import com.destroyedteam.nemessixpaste.paste.item.RtfPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.UpdatePasteItemHelper
+import com.destroyedteam.nemessixpaste.paste.item.UrlPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
+import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.utils.extension
+import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
+import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import com.destroyedteam.nemessixpaste.utils.isVideoFile
+import com.destroyedteam.nemessixpaste.utils.namedScope
+import com.destroyedteam.nemessixpaste.utils.normalizeUrl
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import okio.Path
+import java.awt.Color
+import java.awt.Desktop
+import java.awt.EventQueue
+import java.io.File
+import java.net.URI
+import javax.swing.JColorChooser
+
+class DesktopUISupport(
+    override val nemessixPasteWebService: NemessixPasteWebService,
+    private val copywriter: GlobalCopywriter,
+    private val notificationManager: NotificationManager,
+    private val platform: Platform,
+    private val updatePasteItemHelper: UpdatePasteItemHelper,
+    private val userDataPathProvider: UserDataPathProvider,
+    private val appWindowManager: DesktopAppWindowManager,
+    private val actionScope: CoroutineScope = namedScope(ioDispatcher, "DesktopUISupport"),
+) : UISupport {
+
+    private val logger = KotlinLogging.logger {}
+
+    private val fileUtils = getFileUtils()
+
+    private val htmlUtils = getHtmlUtils()
+
+    init {
+        actionScope.launch {
+            nemessixPasteWebService.refresh()
+        }
+    }
+
+    override fun openUrlInBrowser(url: String) {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+            runCatching {
+                Desktop.getDesktop().browse(URI(normalizeUrl(url)))
+            }.onFailure { e ->
+                logger.warn(e) { "Failed to open url: $url" }
+                notificationManager.sendNotification(
+                    title = { it.getText("error_open_link_failed") },
+                    message = { url },
+                    messageType = MessageType.Error,
+                )
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("failed_to_open_browser") },
+                message = { url },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun getNemessixPasteWebUrl(path: String): String =
+        nemessixPasteWebService.getWebUrl(copywriter.language(), path)
+
+    override fun openEmailClient(email: String?) {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.MAIL)) {
+            email?.let {
+                val uriText = "mailto:$email"
+                val mailURI = URI(uriText)
+                Desktop.getDesktop().mail(mailURI)
+            } ?: run {
+                Desktop.getDesktop().mail()
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("cant_open_email_client") },
+                message = email?.let { email -> { email } },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun openHtml(
+        id: Long,
+        html: String,
+    ) {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+            actionScope.launch {
+                val fileName = "$id.html"
+                val filePath = userDataPathProvider.resolve(fileName, AppFileType.TEMP)
+                if (!fileUtils.existFile(filePath)) {
+                    val utf8Html = htmlUtils.ensureHtmlCharsetUtf8(html)
+                    fileUtils.writeFile(filePath) { sink ->
+                        sink.writeUtf8(utf8Html)
+                    }
+                }
+                Desktop.getDesktop().browse(filePath.toFile().toURI())
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("failed_to_open_html_pasteboard") },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun browseFile(filePath: Path) {
+        if (fileUtils.existFile(filePath)) {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
+                val desktop = Desktop.getDesktop()
+                desktop.browseFileDirectory(filePath.toFile())
+            } else {
+                if (platform.isWindows() && openFileInExplorer(filePath.toFile())) {
+                    return
+                }
+                notificationManager.sendNotification(
+                    title = { it.getText("failed_to_browse_file_pasteboard") },
+                    messageType = MessageType.Error,
+                )
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("file_not_found") },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun openColorPicker(pasteData: PasteData) {
+        pasteData.getPasteItem(ColorPasteItem::class)?.let { pasteItem ->
+            val initialColor = Color(pasteItem.color)
+            EventQueue.invokeLater {
+                val result =
+                    JColorChooser.showDialog(
+                        null,
+                        copywriter.getText("color_picker"),
+                        initialColor,
+                    )
+
+                if (result != null) {
+                    val rgbColor = result.rgb
+                    val alpha = result.alpha
+
+                    val newColor =
+                        ((alpha.toLong() and 0xFF) shl 24) or
+                            ((result.red.toLong() and 0xFF) shl 16) or
+                            ((result.green.toLong() and 0xFF) shl 8) or
+                            (result.blue.toLong() and 0xFF)
+
+                    logger.info { "Selected color: $rgbColor" }
+                    actionScope.launch {
+                        updatePasteItemHelper
+                            .updateColor(
+                                pasteData,
+                                newColor,
+                                pasteItem,
+                            ).onFailure {
+                                notificationManager.sendNotification(
+                                    title = { copywriter.getText("save_failed") },
+                                    messageType = MessageType.Error,
+                                )
+                            }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openFileInExplorer(file: File): Boolean =
+        runCatching {
+            val filePath = file.absolutePath
+            val command = listOf("explorer.exe", "/select,\"$filePath\"")
+            ProcessBuilder(command).start()
+            true
+        }.onFailure { e ->
+            logger.error(e) { "Failed to open file in explorer" }
+        }.getOrElse { false }
+
+    override fun openFile(filePath: Path) {
+        if (fileUtils.existFile(filePath)) {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                Desktop.getDesktop().open(filePath.toFile())
+            } else {
+                notificationManager.sendNotification(
+                    title = { it.getText("failed_to_open_file") },
+                    messageType = MessageType.Error,
+                )
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("file_not_found") },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun openText(pasteData: PasteData) {
+        appWindowManager.showBubbleWindow(pasteData.id)
+    }
+
+    override fun openRtf(pasteData: PasteData) {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+            actionScope.launch {
+                val fileName = "${pasteData.id}.rtf"
+                val filePath = userDataPathProvider.resolve(fileName, AppFileType.TEMP)
+                pasteData.getPasteItem(RtfPasteItem::class)?.let { rtfPasteItem ->
+                    // Rewrite on every open: the paste item may have been edited since a temp
+                    // file with the same paste-data id was first created.
+                    fileUtils.writeFile(filePath) { sink ->
+                        sink.write(DesktopRtfTypePlugin.resolveTransportBytes(rtfPasteItem))
+                    }
+                }
+                Desktop.getDesktop().browse(filePath.toFile().toURI())
+            }
+        } else {
+            notificationManager.sendNotification(
+                title = { it.getText("failed_to_open_rtf_pasteboard") },
+                messageType = MessageType.Error,
+            )
+        }
+    }
+
+    override fun openPasteData(
+        pasteData: PasteData,
+        index: Int,
+    ) {
+        pasteData.pasteAppearItem?.let { item ->
+            val pasteType = pasteData.getType()
+            when (pasteType) {
+                PasteType.TEXT_TYPE -> openText(pasteData)
+                PasteType.COLOR_TYPE -> openColorPicker(pasteData)
+                PasteType.URL_TYPE -> openUrlInBrowser((item as UrlPasteItem).url)
+                PasteType.HTML_TYPE -> appWindowManager.showBubbleWindow(pasteData.id)
+                PasteType.RTF_TYPE -> openRtf(pasteData)
+                PasteType.FILE_TYPE -> {
+                    item as PasteFiles
+                    val pathList = item.getFilePaths(userDataPathProvider)
+                    if (pathList.isNotEmpty()) {
+                        val filepath = pathList[index]
+                        if (fileUtils.canPreviewImage(filepath.extension) || filepath.isVideoFile) {
+                            openFile(filepath)
+                        } else {
+                            browseFile(filepath)
+                        }
+                    }
+                }
+                PasteType.IMAGE_TYPE -> {
+                    item as PasteFiles
+                    val pathList = item.getFilePaths(userDataPathProvider)
+                    if (pathList.isNotEmpty()) {
+                        if (pathList.size == 1) {
+                            openFile(pathList[0])
+                        } else {
+                            browseFile(pathList[index])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun jumpPrivacyAccessibility() {
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+            Desktop
+                .getDesktop()
+                .browse(URI("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"))
+        }
+    }
+}

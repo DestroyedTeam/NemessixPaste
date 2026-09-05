@@ -1,0 +1,388 @@
+package com.destroyedteam.nemessixpaste.net
+
+import com.destroyedteam.nemessixpaste.app.AppInfo
+import com.destroyedteam.nemessixpaste.app.AppTokenApi
+import com.destroyedteam.nemessixpaste.app.EndpointInfoFactory
+import com.destroyedteam.nemessixpaste.app.TestAppTokenService
+import com.destroyedteam.nemessixpaste.config.CommonConfigManager
+import com.destroyedteam.nemessixpaste.config.ReadWriteConfig
+import com.destroyedteam.nemessixpaste.config.TestAppConfig
+import com.destroyedteam.nemessixpaste.config.TestConfigManager
+import com.destroyedteam.nemessixpaste.config.TestReadWritePort
+import com.destroyedteam.nemessixpaste.db.secure.MemorySecureIO
+import com.destroyedteam.nemessixpaste.db.secure.SecureIO
+import com.destroyedteam.nemessixpaste.db.sync.HostInfo
+import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
+import com.destroyedteam.nemessixpaste.net.clientapi.FailureResult
+import com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult
+import com.destroyedteam.nemessixpaste.net.clientapi.SyncClientApi
+import com.destroyedteam.nemessixpaste.net.exception.DesktopExceptionHandler
+import com.destroyedteam.nemessixpaste.net.exception.ExceptionHandler
+import com.destroyedteam.nemessixpaste.net.plugin.ClientDecryptPlugin
+import com.destroyedteam.nemessixpaste.net.plugin.ClientEncryptPlugin
+import com.destroyedteam.nemessixpaste.net.plugin.ServerDecryptionPluginFactory
+import com.destroyedteam.nemessixpaste.net.plugin.ServerEncryptPluginFactory
+import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
+import com.destroyedteam.nemessixpaste.net.routing.TestSyncRoutingApi
+import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.secure.GeneralSecureStore
+import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
+import com.destroyedteam.nemessixpaste.secure.SecureStore
+import com.destroyedteam.nemessixpaste.sync.PendingKeyExchangeStore
+import com.destroyedteam.nemessixpaste.test.IntegrationTest
+import com.destroyedteam.nemessixpaste.utils.CryptographyUtils.generateSecureKeyPair
+import com.destroyedteam.nemessixpaste.utils.DesktopDeviceUtils
+import com.destroyedteam.nemessixpaste.utils.DeviceUtils
+import com.destroyedteam.nemessixpaste.utils.HostAndPort
+import com.destroyedteam.nemessixpaste.utils.buildUrl
+import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
+import io.ktor.server.netty.*
+import io.ktor.util.reflect.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.koin.core.context.GlobalContext
+import org.koin.core.qualifier.named
+import org.koin.dsl.module
+import org.koin.test.KoinTest
+import org.koin.test.inject
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+@IntegrationTest
+class SyncTest : KoinTest {
+
+    private val appTokenApi by inject<AppTokenApi>()
+
+    private val endpointInfoFactory by inject<EndpointInfoFactory>()
+
+    private val pasteServer by inject<Server>()
+
+    private val readWritePort by inject<ReadWriteConfig<Int>>(named("readWritePort"))
+
+    private val secureKeyPairSerializer by inject<SecureKeyPairSerializer>()
+
+    private val serverSecureIO by inject<SecureIO>(named("serverSecureIO"))
+
+    private val clientSecureIO by inject<SecureIO>(named("clientSecureIO"))
+
+    private val syncClientApi by inject<SyncClientApi>()
+
+    private val pasteClient by inject<PasteClient>()
+
+    companion object {
+
+        private val serverAppInfo =
+            AppInfo(
+                appInstanceId = "server-id",
+                appVersion = "0.0.1",
+                appRevision = "1",
+                userName = "server-user",
+            )
+
+        private val clientAppInfo =
+            AppInfo(
+                appInstanceId = "client-id",
+                appVersion = "0.0.1",
+                appRevision = "1",
+                userName = "client-user",
+            )
+
+        private val serverSecureKeyPair = runBlocking { generateSecureKeyPair() }
+
+        private val clientSecureKeyPair = runBlocking { generateSecureKeyPair() }
+
+        private val platform = getPlatformUtils().platform
+
+        private val testModule =
+            module {
+                // simple component
+                single<AppInfo>(named("serverAppInfo")) { serverAppInfo }
+                single<AppInfo>(named("clientAppInfo")) { clientAppInfo }
+                single<DeviceUtils> { DesktopDeviceUtils(platform) }
+                single<EndpointInfoFactory> { EndpointInfoFactory(get(), lazy { get<Server>() }, get()) }
+                single<ReadWriteConfig<Int>>(named("readWritePort")) { TestReadWritePort() }
+
+                // net component
+                single<ExceptionHandler> { DesktopExceptionHandler() }
+                single<NetworkInterfaceService> {
+                    TestNetworkInterfaceService(
+                        testNetworkInterfaces =
+                            listOf(
+                                NetworkInterfaceInfo("eth0", 24, "192.168.1.100"),
+                                NetworkInterfaceInfo("wlan0", 24, "192.168.1.101"),
+                            ),
+                        testPreferredInterface = NetworkInterfaceInfo("eth0", 24, "192.168.1.100"),
+                    )
+                }
+                single<PasteClient> { PasteClient(get(named("clientAppInfo")), get(), get()) }
+                single<Platform> { platform }
+                single<Server> {
+                    DesktopPasteServer(
+                        get(named("readWritePort")),
+                        get(),
+                        get<ServerFactory<NettyApplicationEngine, NettyApplicationEngine.Configuration>>(),
+                        get(),
+                    )
+                }
+                single<CommonConfigManager> { TestConfigManager(TestAppConfig()) }
+                single<PendingKeyExchangeStore> { PendingKeyExchangeStore() }
+                single<SyncApi> { SyncApi }
+                single<ServerFactory<NettyApplicationEngine, NettyApplicationEngine.Configuration>> {
+                    DesktopServerFactory()
+                }
+                single<SyncInfoFactory> { SyncInfoFactory(get(named("serverAppInfo")), get()) }
+                single<ServerModule> {
+                    TestServerModule(
+                        appInfo = get(named("serverAppInfo")),
+                        appTokenApi = get(),
+                        configManager = get(),
+                        exceptionHandler = get(),
+                        networkInterfaceService = get(),
+                        pendingKeyExchangeStore = get(),
+                        secureKeyPairSerializer = get(),
+                        secureStore = get(named("serverSecureStore")),
+                        serverEncryptPluginFactory = get(),
+                        serverDecryptionPluginFactory = get(),
+                        syncApi = get(),
+                        syncInfoFactory = get(),
+                        syncRoutingApi = get(),
+                    )
+                }
+                single<SyncClientApi> { SyncClientApi(get(), get(), get(), get(named("clientSecureStore")), get()) }
+                single<SyncRoutingApi> { TestSyncRoutingApi() }
+
+                // secure component
+                single<ClientDecryptPlugin> { ClientDecryptPlugin(get(named("clientSecureStore"))) }
+                single<ClientEncryptPlugin> { ClientEncryptPlugin(get(named("clientSecureStore"))) }
+                single<SecureKeyPairSerializer> { SecureKeyPairSerializer() }
+                single<SecureStore>(named("serverSecureStore")) {
+                    GeneralSecureStore(serverSecureKeyPair, get(), get(named("serverSecureIO")))
+                }
+                single<SecureStore>(named("clientSecureStore")) {
+                    GeneralSecureStore(clientSecureKeyPair, get(), get(named("clientSecureIO")))
+                }
+                single<ServerDecryptionPluginFactory> { ServerDecryptionPluginFactory(get(named("serverSecureStore"))) }
+                single<ServerEncryptPluginFactory> { ServerEncryptPluginFactory(get(named("serverSecureStore"))) }
+
+                // io component
+                single<SecureIO>(named("serverSecureIO")) { MemorySecureIO() }
+                single<SecureIO>(named("clientSecureIO")) { MemorySecureIO() }
+
+                // ui component
+                single<AppTokenApi> { TestAppTokenService() }
+            }
+    }
+
+    @BeforeTest
+    fun setUp() {
+        GlobalContext.startKoin {
+            modules(testModule)
+        }
+    }
+
+    @AfterTest
+    fun tearDown() {
+        GlobalContext.stopKoin()
+    }
+
+    @Test
+    fun testTrustAndHeartbeat() {
+        var result =
+            runBlocking {
+                pasteServer.start()
+
+                syncClientApi.trust(
+                    serverAppInfo.appInstanceId,
+                    "localhost",
+                    appTokenApi.token.value
+                        .concatToString()
+                        .toInt(),
+                ) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            }
+
+        assertTrue(result is SuccessResult)
+
+        assertTrue(
+            runBlocking {
+                serverSecureIO.existCryptPublicKey(clientAppInfo.appInstanceId)
+            },
+        )
+        assertTrue(
+            runBlocking {
+                clientSecureIO.existCryptPublicKey(serverAppInfo.appInstanceId)
+            },
+        )
+        assertContentEquals(
+            runBlocking {
+                serverSecureIO.serializedPublicKey(clientAppInfo.appInstanceId)
+            },
+            runBlocking {
+                secureKeyPairSerializer.encodeCryptPublicKey(clientSecureKeyPair.cryptKeyPair.publicKey)
+            },
+        )
+        assertContentEquals(
+            runBlocking {
+                clientSecureIO.serializedPublicKey(serverAppInfo.appInstanceId)
+            },
+            runBlocking {
+                secureKeyPairSerializer.encodeCryptPublicKey(serverSecureKeyPair.cryptKeyPair.publicKey)
+            },
+        )
+
+        result =
+            runBlocking {
+                syncClientApi.heartbeat(targetAppInstanceId = serverAppInfo.appInstanceId) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            }
+
+        assertTrue(result is SuccessResult)
+
+        result =
+            runBlocking {
+                val syncInfo =
+                    SyncInfo(
+                        appInfo = clientAppInfo,
+                        endpointInfo =
+                            endpointInfoFactory.createEndpointInfo(
+                                listOf(
+                                    HostInfo(
+                                        hostAddress = "localhost",
+                                        networkPrefixLength = 24,
+                                    ),
+                                ),
+                            ),
+                    )
+
+                syncClientApi.heartbeat(
+                    syncInfo = syncInfo,
+                    targetAppInstanceId = serverAppInfo.appInstanceId,
+                ) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            }
+
+        assertTrue(result is SuccessResult)
+
+        runBlocking { pasteServer.stop() }
+    }
+
+    private suspend fun exchangeAndAwaitPending(exchangeGeneration: Long) {
+        val exchangeResult =
+            syncClientApi.exchangeKeys(serverAppInfo.appInstanceId, exchangeGeneration) {
+                buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+            }
+        assertTrue(exchangeResult is SuccessResult)
+
+        // The exchange parks one token-refresh count and one pending verifier
+        // on the responder (both updated asynchronously).
+        withTimeout(5.seconds) {
+            appTokenApi.refresh.first { it }
+            appTokenApi.pendingVerifiers.first { clientAppInfo.appInstanceId in it }
+        }
+    }
+
+    @Test
+    fun testV2ExchangeCancelReleasesPendingExchange() {
+        runBlocking {
+            pasteServer.start()
+
+            exchangeAndAwaitPending(exchangeGeneration = 1000L)
+
+            val cancelResult =
+                syncClientApi.trustV2Cancel(1000L) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            assertTrue(cancelResult is SuccessResult)
+
+            // Cancel funnels through the unified release path: the verifier is
+            // removed and the refresh count drains back to zero (#4684).
+            withTimeout(5.seconds) {
+                appTokenApi.refresh.first { !it }
+                appTokenApi.pendingVerifiers.first { it.isEmpty() }
+            }
+
+            // The pending exchange was consumed, so a late confirm cannot match.
+            val confirmResult =
+                syncClientApi.trustV2Confirm(serverAppInfo.appInstanceId, "localhost") {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            assertTrue(confirmResult is FailureResult)
+
+            pasteServer.stop()
+        }
+    }
+
+    @Test
+    fun testV2StaleCancelDoesNotReleaseNewerExchange() {
+        runBlocking {
+            pasteServer.start()
+
+            exchangeAndAwaitPending(exchangeGeneration = 1000L)
+
+            // A second exchange supersedes the first entry under a distinct
+            // client-generated generation.
+            exchangeAndAwaitPending(exchangeGeneration = 2000L)
+
+            // The stale cancel names the superseded exchange: the responder
+            // must keep the current one alive.
+            val staleCancel =
+                syncClientApi.trustV2Cancel(1000L) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            assertTrue(staleCancel is SuccessResult)
+            delay(200.milliseconds)
+            assertTrue(appTokenApi.refresh.value)
+            assertTrue(clientAppInfo.appInstanceId in appTokenApi.pendingVerifiers.value)
+
+            // Cancelling the current generation releases it.
+            val currentCancel =
+                syncClientApi.trustV2Cancel(2000L) {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                }
+            assertTrue(currentCancel is SuccessResult)
+            withTimeout(5.seconds) {
+                appTokenApi.refresh.first { !it }
+                appTokenApi.pendingVerifiers.first { it.isEmpty() }
+            }
+
+            pasteServer.stop()
+        }
+    }
+
+    @Test
+    fun testV2CancelWithoutGenerationHeaderKeepsLegacySemantics() {
+        runBlocking {
+            pasteServer.start()
+
+            exchangeAndAwaitPending(exchangeGeneration = 1000L)
+
+            // Older extension versions without the generation header keep the
+            // original unconditional-release behaviour.
+            pasteClient.post(
+                "",
+                typeInfo<String>(),
+                urlBuilder = {
+                    buildUrl(HostAndPort("localhost", readWritePort.getValue()))
+                    buildUrl("sync", "trust", "v2", "cancel")
+                },
+            )
+
+            withTimeout(5.seconds) {
+                appTokenApi.refresh.first { !it }
+                appTokenApi.pendingVerifiers.first { it.isEmpty() }
+            }
+
+            pasteServer.stop()
+        }
+    }
+}

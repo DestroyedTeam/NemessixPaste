@@ -63,7 +63,7 @@ jobs:
         run: |
           REVISION=$(git rev-list --count HEAD)
           echo "REVISION=$REVISION" >> "$GITHUB_ENV"
-          echo -e "\nrevision=$REVISION" >> app/src/desktopMain/resources/crosspaste-version.properties
+          echo -e "\nrevision=$REVISION" >> app/src/desktopMain/resources/nemessixpaste-version.properties
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -117,7 +117,7 @@ jobs:
 
       - name: Build CLI binaries (Linux targets)
         run: |
-          VERSION=$(grep '^version=' app/src/desktopMain/resources/crosspaste-version.properties | cut -d= -f2)
+          VERSION=$(grep '^version=' app/src/desktopMain/resources/nemessixpaste-version.properties | cut -d= -f2)
           ./gradlew :cli:assembleDistLinuxX64 :cli:assembleDistLinuxArm64 "-PcliVersion=${VERSION}.${REVISION}"
 
       - name: Prepare OpenSSL libcrypto jars

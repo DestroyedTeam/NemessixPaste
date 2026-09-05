@@ -1,0 +1,17 @@
+package com.destroyedteam.nemessixpaste.headless
+
+import com.destroyedteam.nemessixpaste.app.AppTokenService
+import io.github.oshai.kotlinlogging.KotlinLogging
+
+class HeadlessAppTokenService : AppTokenService() {
+
+    private val logger = KotlinLogging.logger {}
+
+    override fun preShowToken() {
+        logger.info { "Token: ${token.value.concatToString()}" }
+    }
+
+    override fun preShowPairingCode() {
+        logger.info { "Show pairing code requested" }
+    }
+}

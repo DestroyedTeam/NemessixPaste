@@ -16,7 +16,7 @@ versionProperties.load(
     FileReader(
         project.projectDir
             .toPath()
-            .resolve("src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile(),
     ),
 )
@@ -337,7 +337,7 @@ tasks.withType<ComposeHotRun>().configureEach {
 // product group moves to the fork-owned identity. It is an internal source API,
 // not an installed application identifier.
 compose.resources {
-    packageOfResClass = "com.crosspaste.app.generated.resources"
+    packageOfResClass = "com.destroyedteam.nemessixpaste.app.generated.resources"
 }
 
 compose.desktop {
@@ -352,7 +352,7 @@ compose.desktop {
             configurationFiles.from("compose-desktop.pro")
         }
 
-        mainClass = "com.crosspaste.CrossPaste"
+        mainClass = "com.destroyedteam.nemessixpaste.NemessixPaste"
 
         if (os.isMacOsX || buildFullPlatform) {
             if (!buildFullPlatform) {
@@ -614,7 +614,7 @@ tasks.withType<Test> {
     useJUnitPlatform {
         // Fast tier by default: suites tagged @IntegrationTest (real processes,
         // full handshakes, wall-clock timing) only run with -PintegrationTests,
-        // which release/beta CI builds pass. See com.crosspaste.test.IntegrationTest.
+        // which release/beta CI builds pass. See com.destroyedteam.nemessixpaste.test.IntegrationTest.
         if (!providers.gradleProperty("integrationTests").isPresent) {
             excludeTags("integration")
         }
@@ -768,19 +768,19 @@ tasks.register("prepareOpenSslLibs") {
 // Development-run parity with packaged builds: development runs (`app:run`,
 // `desktopRun`, every hot-reload entry point) stage the current platform's
 // pinned libcrypto first — JBR-style automatic download — and point the run
-// JVM at it through the crosspaste.libcrypto.path override, so pairing v3
+// JVM at it through the nemessixpaste.libcrypto.path override, so pairing v3
 // works in development without a system OpenSSL. The same current-platform
 // staging task is also reused below by macOS Compose native packaging. Only
 // DEVELOPMENT run tasks receive the override; `-PappEnv=PRODUCTION` or BETA
 // resolves the bundled library and ignores overrides. An explicit override —
-// `-Dcrosspaste.libcrypto.path=...` on the Gradle invocation, or
-// CROSSPASTE_LIBCRYPTO_PATH in the environment — wins for development runs and
+// `-Dnemessixpaste.libcrypto.path=...` on the Gradle invocation, or
+// NEMESSIXPASTE_LIBCRYPTO_PATH in the environment — wins for development runs and
 // skips the download entirely, so an offline machine with its own libcrypto
 // still starts.
 val devRunAppEnv: String = project.findProperty("appEnv")?.toString() ?: "DEVELOPMENT"
-val devLibcryptoPropertyOverride: String? = System.getProperty("crosspaste.libcrypto.path")
+val devLibcryptoPropertyOverride: String? = System.getProperty("nemessixpaste.libcrypto.path")
 val devLibcryptoOverridden: Boolean =
-    devLibcryptoPropertyOverride != null || System.getenv("CROSSPASTE_LIBCRYPTO_PATH") != null
+    devLibcryptoPropertyOverride != null || System.getenv("NEMESSIXPASTE_LIBCRYPTO_PATH") != null
 
 // Lazy so openssl.yaml is only parsed when a development run task is actually
 // configured, never for tests or unrelated builds; null on platforms
@@ -840,19 +840,19 @@ fun JavaExec.wireDevLibcrypto() {
         // An environment variable reaches the child process on its own; a
         // Gradle -D property does not, so forward it (app-side priority stays
         // property > environment > platform candidates).
-        devLibcryptoPropertyOverride?.let { systemProperty("crosspaste.libcrypto.path", it) }
+        devLibcryptoPropertyOverride?.let { systemProperty("nemessixpaste.libcrypto.path", it) }
         return
     }
     val libFile = devOpenSslLibFile
     if (libFile == null) {
         logger.warn(
             "openssl.yaml defines no libcrypto binary for this platform; pairing v3 needs " +
-                "a system OpenSSL 3 or a crosspaste.libcrypto.path override to load.",
+                "a system OpenSSL 3 or a nemessixpaste.libcrypto.path override to load.",
         )
         return
     }
     dependsOn(prepareDevOpenSslLib)
-    systemProperty("crosspaste.libcrypto.path", libFile.absolutePath)
+    systemProperty("nemessixpaste.libcrypto.path", libFile.absolutePath)
 }
 
 tasks.withType<JavaExec>().configureEach {

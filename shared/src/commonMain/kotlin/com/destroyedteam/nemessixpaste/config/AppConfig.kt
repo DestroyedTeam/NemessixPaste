@@ -1,0 +1,89 @@
+package com.destroyedteam.nemessixpaste.config
+
+interface AppConfig {
+    val language: String
+    val font: String
+    val isFollowSystemTheme: Boolean
+    val isDarkTheme: Boolean
+    val port: Int
+    val enableEncryptSync: Boolean
+    val enableExpirationCleanup: Boolean
+    val imageCleanTimeIndex: Int
+    val fileCleanTimeIndex: Int
+    val enableThresholdCleanup: Boolean
+
+    // MB
+    val maxStorage: Long
+    val cleanupPercentage: Int
+    val enableDiscovery: Boolean
+    val blacklist: String
+    val enableSkipPreLaunchPasteboardContent: Boolean
+    val lastPasteboardChangeCount: Int
+    val enablePasteboardListening: Boolean
+
+    // MB
+    val maxBackupFileSize: Long
+    val enabledSyncFileSizeLimit: Boolean
+    val maxSyncFileSize: Long
+
+    // Always-on limit for non-file paste items (text/html/rtf/url/color);
+    // file and image pastes are governed by maxSyncFileSize instead. MB
+    val maxNonFilePasteSize: Long
+    val useDefaultStoragePath: Boolean
+    val storagePath: String
+    val enableSoundEffect: Boolean
+
+    // Fetch favicon and Open Graph metadata (title/preview image) for copied
+    // URLs; disabling avoids any background network request to the copied link
+    val enableUrlPreview: Boolean
+    val pastePrimaryTypeOnly: Boolean
+    val useNetworkInterfaces: String
+
+    // Sync content type controls
+    val enableSyncText: Boolean
+    val enableSyncUrl: Boolean
+    val enableSyncHtml: Boolean
+    val enableSyncRtf: Boolean
+    val enableSyncImage: Boolean
+    val enableSyncFile: Boolean
+    val enableSyncColor: Boolean
+    val enableRemoteShowPairingCode: Boolean
+
+    fun copy(
+        key: String,
+        value: Any,
+    ): AppConfig
+
+    companion object {
+        // For compatibility with different storage implementations
+        // it is convenient to read the correct configuration from the storage
+        fun toBoolean(any: Any): Boolean =
+            when (any) {
+                is Boolean -> any
+                is String -> any.toBoolean()
+                is Int -> any != 0
+                is Long -> any != 0L
+                else -> false
+            }
+
+        fun toInt(any: Any): Int =
+            when (any) {
+                is Int -> any
+                is String -> any.toIntOrNull() ?: 0
+                is Boolean -> if (any) 1 else 0
+                is Long -> any.toInt()
+                else -> 0
+            }
+
+        fun toLong(any: Any): Long =
+            when (any) {
+                is Long -> any
+                is String -> any.toLongOrNull() ?: 0L
+                is Boolean -> if (any) 1L else 0L
+                is Int -> any.toLong()
+                else -> 0L
+            }
+
+        fun toString(any: Any): String = any.toString()
+    }
+}

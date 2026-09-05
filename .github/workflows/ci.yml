@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  product-identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify product identity, compatibility boundary and license copies
+        run: python3 scripts/check-product-identity.py
+      - name: Verify release isolation
+        run: bash .github/scripts/check-fork-release-isolation.sh
+
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5

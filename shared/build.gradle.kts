@@ -9,7 +9,7 @@ versionProperties.load(
         project.projectDir
             .toPath()
             .parent
-            .resolve("app/src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("app/src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile(),
     ),
 )
@@ -27,7 +27,7 @@ plugins {
 sqldelight {
     databases {
         create("Database") {
-            packageName = "com.crosspaste"
+            packageName = "com.destroyedteam.nemessixpaste"
             dialect("app.cash.sqldelight:sqlite-3-25-dialect:${libs.versions.sqldelight.get()}")
         }
     }

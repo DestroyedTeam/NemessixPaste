@@ -1,0 +1,44 @@
+package com.destroyedteam.nemessixpaste.path
+
+import com.destroyedteam.nemessixpaste.app.AppFileType
+import com.destroyedteam.nemessixpaste.exception.PasteException
+import com.destroyedteam.nemessixpaste.exception.StandardErrorCode
+import com.destroyedteam.nemessixpaste.utils.FileUtils
+import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import okio.Path
+
+interface PathProvider {
+
+    val fileUtils: FileUtils get() = getFileUtils()
+
+    fun resolve(
+        fileName: String? = null,
+        appFileType: AppFileType,
+    ): Path
+
+    fun resolve(
+        basePath: Path,
+        path: String,
+        autoCreate: Boolean = true,
+        isFile: Boolean = false,
+    ): Path {
+        val newPath = basePath.resolve(path)
+        if (autoCreate) {
+            if (isFile) {
+                newPath.parent?.let { autoCreateDir(it) }
+            } else {
+                autoCreateDir(newPath)
+            }
+        }
+        return newPath
+    }
+
+    fun autoCreateDir(path: Path) {
+        if (fileUtils.createDir(path).isFailure) {
+            throw PasteException(
+                StandardErrorCode.CANT_CREATE_DIR.toErrorCode(),
+                "Failed to create directory: $path",
+            )
+        }
+    }
+}

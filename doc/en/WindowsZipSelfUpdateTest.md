@@ -70,7 +70,7 @@ You only need **one** build to validate the whole download → verify → replac
 restart mechanism: extract a copy of it as the "old" app, and serve the *same* zip
 as the "new" release with a higher advertised version. (To also confirm the version
 *label* changes, build a second zip with a bumped
-`app/src/desktopMain/resources/crosspaste-version.properties` — see the note at the
+`app/src/desktopMain/resources/nemessixpaste-version.properties` — see the note at the
 end.)
 
 ### 1. Build a signed BETA Windows zip

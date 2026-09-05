@@ -182,7 +182,15 @@ export function AboutView({ onBack }: Props) {
           {/* Footer */}
           <p className="text-center text-[10px] text-m3-outline py-2">
             NemessixPaste by DestroyedTeam
-            <br />Based on CrossPaste · AGPL-3.0
+            <br />Based on CrossPaste · AGPL-3.0 · © 2024 Compile Future
+            <br />
+            <button className="underline py-1" onClick={() => openUrl(chrome.runtime.getURL("legal/UPSTREAM_NOTICES.md"))}>
+              Source notices
+            </button>
+            {" · "}
+            <button className="underline py-1" onClick={() => openUrl(chrome.runtime.getURL("legal/LICENSE.txt"))}>
+              License · No warranty
+            </button>
           </p>
         </div>
       </div>
