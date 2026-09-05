@@ -27,7 +27,12 @@ import com.crosspaste.ui.theme.AppUISize.xxxxLarge
 import org.koin.compose.koinInject
 
 @Composable
-fun PasteboardSettingsContentView(extContent: @Composable () -> Unit = {}) {
+fun PasteboardSettingsContentView(
+    modifier: Modifier = Modifier,
+    leadingContent: @Composable (() -> Unit)? = null,
+    afterListeningContent: @Composable (() -> Unit)? = null,
+    extContent: @Composable () -> Unit = {},
+) {
     val configManager = koinInject<CommonConfigManager>()
     val pasteboardService = koinInject<PasteboardService>()
     val themeExt = LocalThemeExtState.current
@@ -35,9 +40,13 @@ fun PasteboardSettingsContentView(extContent: @Composable () -> Unit = {}) {
     val config by configManager.config.collectAsState()
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
+        leadingContent?.let { content ->
+            item { content() }
+        }
         item {
             SettingSectionCard {
                 SettingListSwitchItem(
@@ -46,6 +55,10 @@ fun PasteboardSettingsContentView(extContent: @Composable () -> Unit = {}) {
                     checked = config.enablePasteboardListening,
                 ) {
                     pasteboardService.toggle()
+                }
+                afterListeningContent?.let { content ->
+                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    content()
                 }
                 HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(

@@ -77,6 +77,7 @@ data class WindowInfo(
     val show: Boolean,
     val state: WindowState,
     val trigger: WindowTrigger,
+    val presentationId: Long = 0L,
 )
 
 abstract class DesktopAppWindowManager(
@@ -184,15 +185,17 @@ abstract class DesktopAppWindowManager(
     }
 
     fun showMainWindow(windowTrigger: WindowTrigger) {
-        // Re-clamp on every show: resolution, scale, taskbar size or the active
-        // display may have changed since the last one. Only the size is updated,
-        // so a position the user dragged the window to is preserved.
-        _mainWindowInfo.value.state.size = appSize.getClampedMainWindowSize()
-        _mainWindowInfo.value =
-            _mainWindowInfo.value.copy(
+        // Route-aware sizing is applied by MainWindow. Incrementing the presentation identity on
+        // every request makes that effect run even when the window was already visible and its
+        // route did not change. Do not write the legacy main-window size here: doing so briefly
+        // collapses (and can leave) the resizable Settings workspace at 600 x 700.
+        _mainWindowInfo.update { current ->
+            current.copy(
                 show = true,
                 trigger = windowTrigger,
+                presentationId = current.presentationId + 1L,
             )
+        }
         mainCoroutineDispatcher.launch {
             // AWT-level bring-to-front handles the already-visible case via the JVM's
             // platform window APIs; focusMainWindow then runs the platform-specific
@@ -267,12 +270,14 @@ abstract class DesktopAppWindowManager(
             dismissSearchWindow()
         } else {
             saveCurrentActiveAppInfo()
-            _searchWindowInfo.value =
-                _searchWindowInfo.value.copy(
+            _searchWindowInfo.update { current ->
+                current.copy(
                     show = true,
                     state = appSize.getSearchWindowState(false),
                     trigger = windowTrigger,
+                    presentationId = current.presentationId + 1L,
                 )
+            }
         }
     }
 
@@ -283,6 +288,11 @@ abstract class DesktopAppWindowManager(
                 show = true,
                 state = state,
                 trigger = windowTrigger,
+                // A visible preview can be claimed without a false visibility frame, and a rapid
+                // hide -> show pair can be conflated by StateFlow/Compose. Give every interactive
+                // presentation its own identity so focus/session effects cannot reuse a retired
+                // native generation merely because the final show/trigger values are unchanged.
+                presentationId = current.presentationId + 1L,
             )
         }
     }
@@ -294,6 +304,14 @@ abstract class DesktopAppWindowManager(
                 show = true,
                 state = state,
                 trigger = if (current.show) current.trigger else WindowTrigger.PREVIEW,
+                // Repeated preview refreshes must not replace an interactive session. A preview
+                // opened from hidden state still gets an identity so its own lifecycle is isolated.
+                presentationId =
+                    if (current.show) {
+                        current.presentationId
+                    } else {
+                        current.presentationId + 1L
+                    },
             )
         }
     }

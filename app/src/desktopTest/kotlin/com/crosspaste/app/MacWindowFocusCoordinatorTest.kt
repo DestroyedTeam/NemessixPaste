@@ -1,6 +1,7 @@
 package com.crosspaste.app
 
 import com.crosspaste.paste.PasteboardCommit
+import com.crosspaste.platform.macos.MacCapturedFocusTarget
 import com.crosspaste.platform.macos.MacSearchPasteStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -629,6 +630,7 @@ class MacWindowFocusCoordinatorTest {
                         size = 2,
                         generation = TEST_GENERATION,
                         isGenerationCurrent = { true },
+                        isPasteTargetReady = { true },
                         preparePaste = { index, commit ->
                             assertTrue(commit.publish { prepared += index })
                             true
@@ -669,6 +671,38 @@ class MacWindowFocusCoordinatorTest {
         }
 
     @Test
+    fun `missing captured target fails before clipboard publication and requests recovery`() =
+        runBlocking {
+            var prepared = false
+            var injected = false
+            var recoveryRequested = false
+
+            val pasted =
+                runGenerationOwnedPasteSequence(
+                    size = 1,
+                    generation = TEST_GENERATION,
+                    isGenerationCurrent = { true },
+                    isPasteTargetReady = { false },
+                    preparePaste = { _, commit ->
+                        prepared = commit.publish {}
+                        true
+                    },
+                    pasteboardCommit = PasteboardCommit.IMMEDIATE,
+                    restoreWithoutPaste = { recoveryRequested = true },
+                    injectPreparedPaste = {
+                        injected = true
+                        true
+                    },
+                    waitBetweenPastes = {},
+                )
+
+            assertEquals(0, pasted)
+            assertFalse(prepared, "target readiness must be proven before any clipboard write")
+            assertFalse(injected)
+            assertTrue(recoveryRequested)
+        }
+
+    @Test
     fun `target change after stabilization stops before next clipboard payload`() =
         runBlocking {
             val prepared = mutableListOf<Int>()
@@ -680,6 +714,7 @@ class MacWindowFocusCoordinatorTest {
                     size = 2,
                     generation = TEST_GENERATION,
                     isGenerationCurrent = { true },
+                    isPasteTargetReady = { true },
                     preparePaste = { index, commit ->
                         commit.publish { prepared += index }
                     },
@@ -723,6 +758,7 @@ class MacWindowFocusCoordinatorTest {
                     size = 2,
                     generation = TEST_GENERATION,
                     isGenerationCurrent = { currentGeneration.get() == TEST_GENERATION },
+                    isPasteTargetReady = { true },
                     preparePaste = { index, guard ->
                         guard.publish { prepared += index }
                     },
@@ -753,6 +789,7 @@ class MacWindowFocusCoordinatorTest {
                         size = 2,
                         generation = TEST_GENERATION,
                         isGenerationCurrent = { true },
+                        isPasteTargetReady = { true },
                         preparePaste = { index, commit ->
                             commit.publish { prepared += index }
                         },
@@ -798,6 +835,7 @@ class MacWindowFocusCoordinatorTest {
                         size = 1,
                         generation = TEST_GENERATION,
                         isGenerationCurrent = { currentGeneration.get() == TEST_GENERATION },
+                        isPasteTargetReady = { true },
                         preparePaste = { index, guard ->
                             producerStarted.complete(Unit)
                             releaseProducer.await()
@@ -1038,6 +1076,150 @@ class MacWindowFocusCoordinatorTest {
         )
     }
 
+    @Test
+    fun `captured target is bound to one recall generation and released exactly once`() {
+        val releases = Collections.synchronizedList(mutableListOf<Long>())
+        val binds = Collections.synchronizedList(mutableListOf<Pair<Long, Long>>())
+        val store =
+            MacCapturedFocusTargetStore(
+                bindNative = { token, generation ->
+                    binds += token to generation
+                    true
+                },
+                releaseNative = { token ->
+                    releases += token
+                    true
+                },
+            )
+        val target = capturedTarget(token = 7L)
+
+        store.replace(target)
+        assertEquals(target, store.bind(TEST_GENERATION))
+        assertEquals(target, store.bind(TEST_GENERATION), "same-generation bind is idempotent")
+        assertEquals(target, store.bind(NEW_GENERATION), "newer recall atomically supersedes A")
+        assertNull(store.bind(TEST_GENERATION), "stale A cannot reclaim B's exact target")
+        assertEquals(listOf(7L to TEST_GENERATION, 7L to NEW_GENERATION), binds)
+
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(12)
+        repeat(12) {
+            Thread {
+                start.await()
+                store.releaseGeneration(NEW_GENERATION)
+                done.countDown()
+            }.start()
+        }
+        start.countDown()
+        assertTrue(done.await(TEST_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS))
+        assertEquals(listOf(7L), releases)
+        assertFalse(store.releaseAll())
+    }
+
+    @Test
+    fun `new capture releases the replaced native lease without touching its successor`() {
+        val releases = mutableListOf<Long>()
+        val store =
+            MacCapturedFocusTargetStore(
+                bindNative = { _, _ -> true },
+                releaseNative = { token ->
+                    releases += token
+                    true
+                },
+            )
+
+        store.replace(capturedTarget(token = 11L))
+        assertNotNull(store.bind(TEST_GENERATION))
+        store.replace(capturedTarget(token = 12L))
+
+        assertEquals(listOf(11L), releases)
+        assertEquals(0L, store.generation())
+        assertNotNull(store.bind(NEW_GENERATION))
+        assertTrue(store.releaseGeneration(NEW_GENERATION))
+        assertEquals(listOf(11L, 12L), releases)
+    }
+
+    @Test
+    fun `failed native bind releases rejected capture and leaves no stale metadata`() {
+        val releases = mutableListOf<Long>()
+        val store =
+            MacCapturedFocusTargetStore(
+                bindNative = { _, _ -> false },
+                releaseNative = { token ->
+                    releases += token
+                    true
+                },
+            )
+
+        store.replace(capturedTarget(token = 19L))
+        assertNull(store.bind(TEST_GENERATION))
+        assertEquals(listOf(19L), releases)
+        assertNull(store.target(TEST_GENERATION))
+        assertFalse(store.releaseAll())
+    }
+
+    @Test
+    fun `null capture clears prior lease and cannot rebind stale application`() {
+        val releases = mutableListOf<Long>()
+        val store =
+            MacCapturedFocusTargetStore(
+                bindNative = { _, _ -> true },
+                releaseNative = { token ->
+                    releases += token
+                    true
+                },
+            )
+        store.replace(capturedTarget(token = 23L))
+        assertNotNull(store.bind(TEST_GENERATION))
+
+        val failedCapture = store.beginCapture()
+        assertEquals(listOf(23L), releases, "a new attempt fail-closes the previous lease immediately")
+        assertTrue(store.completeCapture(failedCapture, null))
+        assertNull(store.bind(NEW_GENERATION))
+        assertNull(store.target(TEST_GENERATION))
+        assertEquals(0L, store.generation())
+    }
+
+    @Test
+    fun `capture completing after terminal generation is released without installation`() {
+        val releases = mutableListOf<Long>()
+        val store =
+            MacCapturedFocusTargetStore(
+                bindNative = { _, _ -> true },
+                releaseNative = { token ->
+                    releases += token
+                    true
+                },
+            )
+        val pending = store.beginCapture()
+        assertNull(store.bind(TEST_GENERATION))
+        assertTrue(store.releaseGeneration(TEST_GENERATION))
+
+        assertFalse(store.completeCapture(pending, capturedTarget(token = 29L)))
+        assertEquals(listOf(29L), releases)
+        assertNull(store.target(TEST_GENERATION))
+        assertFalse(store.releaseAll())
+    }
+
+    @Test
+    fun `capture timeout preserves pending lease for a later action retry`() =
+        runBlocking {
+            val releases = mutableListOf<Long>()
+            val store =
+                MacCapturedFocusTargetStore(
+                    bindNative = { _, _ -> true },
+                    releaseNative = { token -> releases.add(token) },
+                )
+            val pending = store.beginCapture()
+            assertNull(store.awaitAndBind(TEST_GENERATION, timeoutMillis = 1L))
+            assertTrue(releases.isEmpty())
+
+            val target = capturedTarget(token = 31L)
+            assertTrue(store.completeCapture(pending, target))
+            assertEquals(target, store.awaitAndBind(TEST_GENERATION, timeoutMillis = 1L))
+            assertTrue(store.releaseGeneration(TEST_GENERATION))
+            assertEquals(listOf(31L), releases)
+        }
+
     private fun createCoordinator(clock: FakeClock): MacWindowFocusCoordinator =
         MacWindowFocusCoordinator(
             firstReadyTimeoutMillis = FIRST_READY_TIMEOUT_MILLIS,
@@ -1056,6 +1238,16 @@ class MacWindowFocusCoordinatorTest {
             readyPollMillis = READY_POLL_MILLIS,
             retryDelayMillis = RETRY_DELAY_MILLIS,
             nativeRequestDispatcher = Dispatchers.IO,
+        )
+
+    private fun capturedTarget(token: Long): MacCapturedFocusTarget =
+        MacCapturedFocusTarget(
+            version = MacCapturedFocusTarget.CURRENT_VERSION,
+            token = token,
+            processIdentifier = 1234L,
+            bundleIdentifier = "com.example.target",
+            localizedName = "Target",
+            windowIdentifier = "ax-window:1234:$token",
         )
 
     private class FakeClock {

@@ -1,12 +1,41 @@
 package com.crosspaste.ui.paste.side.preview
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Content_paste
 import com.crosspaste.paste.PasteState
 import com.crosspaste.paste.PasteType
 import com.crosspaste.ui.paste.PasteDataScope
+import com.crosspaste.ui.paste.side.LocalSidePasteCardSelected
+import com.crosspaste.ui.search.side.LocalShelfRuntimeTarget
+import com.crosspaste.ui.search.side.shelfRuntimeTag
+import com.crosspaste.ui.theme.AppUIColors
+
+private val EXPENSIVE_SIDE_PREVIEW_TYPES =
+    setOf(
+        PasteType.URL_TYPE,
+        PasteType.HTML_TYPE,
+        PasteType.RTF_TYPE,
+        PasteType.IMAGE_TYPE,
+        PasteType.FILE_TYPE,
+    )
+
+internal fun shouldComposeExpensiveSidePreview(
+    pasteType: PasteType,
+    isSearchWindowVisible: Boolean,
+    isScrolling: Boolean,
+    isCurrentItemVisible: Boolean,
+    isSelected: Boolean,
+): Boolean =
+    pasteType !in EXPENSIVE_SIDE_PREVIEW_TYPES ||
+        (isSearchWindowVisible && !isScrolling && isCurrentItemVisible && isSelected)
 
 @Composable
 fun PasteDataScope.SidePreviewView(
@@ -16,28 +45,65 @@ fun PasteDataScope.SidePreviewView(
     isScrolling: Boolean,
     isCurrentItemVisible: Boolean,
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    val runtimeTarget = LocalShelfRuntimeTarget.current
+    val isSelected = LocalSidePasteCardSelected.current
+    Box(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .testTag(shelfRuntimeTag("preview", runtimeTarget)),
+    ) {
         if (pasteData.pasteState == PasteState.LOADING) {
             PreSidePreviewView()
         } else {
-            when (pasteData.getType()) {
-                PasteType.TEXT_TYPE -> TextSidePreviewView()
-                PasteType.COLOR_TYPE -> ColorSidePreviewView()
-                PasteType.URL_TYPE -> UrlSidePreviewView()
-                PasteType.HTML_TYPE -> HtmlSidePreviewView()
-                PasteType.RTF_TYPE -> RtfSidePreviewView()
-                PasteType.IMAGE_TYPE ->
-                    ImageSidePreviewView(
-                        isSearchWindowVisible = isSearchWindowVisible,
-                        isScrolling = isScrolling,
-                        isCurrentItemVisible = isCurrentItemVisible,
-                    )
-                PasteType.FILE_TYPE -> FilesSidePreviewView()
+            val pasteType = pasteData.getType()
+            if (
+                !shouldComposeExpensiveSidePreview(
+                    pasteType = pasteType,
+                    isSearchWindowVisible = isSearchWindowVisible,
+                    isScrolling = isScrolling,
+                    isCurrentItemVisible = isCurrentItemVisible,
+                    isSelected = isSelected,
+                )
+            ) {
+                DeferredSidePreviewView()
+            } else {
+                when (pasteType) {
+                    PasteType.TEXT_TYPE -> TextSidePreviewView()
+                    PasteType.COLOR_TYPE -> ColorSidePreviewView()
+                    PasteType.URL_TYPE -> UrlSidePreviewView()
+                    PasteType.HTML_TYPE -> HtmlSidePreviewView()
+                    PasteType.RTF_TYPE -> RtfSidePreviewView()
+                    PasteType.IMAGE_TYPE ->
+                        ImageSidePreviewView(
+                            isSearchWindowVisible = isSearchWindowVisible,
+                            isScrolling = isScrolling,
+                            isCurrentItemVisible = isCurrentItemVisible,
+                        )
+                    PasteType.FILE_TYPE -> FilesSidePreviewView()
+                }
             }
         }
 
         if (showTop9) {
             Top9IndexView(index)
+        }
+    }
+}
+
+@Composable
+private fun PasteDataScope.DeferredSidePreviewView() {
+    SidePasteLayoutView {
+        Box(
+            modifier = Modifier.fillMaxSize().background(AppUIColors.searchFieldBackground),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MaterialSymbols.Rounded.Content_paste,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(0.22f),
+                tint = AppUIColors.searchSecondary.copy(alpha = 0.55f),
+            )
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +30,7 @@ import androidx.compose.material3.TooltipDefaults.rememberTooltipPositionProvide
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.navigation.compose.currentBackStackEntryAsState
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Close
 import com.composables.icons.materialsymbols.rounded.Push_pin
@@ -66,6 +70,8 @@ import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.WinDef
 import org.koin.compose.koinInject
+import java.awt.Dimension
+import kotlin.math.roundToInt
 
 // Horizontal space reserved on macOS for the system traffic light buttons.
 private val MAC_TRAFFIC_LIGHT_INSET = 78.dp
@@ -79,7 +85,13 @@ fun MainWindow(windowIcon: Painter?) {
     val appSize = koinInject<DesktopAppSize>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val configManager = koinInject<DesktopConfigManager>()
+    val copywriter = koinInject<GlobalCopywriter>()
     val platform = koinInject<Platform>()
+
+    val navController = LocalNavHostController.current
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val rootRouteName = backStackEntry?.destination?.let(::getRootRouteName)
+    val isSettingsWorkspace = isSettingsWorkspaceRoute(rootRouteName)
 
     val alwaysOnTop by appWindowManager.alwaysOnTopMainWindow.collectAsState()
     val mainWindowInfo by appWindowManager.mainWindowInfo.collectAsState()
@@ -96,6 +108,18 @@ fun MainWindow(windowIcon: Painter?) {
     val isWindows = remember { platform.isWindows() }
     var accessibilityPromptDismissed by remember { mutableStateOf(false) }
 
+    LaunchedEffect(isSettingsWorkspace, mainWindowInfo.show, mainWindowInfo.presentationId) {
+        if (mainWindowInfo.show) {
+            mainWindowInfo.state.size =
+                if (isSettingsWorkspace) {
+                    appSize.getClampedSettingsWindowSize()
+                } else {
+                    appSize.getClampedMainWindowSize()
+                }
+            mainWindowInfo.state.position = WindowPosition(Alignment.Center)
+        }
+    }
+
     Window(
         onCloseRequest = {
             appWindowManager.hideMainWindow()
@@ -105,7 +129,7 @@ fun MainWindow(windowIcon: Painter?) {
         title = appWindowManager.mainWindowTitle,
         icon = windowIcon,
         alwaysOnTop = alwaysOnTop,
-        resizable = false,
+        resizable = isSettingsWorkspace,
         // Keep native decoration on macOS so the system can draw the traffic lights;
         // Windows/Linux paint the whole title bar themselves.
         undecorated = !isMacos,
@@ -137,61 +161,137 @@ fun MainWindow(windowIcon: Painter?) {
             }
         }
 
+        val settingsWindowSize =
+            remember(isSettingsWorkspace, mainWindowInfo.show) {
+                appSize.getClampedSettingsWindowSize()
+            }
+        DisposableEffect(window, isSettingsWorkspace, settingsWindowSize) {
+            window.minimumSize =
+                if (isSettingsWorkspace) {
+                    Dimension(
+                        minOf(
+                            DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.width,
+                            settingsWindowSize.width,
+                        ).value.roundToInt(),
+                        minOf(
+                            DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.height,
+                            settingsWindowSize.height,
+                        ).value.roundToInt(),
+                    )
+                } else {
+                    Dimension(0, 0)
+                }
+            onDispose {}
+        }
+
         Column(modifier = Modifier.fillMaxWidth()) {
+            val titleBarHeight =
+                if (isSettingsWorkspace) {
+                    DesktopAppSize.SETTINGS_TITLE_BAR_HEIGHT
+                } else {
+                    appSizeValue.windowDecorationHeight
+                }
             val titleBarOuterModifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(appSizeValue.windowDecorationHeight)
+                    .height(titleBarHeight)
                     .background(AppUIColors.appBackground)
 
             // Single Row layout for all platforms.
             //   - macOS: pin only; padding(start) reserves space for the traffic lights.
             //   - Windows/Linux: pin followed by a full-height close button on the right.
             val titleBarContent: @Composable () -> Unit = {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .padding(start = if (isMacos) MAC_TRAFFIC_LIGHT_INSET else 0.dp),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    GeneralIconButton(
-                        modifier =
-                            Modifier.padding(
-                                top = medium,
-                                end = pushpinPadding,
-                            ),
-                        imageVector =
-                            if (alwaysOnTop) {
-                                MaterialSymbols.RoundedFilled.Push_pin
-                            } else {
-                                MaterialSymbols.Rounded.Push_pin
-                            },
-                        desc = "always_on_top",
-                        colors =
-                            IconButtonDefaults.iconButtonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                        buttonSize = xxLarge,
-                        iconSize = large2X,
-                        shape = tiny2XRoundedCornerShape,
-                        onClick = {
-                            appWindowManager.switchAlwaysOnTopMainWindow()
-                        },
-                    )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isSettingsWorkspace) {
+                        if (isMacos) {
+                            Text(
+                                text =
+                                    "${appWindowManager.mainWindowTitle} " +
+                                        copywriter.getText(Settings.NAME),
+                                modifier = Modifier.align(Alignment.Center),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        } else {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = medium),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(medium),
+                            ) {
+                                windowIcon?.let { icon ->
+                                    Icon(
+                                        painter = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(xxLarge),
+                                        tint = Color.Unspecified,
+                                    )
+                                }
+                                Text(
+                                    text =
+                                        "${appWindowManager.mainWindowTitle} " +
+                                            copywriter.getText(Settings.NAME),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
 
-                    if (!isMacos) {
-                        // Close is handled by the system traffic lights on macOS;
-                        // Windows/Linux paint their own close button at the top-right.
-                        TitleBarCloseButton(
-                            modifier =
-                                Modifier
-                                    .width(CLOSE_BUTTON_WIDTH)
-                                    .fillMaxHeight(),
-                            onClick = { appWindowManager.hideMainWindow() },
+                        HorizontalDivider(
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
                         )
+                    }
+
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(start = if (isMacos) MAC_TRAFFIC_LIGHT_INSET else 0.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        if (!isSettingsWorkspace) {
+                            GeneralIconButton(
+                                modifier =
+                                    Modifier.padding(
+                                        top = medium,
+                                        end = pushpinPadding,
+                                    ),
+                                imageVector =
+                                    if (alwaysOnTop) {
+                                        MaterialSymbols.RoundedFilled.Push_pin
+                                    } else {
+                                        MaterialSymbols.Rounded.Push_pin
+                                    },
+                                desc = "always_on_top",
+                                colors =
+                                    IconButtonDefaults.iconButtonColors(
+                                        containerColor = Color.Transparent,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                buttonSize = xxLarge,
+                                iconSize = large2X,
+                                shape = tiny2XRoundedCornerShape,
+                                onClick = {
+                                    appWindowManager.switchAlwaysOnTopMainWindow()
+                                },
+                            )
+                        }
+
+                        if (!isMacos) {
+                            // Close is handled by the system traffic lights on macOS;
+                            // Windows/Linux paint their own close button at the top-right.
+                            TitleBarCloseButton(
+                                modifier =
+                                    Modifier
+                                        .width(CLOSE_BUTTON_WIDTH)
+                                        .fillMaxHeight(),
+                                onClick = { appWindowManager.hideMainWindow() },
+                            )
+                        }
                     }
                 }
             }
@@ -211,9 +311,11 @@ fun MainWindow(windowIcon: Painter?) {
             }
 
             MainWindowContext(mainWindowInfo) {
-                CrossPasteMainWindowContent()
+                CrossPasteMainWindowContent(isSettingsWorkspace)
                 val accessibilityDialogShowing =
                     isMacos &&
+                        !isSettingsWorkspace &&
+                        config.showGrantAccessibility &&
                         !appLaunchState.accessibilityPermissions &&
                         !accessibilityPromptDismissed
                 if (accessibilityDialogShowing) {

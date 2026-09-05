@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,6 +19,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
 import coil3.ImageLoader
 import coil3.PlatformContext
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Image
 import com.crosspaste.app.UserAttentionService
 import com.crosspaste.i18n.GlobalCopywriter
 import com.crosspaste.image.ImageHandler
@@ -30,11 +33,19 @@ import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.paste.PasteDataScope
+import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.medium
 import com.crosspaste.utils.extension
 import com.crosspaste.utils.getFileUtils
+import com.crosspaste.utils.ioDispatcher
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.awt.image.BufferedImage
+
+private data class ImagePreviewSource(
+    val paths: List<okio.Path>,
+    val isInDownloads: Boolean,
+)
 
 @Composable
 fun PasteDataScope.ImageSidePreviewView(
@@ -53,12 +64,35 @@ fun PasteDataScope.ImageSidePreviewView(
 
     val imagePasteItem = getPasteItem(PasteImages::class)
     val imageCount = remember(pasteData.id) { imagePasteItem.getDirectChildrenCount() }
-    val isInDownloads = remember(imagePasteItem) { imagePasteItem.isInDownloads() }
+    val imagePreviewSourceState by produceState<ImagePreviewSource?>(
+        initialValue = null,
+        key1 = imagePasteItem,
+        key2 = userDataPathProvider,
+    ) {
+        value = null
+        value =
+            withContext(ioDispatcher) {
+                // Resolving app-owned paths may create storage directories, and Linux resolves the
+                // Downloads directory from disk. Neither belongs on the Compose render thread.
+                ImagePreviewSource(
+                    paths = imagePasteItem.getFilePaths(userDataPathProvider),
+                    isInDownloads = imagePasteItem.isInDownloads(),
+                )
+            }
+    }
+    val imagePreviewSource = imagePreviewSourceState
+    if (imagePreviewSource == null) {
+        ImagePreviewFallback()
+        return
+    }
 
     var index by remember(pasteData.id) { mutableStateOf(0) }
 
-    val filePaths = remember(imagePasteItem) { imagePasteItem.getFilePaths(userDataPathProvider) }
-    if (filePaths.isEmpty()) return
+    val filePaths = imagePreviewSource.paths
+    if (shouldRenderUnavailablePathFallback(filePaths.size)) {
+        ImagePreviewFallback()
+        return
+    }
 
     val safeIndex = index.coerceIn(filePaths.indices)
     val imagePath = filePaths[safeIndex]
@@ -120,7 +154,7 @@ fun PasteDataScope.ImageSidePreviewView(
         ).joinToString(" · ")
     val metadata =
         listOfNotNull(
-            if (isInDownloads) copywriter.getText("in_downloads") else null,
+            if (imagePreviewSource.isInDownloads) copywriter.getText("in_downloads") else null,
             imageProperties.takeIf(String::isNotEmpty),
         )
 
@@ -156,6 +190,20 @@ fun PasteDataScope.ImageSidePreviewView(
             }
 
             ImageCountBadge(imageCount)
+        }
+    }
+}
+
+@Composable
+private fun PasteDataScope.ImagePreviewFallback() {
+    SidePasteLayoutView {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = MaterialSymbols.Rounded.Image,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(0.24f),
+                tint = AppUIColors.searchSecondary,
+            )
         }
     }
 }

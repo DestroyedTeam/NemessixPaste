@@ -30,7 +30,6 @@ import com.crosspaste.image.VideoThumbnailLoader
 import com.crosspaste.image.coil.ImageLoaderQualifiers
 import com.crosspaste.paste.item.PasteFileCoordinate
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
-import com.crosspaste.ui.base.SingleFileIcon
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.theme.AppUISize
 import com.crosspaste.ui.theme.AppUISize.huge
@@ -102,10 +101,7 @@ fun VideoFilePreviewContent(
                         is AsyncImagePainter.State.Loading,
                         is AsyncImagePainter.State.Error,
                         -> {
-                            SingleFileIcon(
-                                filePath = videoPath,
-                                size = AppUISize.massive,
-                            )
+                            ShelfFileGlyph(size = AppUISize.massive)
                         }
                         else -> {
                             val intrinsicSize = painter.intrinsicSize
@@ -123,10 +119,7 @@ fun VideoFilePreviewContent(
                 },
             )
         } else {
-            SingleFileIcon(
-                filePath = videoPath,
-                size = AppUISize.massive,
-            )
+            ShelfFileGlyph(size = AppUISize.massive)
         }
 
         Box(

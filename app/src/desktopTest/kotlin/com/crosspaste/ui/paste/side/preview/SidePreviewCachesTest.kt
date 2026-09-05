@@ -32,9 +32,6 @@ class SidePreviewCachesTest {
             val changed = createHtmlPasteItem(html = "<p>cache-fixture-b-8f086e</p>")
             val reader = mockk<PasteItemReader>()
             every { reader.getText(any()) } answers { firstArg<com.crosspaste.paste.item.PasteItem>().hash }
-            every { reader.getPreviewHtml(any()) } answers {
-                "<span>${firstArg<com.crosspaste.paste.item.PasteItem>().hash}</span>"
-            }
 
             val firstResult = SidePreviewCaches.getRichTextPreview(first, reader)
             val cachedResult = SidePreviewCaches.getRichTextPreview(first, reader)
@@ -43,27 +40,32 @@ class SidePreviewCachesTest {
             assertEquals(firstResult, cachedResult)
             assertFalse(firstResult == changedResult)
             verify(exactly = 1) { reader.getText(first) }
-            verify(exactly = 1) { reader.getPreviewHtml(first) }
             verify(exactly = 1) { reader.getText(changed) }
-            verify(exactly = 1) { reader.getPreviewHtml(changed) }
+            verify(exactly = 0) { reader.getPreviewHtml(any()) }
         }
 
     @Test
-    fun `richTextPreviewWeight counts only derived preview strings`() {
-        val preview = RichTextPreview(charCount = 7, previewHtml = "<b>abc</b>")
+    fun `richTextPreviewWeight counts only bounded plain preview string`() {
+        val preview = RichTextPreview(charCount = 7, previewText = "<b>abc</b>")
 
-        assertEquals(17, richTextPreviewWeight(preview))
+        assertEquals(10, richTextPreviewWeight(preview))
     }
 
     @Test
     fun `richTextPreviewWeight has minimum weight for empty derived preview`() {
-        val preview = RichTextPreview(charCount = 0, previewHtml = null)
+        val preview = RichTextPreview(charCount = 0, previewText = "")
 
         assertEquals(1, richTextPreviewWeight(preview))
     }
 
     @Test
-    fun `animated preview plays only when search visible current item visible and not scrolling`() {
+    fun `url shelf preview only uses an already cached render`() {
+        assertTrue(shouldUseCachedUrlPreview(cachedFileExists = true))
+        assertFalse(shouldUseCachedUrlPreview(cachedFileExists = false))
+    }
+
+    @Test
+    fun `animated preview plays only when selected visible attentive and not scrolling`() {
         assertTrue(
             shouldPlayAnimatedPreview(
                 isSearchWindowVisible = true,
@@ -98,7 +100,42 @@ class SidePreviewCachesTest {
                 isSearchWindowVisible = true,
                 isScrolling = false,
                 isCurrentItemVisible = true,
+                isSelected = false,
+            ),
+        )
+        assertFalse(
+            shouldPlayAnimatedPreview(
+                isSearchWindowVisible = true,
+                isScrolling = false,
+                isCurrentItemVisible = true,
                 isReducedMotion = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `rich and media previews require stable visible idle shelf item`() {
+        listOf(
+            com.crosspaste.paste.PasteType.URL_TYPE,
+            com.crosspaste.paste.PasteType.HTML_TYPE,
+            com.crosspaste.paste.PasteType.RTF_TYPE,
+            com.crosspaste.paste.PasteType.IMAGE_TYPE,
+            com.crosspaste.paste.PasteType.FILE_TYPE,
+        ).forEach { type ->
+            assertTrue(shouldComposeExpensiveSidePreview(type, true, false, true, true))
+            assertFalse(shouldComposeExpensiveSidePreview(type, false, false, true, true))
+            assertFalse(shouldComposeExpensiveSidePreview(type, true, true, true, true))
+            assertFalse(shouldComposeExpensiveSidePreview(type, true, false, false, true))
+            assertFalse(shouldComposeExpensiveSidePreview(type, true, false, true, false))
+        }
+
+        assertTrue(
+            shouldComposeExpensiveSidePreview(
+                com.crosspaste.paste.PasteType.TEXT_TYPE,
+                isSearchWindowVisible = false,
+                isScrolling = true,
+                isCurrentItemVisible = false,
+                isSelected = false,
             ),
         )
     }
@@ -123,6 +160,8 @@ class SidePreviewCachesTest {
                 isSearchWindowVisible = true,
                 isScrolling = false,
                 isCurrentItemVisible = true,
+                isSelected = true,
+                isReducedMotion = false,
             ),
         )
         assertFalse(
@@ -130,6 +169,26 @@ class SidePreviewCachesTest {
                 isSearchWindowVisible = true,
                 isScrolling = true,
                 isCurrentItemVisible = true,
+                isSelected = true,
+                isReducedMotion = false,
+            ),
+        )
+        assertFalse(
+            shouldStartAnimatedDecoder(
+                isSearchWindowVisible = true,
+                isScrolling = false,
+                isCurrentItemVisible = true,
+                isSelected = false,
+                isReducedMotion = false,
+            ),
+        )
+        assertFalse(
+            shouldStartAnimatedDecoder(
+                isSearchWindowVisible = true,
+                isScrolling = false,
+                isCurrentItemVisible = true,
+                isSelected = true,
+                isReducedMotion = true,
             ),
         )
     }

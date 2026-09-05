@@ -33,6 +33,19 @@ interface PasteDao : SearchPasteData {
 
     suspend fun markAllDeleteExceptTagged(): Result<Unit>
 
+    /** Returns the fully loaded, untagged rows targeted by [markAllDeleteExceptTagged]. */
+    suspend fun countAllDeleteExceptTagged(): Long
+
+    /** Captures the exact fully loaded, untagged ids shown by destructive-history confirmation. */
+    suspend fun getAllDeleteExceptTaggedIds(): List<Long>
+
+    /**
+     * Marks only [ids], never rows created after the snapshot. If any captured row became tagged or
+     * inactive, nothing is marked and [PasteDeleteSnapshotResult.Changed] returns the still-eligible
+     * subset so the UI can show the new count and require confirmation again.
+     */
+    suspend fun markDeleteSnapshot(ids: List<Long>): Result<PasteDeleteSnapshotResult>
+
     suspend fun markDeletePasteData(id: Long): Result<Unit>
 
     suspend fun cutPasteData(
@@ -151,4 +164,15 @@ interface PasteDao : SearchPasteData {
     )
 
     suspend fun deletePastePullCursor(appInstanceId: String)
+}
+
+sealed interface PasteDeleteSnapshotResult {
+
+    data class Marked(
+        val count: Int,
+    ) : PasteDeleteSnapshotResult
+
+    data class Changed(
+        val candidateIds: List<Long>,
+    ) : PasteDeleteSnapshotResult
 }

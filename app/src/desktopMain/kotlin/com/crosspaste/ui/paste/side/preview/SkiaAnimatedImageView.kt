@@ -33,6 +33,7 @@ import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import com.crosspaste.utils.extension
 import com.crosspaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
@@ -44,13 +45,14 @@ import okio.Path
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
+import java.io.ByteArrayOutputStream
 import kotlin.time.Duration.Companion.milliseconds
 
 private val logger = KotlinLogging.logger {}
 
-// Many GIFs declare 0ms per frame; browsers clamp to ~100ms. 20ms (~50fps) is
-// a conservative floor that still respects intentionally fast animations.
-internal const val MIN_FRAME_DURATION_MS = 20
+// Shelf motion is intentionally capped at <=30fps. Faster GIFs add invalidation and decode load
+// without improving recognition in a compact history card.
+internal const val MIN_FRAME_DURATION_MS = 34
 
 // Extensions whose animation Coil 3 cannot play on desktop, so we route them
 // through Skia's Codec instead. Add new entries here when extending support
@@ -108,6 +110,55 @@ internal interface FrameBuffer {
     fun close()
 }
 
+/**
+ * Native bitmap allocation can scale with the source GIF dimensions and must never run on the
+ * Compose/AWT thread. Ownership is transferred only after cancellation has been checked; otherwise
+ * the helper closes every partially-created buffer on the same background dispatcher.
+ */
+private suspend fun allocateFrameBuffers(decoder: FrameDecoder): Array<FrameBuffer> {
+    val parentJob = currentCoroutineContext()[Job]
+    var unownedBuffers: List<FrameBuffer>? = null
+    try {
+        withContext(ioDispatcher) {
+            val allocated = ArrayList<FrameBuffer>(2)
+            try {
+                parentJob?.ensureActive()
+                repeat(2) {
+                    parentJob?.ensureActive()
+                    allocated += decoder.newBuffer()
+                    // allocPixels is synchronous native work. If selection/visibility cancellation
+                    // arrived while it ran, do not start another allocation or frame decode.
+                    parentJob?.ensureActive()
+                }
+                unownedBuffers = allocated
+            } catch (error: Throwable) {
+                // Cancellation must not skip native cleanup, but it must not make allocation itself
+                // non-cancellable. This is the only non-cancellable portion of this branch.
+                withContext(NonCancellable) {
+                    allocated.forEach { buffer -> runCatching { buffer.close() } }
+                }
+                throw error
+            }
+        }
+        parentJob?.ensureActive()
+        return checkNotNull(unownedBuffers).toTypedArray().also { unownedBuffers = null }
+    } finally {
+        unownedBuffers?.let { buffers -> closeFrameBuffers(buffers) }
+    }
+}
+
+private suspend fun closeFrameBuffers(buffers: Iterable<FrameBuffer>) {
+    withContext(ioDispatcher + NonCancellable) {
+        buffers.forEach { buffer -> runCatching { buffer.close() } }
+    }
+}
+
+private suspend fun closeFrameDecoder(decoder: FrameDecoder) {
+    withContext(ioDispatcher + NonCancellable) {
+        decoder.close()
+    }
+}
+
 // Regression guard: see commit bb9a3819. readPixels is a synchronous JNI call
 // that ignores coroutine cancellation. close() on the codec or any bitmap must
 // run only AFTER an in-flight decodeFrame returns, otherwise the JNI call frees
@@ -129,7 +180,7 @@ internal suspend fun runAnimationLoop(
     onFailed: () -> Unit = {},
 ) {
     try {
-        val bitmaps = Array(2) { decoder.newBuffer() }
+        val bitmaps = allocateFrameBuffers(decoder)
         try {
             // Prime frame 0 before publishing Ready so the first paint is the
             // real first frame, not an empty bitmap.
@@ -164,10 +215,10 @@ internal suspend fun runAnimationLoop(
                 }
             }
         } finally {
-            bitmaps.forEach { it.close() }
+            closeFrameBuffers(bitmaps.asIterable())
         }
     } finally {
-        decoder.close()
+        closeFrameDecoder(decoder)
     }
 }
 
@@ -191,12 +242,17 @@ internal suspend fun loadAndRunAnimationLoop(
     onReady: (ImageBitmap, Size) -> Unit,
     onFailed: () -> Unit,
 ): Boolean {
+    val parentJob = currentCoroutineContext()[Job]
     var unownedDecoder: FrameDecoder? = null
     try {
-        withContext(NonCancellable) {
+        withContext(ioDispatcher) {
+            parentJob?.ensureActive()
+            // Keep acquisition cancellable. The decoder is recorded immediately on return from the
+            // loader, before the next cancellation checkpoint, so cleanup still has exactly one owner.
             unownedDecoder = loadDecoder()
+            parentJob?.ensureActive()
         }
-        currentCoroutineContext().ensureActive()
+        parentJob?.ensureActive()
 
         val decoder = unownedDecoder ?: return false
         // No suspension occurs between this transfer and runAnimationLoop entering its outer
@@ -212,7 +268,7 @@ internal suspend fun loadAndRunAnimationLoop(
         return true
     } finally {
         // Covers cancellation/failure after native construction but before ownership transfer.
-        unownedDecoder?.close()
+        unownedDecoder?.let { closeFrameDecoder(it) }
     }
 }
 
@@ -256,12 +312,10 @@ fun SkiaAnimatedImageView(
         val decoderLoaded =
             loadAndRunAnimationLoop(
                 loadDecoder = {
-                    withContext(ioDispatcher) {
-                        runCatching { SkiaCodecDecoder.load(decoderKey.path) }
-                            .onFailure {
-                                logger.warn(it) { "Failed to decode animated image: ${decoderKey.path}" }
-                            }.getOrNull()
-                    }
+                    runCatching { SkiaCodecDecoder.load(decoderKey.path) }
+                        .onFailure {
+                            logger.warn(it) { "Failed to decode animated image: ${decoderKey.path}" }
+                        }.getOrNull()
                 },
                 isPlaying = { playing },
                 awaitPlaying = { snapshotFlow { playing }.first { it } },
@@ -315,6 +369,7 @@ private class SkiaCodecDecoder(
         index: Int,
     ): Boolean =
         withContext(ioDispatcher) {
+            currentCoroutineContext().ensureActive()
             require(into is SkiaBitmapBuffer) { "Expected SkiaBitmapBuffer, got ${into::class}" }
             runCatching { codec.readPixels(into.bitmap, index) }
                 .onFailure { logger.warn(it) { "Failed to decode frame $index" } }
@@ -324,10 +379,54 @@ private class SkiaCodecDecoder(
     override fun close() = codec.close()
 
     companion object {
-        fun load(path: Path): SkiaCodecDecoder {
-            val bytes = path.toFile().readBytes()
-            return SkiaCodecDecoder(skiaCodecFromBytes(bytes))
+        suspend fun load(path: Path): SkiaCodecDecoder {
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            val bytes = readAnimatedImageBytes(path)
+            context.ensureActive()
+
+            val codec = skiaCodecFromBytes(bytes)
+            try {
+                // Codec construction is synchronous native work. Close rather than publish it if
+                // the tile became hidden/unselected while construction was in flight.
+                context.ensureActive()
+            } catch (error: Throwable) {
+                codec.close()
+                throw error
+            }
+            return SkiaCodecDecoder(codec)
         }
+    }
+}
+
+private const val ANIMATED_IMAGE_READ_BUFFER_BYTES = 64 * 1024
+private const val MAX_INITIAL_ANIMATED_IMAGE_BUFFER_BYTES = 8 * 1024 * 1024
+
+/**
+ * Reads in bounded chunks so cancellation after the selected tile leaves the viewport stops before
+ * consuming the rest of a large GIF. The caller runs this on [ioDispatcher].
+ */
+private suspend fun readAnimatedImageBytes(path: Path): ByteArray {
+    val context = currentCoroutineContext()
+    context.ensureActive()
+    val file = path.toFile()
+    val initialCapacity =
+        file
+            .length()
+            .coerceIn(0L, MAX_INITIAL_ANIMATED_IMAGE_BUFFER_BYTES.toLong())
+            .toInt()
+
+    return file.inputStream().buffered().use { input ->
+        val output = ByteArrayOutputStream(initialCapacity)
+        val buffer = ByteArray(ANIMATED_IMAGE_READ_BUFFER_BYTES)
+        while (true) {
+            context.ensureActive()
+            val byteCount = input.read(buffer)
+            if (byteCount < 0) break
+            output.write(buffer, 0, byteCount)
+        }
+        context.ensureActive()
+        output.toByteArray()
     }
 }
 

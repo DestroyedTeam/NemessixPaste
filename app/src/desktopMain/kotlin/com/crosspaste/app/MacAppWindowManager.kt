@@ -2,12 +2,12 @@ package com.crosspaste.app
 
 import androidx.compose.ui.awt.ComposeWindow
 import com.crosspaste.config.DesktopConfigManager
-import com.crosspaste.listener.PasteSuppressionToken
 import com.crosspaste.listener.ShortcutKeys
 import com.crosspaste.listener.ShortcutKeysListener
 import com.crosspaste.paste.PasteboardCommit
 import com.crosspaste.path.UserDataPathProvider
 import com.crosspaste.platform.macos.MacAppUtils
+import com.crosspaste.platform.macos.MacCapturedFocusTarget
 import com.crosspaste.platform.macos.MacPasteUtils
 import com.crosspaste.platform.macos.MacSearchPasteRequestSource
 import com.crosspaste.platform.macos.MacSearchPasteStatus
@@ -15,6 +15,7 @@ import com.crosspaste.utils.getSystemProperty
 import com.crosspaste.utils.ioDispatcher
 import com.crosspaste.utils.mainDispatcher
 import com.sun.jna.Pointer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -46,11 +47,23 @@ class MacAppWindowManager(
     private val explicitSearchActionOwnership = MacExplicitSearchActionOwnership()
     private val searchWindowFocusStateLock = Any()
     private val searchClipboardPublicationLock = Any()
-    private val pendingSearchPasteSuppression = AtomicReference<PendingSearchPasteSuppression?>()
+    private val pendingSearchPasteRequest = AtomicReference<PendingSearchPasteRequest?>()
+    private val capturedSearchFocusTarget =
+        MacCapturedFocusTargetStore(
+            bindNative = MacAppUtils::bindSearchFocusTarget,
+            releaseNative = { token ->
+                // Native registry release is exactly-once but never runs on AWT/Compose main.
+                ioScope.launch { MacAppUtils.releaseSearchFocusTarget(token) }
+                true
+            },
+        )
 
     private val crosspasteBundleID = getSystemProperty().get("mac.bundleID")
 
     init {
+        // Installs a public NSWorkspace activation observer on AppKit main. Hotkey capture later
+        // reads only its retained snapshot under a short native lock—never NSWorkspace/AX on AWT.
+        ioScope.launch { MacAppUtils.startSearchFocusTargetMonitor() }
         // Re-apply the Dock icon policy immediately when the setting is toggled
         // while the main window is open (the toggle lives in the main window).
         // setDockIconVisibility only switches the activation policy — it must not
@@ -141,15 +154,42 @@ class MacAppWindowManager(
     }
 
     override fun stopWindowService() {
-        // do nothing
+        capturedSearchFocusTarget.releaseAll()
     }
 
     override fun saveCurrentActiveAppInfo() {
-        MacAppUtils.getCurrentActiveAppInfo()?.let {
-            createMacAppInfo(it)?.let { macAppInfo ->
-                if (macAppInfo.bundleIdentifier != crosspasteBundleID) {
-                    prevMacAppInfo.value = macAppInfo
-                    logger.info { "save prevAppName $macAppInfo" }
+        // The hotkey/AWT callback only swaps a JVM capture lease and schedules IO. Native monitor,
+        // registry and AX work never run here. A null/self capture also fail-closes the prior target.
+        val requestedAtEpochMillis = System.currentTimeMillis()
+        val capture = capturedSearchFocusTarget.beginCapture()
+        prevMacAppInfo.value = null
+        ioScope.launch {
+            val capturedTarget =
+                runCatching {
+                    MacAppUtils.captureSearchFocusTarget(
+                        excludedBundleIdentifier = crosspasteBundleID,
+                        requestedAtEpochMillis = requestedAtEpochMillis,
+                    )
+                }.getOrNull()
+            val acceptedTarget =
+                capturedTarget?.takeUnless { target ->
+                    if (target.bundleIdentifier == crosspasteBundleID) {
+                        MacAppUtils.releaseSearchFocusTarget(target.token)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            capturedSearchFocusTarget.completeCapture(capture, acceptedTarget) { target ->
+                val macAppInfo =
+                    MacAppInfo(
+                        bundleIdentifier = target.bundleIdentifier,
+                        localizedName = target.localizedName,
+                    )
+                prevMacAppInfo.value = macAppInfo
+                logger.info {
+                    "Captured previous app ${target.bundleIdentifier} " +
+                        "pid=${target.processIdentifier} window=${target.windowIdentifier}"
                 }
             }
         }
@@ -181,6 +221,7 @@ class MacAppWindowManager(
 
     internal suspend fun activateSearchWindowFocusSession(generation: Long): Boolean {
         if (generation <= 0L) return false
+        val captureId = capturedSearchFocusTarget.currentCaptureId()
         // Publish B before this coroutine can suspend behind a rich/file clipboard write owned by
         // A. The same short state lock serializes this tombstone with A installing a paste request.
         // It never contains clipboard or AppKit work.
@@ -199,11 +240,12 @@ class MacAppWindowManager(
                         searchWindowFocusCoordinator.cancelSession(previousGeneration)
                     }
                     explicitSearchActionOwnership.cancelBefore(generation)
-                    abortPendingSearchPasteSuppressionBefore(generation)
+                    abortPendingSearchPasteRequestBefore(generation)
                     true
                 }
             }
         if (!requestAccepted) {
+            capturedSearchFocusTarget.releaseCapture(captureId)
             MacAppUtils.retireWindowFocusGeneration(generation)
             withContext(mainDispatcher) {
                 synchronized(searchWindowFocusStateLock) {
@@ -217,6 +259,15 @@ class MacAppWindowManager(
                 }
             }
             return false
+        }
+        // Bind only already-available metadata, or stamp a pending capture with this generation.
+        // Never await capture/AX/AppKit on the recall path: the visible shelf and its first focus
+        // frame must not inherit a 75 ms timeout merely because an IO worker was cold or occupied.
+        withContext(ioDispatcher) {
+            capturedSearchFocusTarget.bind(
+                generation = generation,
+                expectedCaptureId = captureId,
+            )
         }
         val orderingShowDockIcon = showDockIcon(getCurrentMainWindowInfo().show)
         val activated =
@@ -262,6 +313,7 @@ class MacAppWindowManager(
             }
 
         if (!activated) {
+            capturedSearchFocusTarget.releaseGeneration(generation)
             withContext(mainDispatcher) {
                 synchronized(searchWindowFocusStateLock) {
                     // Only a generation that won the JVM watermark but failed native publication
@@ -288,7 +340,8 @@ class MacAppWindowManager(
             // lease before hide. Its expected lost-focus/dispose callbacks must not cancel itself.
             if (cancelled || cleared) {
                 explicitSearchActionOwnership.release(generation)
-                abortPendingSearchPasteSuppression(generation)
+                abortPendingSearchPasteRequest(generation)
+                capturedSearchFocusTarget.releaseGeneration(generation)
             }
             if (generation > 0L) {
                 // Safe on AWT EDT: native retirement touches only the generation lock and never
@@ -320,7 +373,10 @@ class MacAppWindowManager(
             val passivelyRetired = searchWindowFocusOwnership.retirePassively(generation)
             if (passivelyRetired) {
                 explicitSearchActionOwnership.release(generation)
-                abortPendingSearchPasteSuppression(generation)
+                abortPendingSearchPasteRequest(generation)
+                // Passive loss follows the user's newly selected focus owner. Drop the exact
+                // captured target without activating it.
+                capturedSearchFocusTarget.releaseGeneration(generation)
             }
             if (generation > 0L) {
                 // This must happen before the callback returns: a timed-out bring request that has not
@@ -389,6 +445,7 @@ class MacAppWindowManager(
                             target.pointer,
                             target.showDockIcon,
                             generation,
+                            NATIVE_WINDOW_FOCUS_REQUEST_TIMEOUT_MILLIS,
                         )
                     },
                 )
@@ -414,11 +471,14 @@ class MacAppWindowManager(
     }
 
     override suspend fun hideSearchWindowAndRestoreFocus() {
-        withCurrentSearchWindowFocusCancelled { cancelledGeneration ->
-            val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
+        withCurrentSearchWindowFocusCancelled(dismissIfTargetUnavailable = true) { cancelledGeneration, target ->
             if (claimExplicitSearchDismissalIfOwned(cancelledGeneration)) {
                 withContext(ioDispatcher) {
-                    MacAppUtils.searchToBack(prevAppId, cancelledGeneration)
+                    MacAppUtils.restoreSearchFocusTarget(
+                        targetToken = target.token,
+                        generation = cancelledGeneration,
+                        timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                    )
                 }
             }
         }
@@ -428,9 +488,8 @@ class MacAppWindowManager(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
-        withCurrentSearchWindowFocusCancelled { cancelledGeneration ->
+        withCurrentSearchWindowFocusCancelled { cancelledGeneration, target ->
             logger.info { "unActive search window" }
-            val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
             val sequenceJob = currentCoroutineContext()[Job]
             val pasteboardCommit =
                 PasteboardCommit { publication ->
@@ -455,73 +514,145 @@ class MacAppWindowManager(
                         MacWindowFocusGenerationSource.isLatestRequest(cancelledGeneration)
                 },
                 preparePaste = preparePaste,
+                isPasteTargetReady = { true },
                 pasteboardCommit = pasteboardCommit,
                 restoreWithoutPaste = {
                     if (!claimExplicitSearchDismissalIfOwned(cancelledGeneration)) {
                         return@runGenerationOwnedPasteSequence
                     }
                     withContext(ioDispatcher) {
-                        MacAppUtils.searchToBack(prevAppId, cancelledGeneration)
+                        MacAppUtils.restoreSearchFocusTarget(
+                            targetToken = target.token,
+                            generation = cancelledGeneration,
+                            timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                        )
                     }
                 },
                 injectPreparedPaste = { index ->
-                    if (index == 0) {
-                        val pair = macPasteUtils.getPasteMemory()
-                        if (!claimExplicitSearchDismissalIfOwned(cancelledGeneration)) {
-                            false
+                    val pasted =
+                        if (index == 0) {
+                            val pair = macPasteUtils.getPasteMemory()
+                            if (!claimExplicitSearchDismissalIfOwned(cancelledGeneration)) {
+                                false
+                            } else {
+                                runDirectedSearchPaste(cancelledGeneration) { request ->
+                                    MacAppUtils.searchToBackAndPaste(
+                                        targetToken = target.token,
+                                        array = pair.first,
+                                        count = pair.second,
+                                        generation = cancelledGeneration,
+                                        request = request,
+                                        timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
+                                    )
+                                }
+                            }
                         } else {
-                            runSearchPasteWithSuppression(cancelledGeneration) { request ->
-                                MacAppUtils.searchToBackAndPaste(
-                                    appName = prevAppId,
-                                    array = pair.first,
-                                    count = pair.second,
+                            runDirectedSearchPaste(cancelledGeneration) { request ->
+                                macPasteUtils.simulatePasteCommandForGeneration(
+                                    targetToken = target.token,
                                     generation = cancelledGeneration,
                                     request = request,
                                     timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
                                 )
                             }
                         }
-                    } else {
-                        runSearchPasteWithSuppression(cancelledGeneration) { request ->
-                            macPasteUtils.simulatePasteCommandForGeneration(cancelledGeneration, request)
+                    if (!pasted && isExplicitSearchActionCurrent(cancelledGeneration)) {
+                        // A bounded native request can fail before it activates the exact target.
+                        // The shelf has already been hidden for item zero, so make one guarded exact
+                        // restore attempt while the target lease is still alive. A newer recall
+                        // advances the native generation and makes this operation fail closed.
+                        withContext(ioDispatcher) {
+                            MacAppUtils.restoreSearchFocusTarget(
+                                targetToken = target.token,
+                                generation = cancelledGeneration,
+                                timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                            )
                         }
                     }
+                    pasted
                 },
                 waitBetweenPastes = { delay(1000.milliseconds) },
                 canPrepareNextPaste = {
                     withContext(ioDispatcher) {
-                        MacAppUtils.isSearchPasteTargetCurrent(cancelledGeneration)
+                        MacAppUtils.isSearchPasteTargetCurrent(
+                            targetToken = target.token,
+                            generation = cancelledGeneration,
+                            timeoutMillis = SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS,
+                        )
                     }
                 },
             )
         }
     }
 
-    private suspend fun withCurrentSearchWindowFocusCancelled(action: suspend (Long) -> Unit) {
+    private suspend fun withCurrentSearchWindowFocusCancelled(
+        dismissIfTargetUnavailable: Boolean = false,
+        action: suspend (Long, MacCapturedFocusTarget) -> Unit,
+    ) {
         val generation =
             synchronized(searchWindowFocusStateLock) {
                 val current = searchWindowFocusOwnership.current()
                 if (current <= 0L || !explicitSearchActionOwnership.tryAcquire(current)) {
                     0L
                 } else {
-                    searchWindowFocusCoordinator.cancelSession(current)
                     current
                 }
             }
         if (generation <= 0L) return
 
+        var focusSessionCancelled = false
         try {
+            // Capture readiness is an action precondition, not a clipboard-preparation side effect.
+            // Await off AWT before retiring the visible focus session. If the bounded wait expires,
+            // leave the shelf/session/capture intact so Enter can be retried; importantly,
+            // the user's clipboard and focus are unchanged. Escape must still dismiss a shelf
+            // opened without any eligible external target (for example from our own settings).
+            val target = awaitCapturedSearchFocusTarget(generation)
+            if (target == null && !dismissIfTargetUnavailable) {
+                logger.warn { "Search focus target was not ready; explicit action left the shelf unchanged" }
+                return
+            }
+            focusSessionCancelled =
+                synchronized(searchWindowFocusStateLock) {
+                    if (
+                        !explicitSearchActionOwnership.isOwned(generation) ||
+                        MacWindowFocusGenerationSource.current() != generation ||
+                        !MacWindowFocusGenerationSource.isLatestRequest(generation) ||
+                        !searchWindowFocusOwnership.isOwned(generation, passivelyRetired = false) ||
+                        searchWindowFocusCoordinator.currentGeneration() != generation ||
+                        !getCurrentSearchWindowInfo().show
+                    ) {
+                        false
+                    } else {
+                        searchWindowFocusCoordinator.cancelSession(generation)
+                    }
+                }
+            if (!focusSessionCancelled) return
+
             // Retirement is an EDT-safe native tombstone. Do not wait for AppKit here: Kotlin
             // owns hiding A, while the generation-guarded target activation is queued on AppKit
             // main after any already-running A focus request. That queue order makes restore win
             // without ever putting Esc/selection behind a potentially unbounded main.sync.
             MacAppUtils.retireWindowFocusGeneration(generation)
-            if (ownsDismissal(generation)) action(generation)
+            if (ownsDismissal(generation)) {
+                if (target == null) {
+                    claimExplicitSearchDismissalIfOwned(generation)
+                } else {
+                    action(generation, target)
+                }
+            }
         } finally {
             explicitSearchActionOwnership.release(generation)
-            abortPendingSearchPasteSuppression(generation)
+            abortPendingSearchPasteRequest(generation)
+            if (focusSessionCancelled) capturedSearchFocusTarget.releaseGeneration(generation)
         }
     }
+
+    private fun isExplicitSearchActionCurrent(generation: Long): Boolean =
+        generation > 0L &&
+            explicitSearchActionOwnership.isOwned(generation) &&
+            MacWindowFocusGenerationSource.current() == generation &&
+            MacWindowFocusGenerationSource.isLatestRequest(generation)
 
     private fun ownsDismissal(generation: Long): Boolean =
         generation > 0L &&
@@ -579,56 +710,45 @@ class MacAppWindowManager(
             )
         }
 
-    private suspend fun runSearchPasteWithSuppression(
+    /**
+     * Exact macOS shelf paste is delivered directly to the captured process. It deliberately does
+     * not arm the global-key suppression matcher: process-directed CGEvents do not traverse the
+     * global HID shortcut stream, so waiting for that stream would report a real paste as failed
+     * and leave the next unrelated physical chord in cleanup matching state.
+     */
+    private suspend fun runDirectedSearchPaste(
         generation: Long,
         nativePaste: (Long) -> Int,
     ): Boolean {
-        val listener = lazyShortcutKeysListener.value
-        // A can be descheduled after its earlier sequence check while B commits and installs a
-        // request. Revalidate and publish under the same short lock used by B activation so stale A
-        // can neither replace B's listener token nor allocate a newer native request watermark.
+        // A can be descheduled after its earlier sequence check while B commits. Revalidate and
+        // publish under the same short lock used by B activation so stale A cannot replace B's
+        // request or allocate a newer native request watermark.
         val pending =
             synchronized(searchWindowFocusStateLock) {
                 if (
                     !explicitSearchActionOwnership.isOwned(generation) ||
                     MacWindowFocusGenerationSource.current() != generation ||
                     !MacWindowFocusGenerationSource.isLatestRequest(generation) ||
-                    pendingSearchPasteSuppression.get()?.generation?.let { it > generation } == true
+                    pendingSearchPasteRequest.get()?.generation?.let { it > generation } == true
                 ) {
                     null
                 } else {
-                    val token =
-                        listener.beginPasteSuppression(
-                            ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
-                        )
                     val request = MacSearchPasteRequestSource.next()
-                    val next = PendingSearchPasteSuppression(generation, request, token)
-                    pendingSearchPasteSuppression.getAndSet(next)?.let { replaced ->
+                    val next = PendingSearchPasteRequest(generation, request)
+                    pendingSearchPasteRequest.getAndSet(next)?.let { replaced ->
                         MacAppUtils.cancelSearchPasteRequest(replaced.request)
-                        listener.abortPasteSuppression(replaced.token)
                     }
                     next
                 }
             } ?: return false
-        val token = pending.token
         val request = pending.request
 
-        var succeeded = false
         try {
             val status = awaitNativeSearchPaste(request, nativePaste)
-            succeeded =
-                MacSearchPasteStatus.succeeded(status) &&
-                listener.awaitPasteSuppressionCompletion(
-                    token,
-                    ShortcutKeysListener.PASTE_INJECTION_EVENT_ACK_TIMEOUT,
-                )
-            return succeeded
+            return MacSearchPasteStatus.succeeded(status)
         } finally {
-            // This is a short native tombstone. It is safe in a cancellation callback and makes a
-            // JNA call that has not started yet fail closed when its IO worker eventually runs.
             MacAppUtils.cancelSearchPasteRequest(request)
-            pendingSearchPasteSuppression.compareAndSet(pending, null)
-            if (!succeeded) listener.abortPasteSuppression(token)
+            pendingSearchPasteRequest.compareAndSet(pending, null)
         }
     }
 
@@ -648,25 +768,23 @@ class MacAppWindowManager(
             }
         }
 
-    private fun abortPendingSearchPasteSuppression(generation: Long) {
+    private fun abortPendingSearchPasteRequest(generation: Long) {
         while (true) {
-            val pending = pendingSearchPasteSuppression.get() ?: return
+            val pending = pendingSearchPasteRequest.get() ?: return
             if (pending.generation != generation) return
-            if (pendingSearchPasteSuppression.compareAndSet(pending, null)) {
+            if (pendingSearchPasteRequest.compareAndSet(pending, null)) {
                 MacAppUtils.cancelSearchPasteRequest(pending.request)
-                lazyShortcutKeysListener.value.abortPasteSuppression(pending.token)
                 return
             }
         }
     }
 
-    private fun abortPendingSearchPasteSuppressionBefore(generation: Long) {
+    private fun abortPendingSearchPasteRequestBefore(generation: Long) {
         while (true) {
-            val pending = pendingSearchPasteSuppression.get() ?: return
+            val pending = pendingSearchPasteRequest.get() ?: return
             if (pending.generation >= generation) return
-            if (pendingSearchPasteSuppression.compareAndSet(pending, null)) {
+            if (pendingSearchPasteRequest.compareAndSet(pending, null)) {
                 MacAppUtils.cancelSearchPasteRequest(pending.request)
-                lazyShortcutKeysListener.value.abortPasteSuppression(pending.token)
                 return
             }
         }
@@ -676,11 +794,23 @@ class MacAppWindowManager(
         withTimeoutOrNull(NATIVE_FOCUS_DRAIN_TIMEOUT_MILLIS) {
             suspendCancellableCoroutine { continuation ->
                 ioScope.launch {
-                    MacAppUtils.drainWindowFocusMainQueue()
-                    if (continuation.isActive) runCatching { continuation.resume(Unit) }
+                    val drained =
+                        MacAppUtils.drainWindowFocusMainQueue(
+                            NATIVE_FOCUS_DRAIN_TIMEOUT_MILLIS.toInt(),
+                        )
+                    if (continuation.isActive) runCatching { continuation.resume(drained) }
                 }
             }
-        } != null
+        } == true
+
+    /** The action path may briefly await capture; interactive recall itself never does. */
+    private suspend fun awaitCapturedSearchFocusTarget(generation: Long): MacCapturedFocusTarget? =
+        withContext(ioDispatcher) {
+            capturedSearchFocusTarget.awaitAndBind(
+                generation = generation,
+                timeoutMillis = SEARCH_TARGET_ACTION_WAIT_MILLIS,
+            )
+        }
 
     override suspend fun toPaste() {
         lazyShortcutKeysListener.value.beginPasteSuppression(
@@ -752,14 +882,17 @@ class MacAppWindowManager(
     private companion object {
         const val NANOS_PER_MILLISECOND: Long = 1_000_000L
         const val NATIVE_FOCUS_DRAIN_TIMEOUT_MILLIS: Long = 250L
+        const val NATIVE_WINDOW_FOCUS_REQUEST_TIMEOUT_MILLIS: Int = 200
         const val SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS: Int = 750
+        const val SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS: Int = 500
+        const val SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS: Int = 250
+        const val SEARCH_TARGET_ACTION_WAIT_MILLIS: Long = 250L
     }
 }
 
-private data class PendingSearchPasteSuppression(
+private data class PendingSearchPasteRequest(
     val generation: Long,
     val request: Long,
-    val token: PasteSuppressionToken,
 )
 
 /** Grants at most one explicit dismiss/paste transaction for a visible recall generation. */
@@ -809,6 +942,7 @@ internal suspend fun runGenerationOwnedPasteSequence(
     size: Int,
     generation: Long,
     isGenerationCurrent: () -> Boolean,
+    isPasteTargetReady: () -> Boolean,
     preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     pasteboardCommit: PasteboardCommit,
     restoreWithoutPaste: suspend () -> Unit,
@@ -817,6 +951,15 @@ internal suspend fun runGenerationOwnedPasteSequence(
     canPrepareNextPaste: suspend () -> Boolean = { true },
 ): Int {
     if (generation <= 0L || !isGenerationCurrent()) return 0
+    // Target capture is deliberately awaited before entering this sequence. Never let clipboard
+    // preparation/publication become the fallback readiness probe: a cold IO worker may miss the
+    // bounded capture wait, and publishing first would destroy the user's clipboard even though no
+    // process-directed paste can be delivered. The caller's restore callback atomically hides the
+    // still-owned shelf; outer lifecycle cleanup releases the pending capture/action ownership.
+    if (!isPasteTargetReady()) {
+        restoreWithoutPaste()
+        return 0
+    }
     val firstPasteReady = preparePaste(0, pasteboardCommit)
     if (!isGenerationCurrent()) return 0
     if (!firstPasteReady) {
@@ -942,6 +1085,215 @@ private data class MacNativeWindowTarget(
     val pointer: Pointer,
     val showDockIcon: Boolean,
 )
+
+/**
+ * Owns one native focus-target lease. Replacement, generation binding and terminal release are
+ * serialized here so every native token is released exactly once even when passive loss, explicit
+ * paste and a newer recall race on different dispatchers.
+ */
+internal class MacCapturedFocusTargetStore(
+    private val bindNative: (Long, Long) -> Boolean,
+    private val releaseNative: (Long) -> Boolean,
+) {
+    private var nextCaptureId: Long = 0L
+    private var pendingCapture: Capture? = null
+    private var lease: Lease? = null
+
+    fun beginCapture(): Capture {
+        val replaced: Lease?
+        val cancelled: Capture?
+        val capture: Capture
+        synchronized(this) {
+            check(nextCaptureId < Long.MAX_VALUE)
+            nextCaptureId += 1L
+            capture = Capture(nextCaptureId)
+            replaced = lease
+            cancelled = pendingCapture
+            lease = null
+            pendingCapture = capture
+            cancelled?.terminal = true
+        }
+        cancelled?.completion?.complete(null)
+        replaced?.target?.token?.let(releaseNative)
+        return capture
+    }
+
+    fun completeCapture(
+        capture: Capture,
+        target: MacCapturedFocusTarget?,
+        onAccepted: (MacCapturedFocusTarget) -> Unit = {},
+    ): Boolean {
+        var accepted = false
+        synchronized(this) {
+            if (pendingCapture === capture && !capture.terminal) {
+                pendingCapture = null
+                if (target == null) {
+                    capture.terminal = true
+                    capture.completion.complete(null)
+                    accepted = true
+                } else {
+                    val generation = capture.generation
+                    if (generation <= 0L || bindNative(target.token, generation)) {
+                        lease =
+                            Lease(
+                                target = target,
+                                generation = generation,
+                                captureId = capture.id,
+                            )
+                        capture.terminal = true
+                        onAccepted(target)
+                        capture.completion.complete(target)
+                        accepted = true
+                    } else {
+                        capture.terminal = true
+                        capture.completion.complete(null)
+                    }
+                }
+            }
+        }
+        if (!accepted && target != null) releaseNative(target.token)
+        return accepted
+    }
+
+    fun replace(target: MacCapturedFocusTarget) {
+        completeCapture(beginCapture(), target)
+    }
+
+    fun bind(
+        generation: Long,
+        expectedCaptureId: Long? = null,
+    ): MacCapturedFocusTarget? {
+        if (generation <= 0L) return null
+        var rejected: MacCapturedFocusTarget? = null
+        val bound =
+            synchronized(this) {
+                val currentCaptureId = pendingCapture?.id ?: lease?.captureId ?: 0L
+                if (expectedCaptureId != null && currentCaptureId != expectedCaptureId) {
+                    return@synchronized null
+                }
+                pendingCapture?.let { capture ->
+                    if (!capture.terminal && generation >= capture.generation) {
+                        capture.generation = generation
+                    }
+                }
+                val current = lease ?: return@synchronized null
+                when {
+                    current.generation == generation -> current.target
+                    current.generation > generation -> null
+                    bindNative(current.target.token, generation) -> {
+                        lease = current.copy(generation = generation)
+                        current.target
+                    }
+                    else -> {
+                        lease = null
+                        rejected = current.target
+                        null
+                    }
+                }
+            }
+        rejected?.token?.let(releaseNative)
+        return bound
+    }
+
+    suspend fun awaitAndBind(
+        generation: Long,
+        timeoutMillis: Long,
+        expectedCaptureId: Long? = null,
+    ): MacCapturedFocusTarget? {
+        bind(generation, expectedCaptureId)?.let { return it }
+        val completion =
+            synchronized(this) {
+                pendingCapture
+                    ?.takeIf {
+                        !it.terminal &&
+                            it.generation == generation &&
+                            (expectedCaptureId == null || it.id == expectedCaptureId)
+                    }?.completion
+            } ?: return target(generation, expectedCaptureId)
+        withTimeoutOrNull(timeoutMillis) { completion.await() }
+        return bind(generation, expectedCaptureId)
+    }
+
+    @Synchronized
+    fun target(
+        generation: Long,
+        expectedCaptureId: Long? = null,
+    ): MacCapturedFocusTarget? =
+        lease
+            ?.takeIf {
+                it.generation == generation &&
+                    (expectedCaptureId == null || it.captureId == expectedCaptureId)
+            }?.target
+
+    @Synchronized
+    fun currentCaptureId(): Long = pendingCapture?.id ?: lease?.captureId ?: 0L
+
+    fun releaseCapture(captureId: Long): Boolean {
+        if (captureId <= 0L) return false
+        val released: Lease?
+        val cancelled: Capture?
+        synchronized(this) {
+            released = lease?.takeIf { it.captureId == captureId }
+            if (released != null) lease = null
+            cancelled = pendingCapture?.takeIf { it.id == captureId }
+            if (cancelled != null) {
+                cancelled.terminal = true
+                pendingCapture = null
+            }
+        }
+        cancelled?.completion?.complete(null)
+        return released?.let { releaseNative(it.target.token) } ?: (cancelled != null)
+    }
+
+    fun releaseGeneration(generation: Long): Boolean {
+        if (generation <= 0L) return false
+        val released: Lease?
+        val cancelled: Capture?
+        synchronized(this) {
+            released = lease?.takeIf { it.generation == generation }
+            if (released != null) lease = null
+            cancelled = pendingCapture?.takeIf { it.generation == generation }
+            if (cancelled != null) {
+                cancelled.terminal = true
+                pendingCapture = null
+            }
+        }
+        cancelled?.completion?.complete(null)
+        return released?.let { releaseNative(it.target.token) } ?: (cancelled != null)
+    }
+
+    fun releaseAll(): Boolean {
+        val released: Lease?
+        val cancelled: Capture?
+        synchronized(this) {
+            released = lease
+            cancelled = pendingCapture
+            lease = null
+            pendingCapture = null
+            cancelled?.terminal = true
+        }
+        cancelled?.completion?.complete(null)
+        val nativeReleased = released?.let { releaseNative(it.target.token) } ?: false
+        return nativeReleased || cancelled != null
+    }
+
+    @Synchronized
+    internal fun generation(): Long = lease?.generation ?: 0L
+
+    internal class Capture internal constructor(
+        val id: Long,
+    ) {
+        internal val completion = CompletableDeferred<MacCapturedFocusTarget?>()
+        internal var generation: Long = 0L
+        internal var terminal: Boolean = false
+    }
+
+    private data class Lease(
+        val target: MacCapturedFocusTarget,
+        val generation: Long = 0L,
+        val captureId: Long,
+    )
+}
 
 private data class MacAppInfo(
     val bundleIdentifier: String,

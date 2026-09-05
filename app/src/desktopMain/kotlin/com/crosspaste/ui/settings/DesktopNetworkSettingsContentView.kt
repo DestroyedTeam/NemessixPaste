@@ -15,8 +15,13 @@ import com.crosspaste.ui.theme.AppUISize.xxxxLarge
 import org.koin.compose.koinInject
 
 @Composable
-fun DesktopNetworkSettingsContentView() {
+fun DesktopNetworkSettingsContentView(
+    modifier: Modifier = Modifier,
+    leadingContent: @Composable (() -> Unit)? = null,
+) {
     NetworkSettingsContentView(
+        modifier = modifier,
+        leadingContent = leadingContent,
         syncExtContent = {
             DesktopSyncExtContent()
         },

@@ -1,9 +1,10 @@
 package com.crosspaste.ui.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.HorizontalDivider
@@ -76,7 +77,12 @@ class DesktopStoragePathManager : StoragePathManager {
             }
         }
 
-        SettingSectionCard {
+        SettingSectionCard(
+            modifier =
+                Modifier
+                    .settingsFocusTarget("settings.row.storage_directory")
+                    .focusable(),
+        ) {
             if (useDefaultStoragePath) {
                 SettingListSwitchItem(
                     title = "use_default_storage_path",
@@ -91,7 +97,7 @@ class DesktopStoragePathManager : StoragePathManager {
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(giant)
+                        .heightIn(min = giant)
                         .padding(horizontal = medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

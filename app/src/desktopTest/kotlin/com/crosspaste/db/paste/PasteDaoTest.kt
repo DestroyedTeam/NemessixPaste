@@ -80,6 +80,15 @@ class PasteDaoTest {
 
     private val pasteTagDao = SqlPasteTagDao(database)
 
+    private fun runTaskSubmissionsImmediately() {
+        coEvery { taskSubmitter.submit(any()) } coAnswers {
+            val block = firstArg<suspend com.crosspaste.task.TaskBuilder.() -> Unit>()
+            val builder = mockk<com.crosspaste.task.TaskBuilder>(relaxed = true)
+            every { builder.addDeletePasteTasks(any()) } returns builder
+            block.invoke(builder)
+        }
+    }
+
     private fun createTestPasteData(
         text: String = "hello world",
         pasteType: PasteType = PasteType.TEXT_TYPE,
@@ -235,6 +244,116 @@ class PasteDaoTest {
         }
 
     // --- Delete ---
+
+    @Test
+    fun `countAllDeleteExceptTagged matches active rows targeted by clear history`() =
+        runTest {
+            pasteDao.createPasteData(createTestPasteData(text = "untagged one"))
+            pasteDao.createPasteData(createTestPasteData(text = "untagged two"))
+            pasteDao.createPasteData(
+                createTestPasteData(text = "still loading"),
+                pasteState = PasteState.LOADING,
+            )
+            val taggedId = pasteDao.createPasteData(createTestPasteData(text = "tagged"))
+            val deletedId = pasteDao.createPasteData(createTestPasteData(text = "already deleted"))
+            val tagId = pasteTagDao.createPasteTag("Keep", 0xFF007AFF)
+            pasteTagDao.switchPinPasteTagBlock(taggedId, tagId)
+            pasteDao.updatePasteState(deletedId, PasteState.DELETED)
+
+            assertEquals(2L, pasteDao.countAllDeleteExceptTagged())
+        }
+
+    @Test
+    fun `delete snapshot never includes clipboard rows created after confirmation`() =
+        runTest {
+            runTaskSubmissionsImmediately()
+            val firstId = pasteDao.createPasteData(createTestPasteData(text = "first candidate"))
+            val secondId = pasteDao.createPasteData(createTestPasteData(text = "second candidate"))
+            val taggedId = pasteDao.createPasteData(createTestPasteData(text = "initially tagged"))
+            val loadingId =
+                pasteDao.createPasteData(
+                    createTestPasteData(text = "still loading"),
+                    pasteState = PasteState.LOADING,
+                )
+            val tagId = pasteTagDao.createPasteTag("Keep", 0xFF007AFF)
+            pasteTagDao.switchPinPasteTagBlock(taggedId, tagId)
+
+            val snapshot = pasteDao.getAllDeleteExceptTaggedIds()
+            assertEquals(setOf(firstId, secondId), snapshot.toSet())
+
+            val laterId = pasteDao.createPasteData(createTestPasteData(text = "created after confirmation"))
+            pasteTagDao.switchPinPasteTagBlock(taggedId, tagId)
+
+            assertEquals(
+                PasteDeleteSnapshotResult.Marked(2),
+                pasteDao.markDeleteSnapshot(snapshot).getOrThrow(),
+            )
+            assertNull(pasteDao.getNoDeletePasteData(firstId))
+            assertNull(pasteDao.getNoDeletePasteData(secondId))
+            assertNotNull(pasteDao.getNoDeletePasteData(laterId))
+            assertNotNull(pasteDao.getNoDeletePasteData(taggedId))
+            assertNotNull(pasteDao.getLoadingPasteData(loadingId))
+        }
+
+    @Test
+    fun `loaded publication statements cannot revive deleted loading rows`() =
+        runTest {
+            runTaskSubmissionsImmediately()
+            val localReleaseId =
+                pasteDao.createPasteData(
+                    createTestPasteData(text = "local release"),
+                    pasteState = PasteState.LOADING,
+                )
+            val remoteReleaseId =
+                pasteDao.createPasteData(
+                    createTestPasteData(text = "remote release"),
+                    pasteState = PasteState.LOADING,
+                )
+            pasteDao.markDeletePasteData(localReleaseId).getOrThrow()
+            pasteDao.markDeletePasteData(remoteReleaseId).getOrThrow()
+
+            database.pasteDatabaseQueries.updatePasteDataToLoaded(
+                pasteAppearItem = null,
+                pasteCollection = "[]",
+                pasteType = PasteType.TEXT_TYPE.type.toLong(),
+                pasteSearchContent = "released",
+                size = 1L,
+                hash = "released",
+                id = localReleaseId,
+            )
+            assertEquals(0L, database.pasteDatabaseQueries.change().executeAsOne())
+            database.pasteDatabaseQueries.updatePasteDataStateToLoadedIfLoading(remoteReleaseId)
+            assertEquals(0L, database.pasteDatabaseQueries.change().executeAsOne())
+
+            assertNull(pasteDao.getNoDeletePasteData(localReleaseId))
+            assertNull(pasteDao.getNoDeletePasteData(remoteReleaseId))
+            assertNotNull(pasteDao.getDeletePasteData(localReleaseId))
+            assertNotNull(pasteDao.getDeletePasteData(remoteReleaseId))
+        }
+
+    @Test
+    fun `tagging a captured row aborts exact delete and returns a reconfirmation subset`() =
+        runTest {
+            runTaskSubmissionsImmediately()
+            val retainedId = pasteDao.createPasteData(createTestPasteData(text = "tag before confirm"))
+            val deletableId = pasteDao.createPasteData(createTestPasteData(text = "still deletable"))
+            val snapshot = pasteDao.getAllDeleteExceptTaggedIds()
+            val tagId = pasteTagDao.createPasteTag("Keep", 0xFF007AFF)
+
+            pasteTagDao.switchPinPasteTagBlock(retainedId, tagId)
+
+            val changed = pasteDao.markDeleteSnapshot(snapshot).getOrThrow()
+            assertEquals(PasteDeleteSnapshotResult.Changed(listOf(deletableId)), changed)
+            assertNotNull(pasteDao.getNoDeletePasteData(retainedId))
+            assertNotNull(pasteDao.getNoDeletePasteData(deletableId))
+
+            assertEquals(
+                PasteDeleteSnapshotResult.Marked(1),
+                pasteDao.markDeleteSnapshot((changed as PasteDeleteSnapshotResult.Changed).candidateIds).getOrThrow(),
+            )
+            assertNotNull(pasteDao.getNoDeletePasteData(retainedId))
+            assertNull(pasteDao.getNoDeletePasteData(deletableId))
+        }
 
     @Test
     fun `markDeletePasteData marks paste as deleted`() =

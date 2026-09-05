@@ -18,7 +18,7 @@ import com.crosspaste.ui.theme.AppUIColors
 import org.koin.compose.koinInject
 
 @Composable
-fun CrossPasteMainWindowContent() {
+fun CrossPasteMainWindowContent(isSettingsWorkspace: Boolean) {
     val screenProvider = koinInject<DesktopScreenProvider>()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
@@ -32,43 +32,54 @@ fun CrossPasteMainWindowContent() {
                 Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxSize(),
-            ) {
-                Row(
-                    modifier =
-                        Modifier
-                            .width(appSizeValue.mainMenuSize.width)
-                            .fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.surfaceContainer),
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(appSizeValue.windowDecorationHeight)
-                                    .offset(y = -appSizeValue.windowDecorationHeight)
-                                    .background(MaterialTheme.colorScheme.surfaceContainer),
-                        ) {}
-
-                        MainMenuView()
-                    }
-                }
+            if (isSettingsWorkspace) {
                 Box(
                     modifier =
                         Modifier
-                            .width(appSizeValue.mainContentSize.width)
-                            .fillMaxHeight()
+                            .fillMaxSize()
                             .background(AppUIColors.appBackground),
                 ) {
-                    WindowDecoration()
                     screenProvider.screen()
+                }
+            } else {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxSize(),
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .width(appSizeValue.mainMenuSize.width)
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(appSizeValue.windowDecorationHeight)
+                                        .offset(y = -appSizeValue.windowDecorationHeight)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer),
+                            ) {}
+
+                            MainMenuView()
+                        }
+                    }
+                    Box(
+                        modifier =
+                            Modifier
+                                .width(appSizeValue.mainContentSize.width)
+                                .fillMaxHeight()
+                                .background(AppUIColors.appBackground),
+                    ) {
+                        WindowDecoration()
+                        screenProvider.screen()
+                    }
                 }
             }
         }

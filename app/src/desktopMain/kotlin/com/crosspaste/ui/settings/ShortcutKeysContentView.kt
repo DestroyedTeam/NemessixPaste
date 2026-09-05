@@ -41,14 +41,17 @@ import com.crosspaste.ui.theme.AppUISize.tiny
 import org.koin.compose.koinInject
 
 @Composable
-fun ShortcutKeysContentView() {
+fun ShortcutKeysContentView(
+    modifier: Modifier = Modifier,
+    showPermissionPrompt: Boolean = true,
+) {
     val appLaunchState = koinInject<DesktopAppLaunchState>()
     val platform = koinInject<Platform>()
 
     var showGrantAccessibilityDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (platform.isMacos() && !appLaunchState.accessibilityPermissions) {
+        if (showPermissionPrompt && platform.isMacos() && !appLaunchState.accessibilityPermissions) {
             showGrantAccessibilityDialog = true
         }
     }
@@ -60,7 +63,8 @@ fun ShortcutKeysContentView() {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
         item {

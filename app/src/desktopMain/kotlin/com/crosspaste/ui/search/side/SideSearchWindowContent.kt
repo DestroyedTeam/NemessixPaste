@@ -9,6 +9,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -16,8 +17,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -38,6 +41,13 @@ import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
 import java.util.concurrent.atomic.AtomicLong
 
+internal val LocalShelfRuntimeTarget = staticCompositionLocalOf { "linux-generic" }
+
+internal fun shelfRuntimeTag(
+    semantic: String,
+    target: String,
+): String = "nemessix.shelf.$semantic.$target"
+
 @Composable
 internal fun SideSearchWindowContent(
     sessionState: SearchShelfSessionState,
@@ -49,6 +59,14 @@ internal fun SideSearchWindowContent(
     val searchViewModel = koinInject<PasteSearchViewModel>()
     val platform = koinInject<Platform>()
     val isMacos = remember { platform.isMacos() }
+    val runtimeTarget =
+        remember {
+            when {
+                platform.isMacos() -> "macos"
+                platform.isWindows() -> "windows"
+                else -> "linux-generic"
+            }
+        }
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
     val scope = rememberCoroutineScope()
@@ -78,8 +96,11 @@ internal fun SideSearchWindowContent(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(AppUIColors.searchShelfBackground)
-                    .testTag("uios.shelf-root")
+                    // macOS owns the single structural material layer in AppKit. Keeping the
+                    // Compose foundation transparent lets that material (or its opaque Reduce
+                    // Transparency fallback) remain visible without stacking a second blur.
+                    .background(if (isMacos) Color.Transparent else AppUIColors.searchShelfBackground)
+                    .testTag(shelfRuntimeTag("surface", runtimeTarget))
                     .handleSideWindowQuickPaste(
                         isMacos = isMacos,
                         searchResultSize = { searchViewModel.searchResults.value.size },
@@ -127,44 +148,48 @@ internal fun SideSearchWindowContent(
                         onDismiss = onDismiss,
                     ),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                SideSearchInputView(
-                    isSearchInteractionMode =
-                        sessionState.interactionMode.value == SearchShelfInteractionMode.SEARCH_INPUT,
-                    isPreview = searchWindowInfo.trigger == WindowTrigger.PREVIEW,
-                    onSearchInputPointerIntent = {
-                        viewModel.setFocusedElement(FocusedElement.SEARCH_INPUT)
-                        sessionState.arm(openSessionId)
-                    },
-                    onSearchInputChanged = { input ->
-                        // BasicTextField can receive a trailing IME edit from the global shortcut
-                        // after focus moves here. Without an in-window text KeyDown, keep recall
-                        // mode and leave the query untouched.
-                        if (
-                            sessionState.shouldAcceptInputChange(
-                                expectedSessionId = openSessionId,
-                                isWindowFocused = windowInfo.isWindowFocused,
-                                focusedElement = viewModel.focusedElement.value,
-                            )
-                        ) {
-                            searchViewModel.updateInputSearch(input)
-                        }
-                    },
-                )
-                SidePasteboardContentView(
-                    isCtrlPressed = isPrimaryModifierPressed,
-                    isShiftPressed = isShiftPressed,
+            CompositionLocalProvider(LocalShelfRuntimeTarget provides runtimeTarget) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    SideSearchInputView(
+                        isSearchInteractionMode =
+                            sessionState.interactionMode.value == SearchShelfInteractionMode.SEARCH_INPUT,
+                        isPreview = searchWindowInfo.trigger == WindowTrigger.PREVIEW,
+                        onSearchInputPointerIntent = {
+                            viewModel.setFocusedElement(FocusedElement.SEARCH_INPUT)
+                            sessionState.arm(openSessionId)
+                        },
+                        onSearchInputChanged = { input ->
+                            // BasicTextField can receive a trailing IME edit from the global shortcut
+                            // after focus moves here. Without an in-window text KeyDown, keep recall
+                            // mode and leave the query untouched.
+                            if (
+                                sessionState.shouldAcceptInputChange(
+                                    expectedSessionId = openSessionId,
+                                    isWindowFocused = windowInfo.isWindowFocused,
+                                    focusedElement = viewModel.focusedElement.value,
+                                )
+                            ) {
+                                searchViewModel.updateInputSearch(input)
+                            }
+                        },
+                        onHistoryNavigation = onHistoryNavigation,
+                        onDismiss = onDismiss,
+                    )
+                    SidePasteboardContentView(
+                        isCtrlPressed = isPrimaryModifierPressed,
+                        isShiftPressed = isShiftPressed,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = appSizeValue.sideSearchTopBarHeight),
+                    thickness = 1.dp,
+                    color = AppUIColors.searchDivider,
                 )
             }
-
-            HorizontalDivider(
-                modifier =
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = appSizeValue.sideSearchTopBarHeight),
-                thickness = 1.dp,
-                color = AppUIColors.searchDivider,
-            )
         }
     }
 }

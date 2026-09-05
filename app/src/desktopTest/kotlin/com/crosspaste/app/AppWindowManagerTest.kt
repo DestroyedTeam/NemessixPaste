@@ -1,5 +1,6 @@
 package com.crosspaste.app
 
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowState
 import com.crosspaste.config.DesktopAppConfig
@@ -88,6 +89,58 @@ class AppWindowManagerTest {
         assertEquals(2, testAppWindowManager.pasterId)
         runBlocking { testAppWindowManager.toPaste() }
         assertEquals(3, testAppWindowManager.pasterId)
+    }
+
+    @Test
+    fun `every main window show advances presentation without overwriting workspace size`() {
+        val windowManager = createWindowManager()
+        val customWorkspaceSize = DpSize(910.dp, 735.dp)
+        windowManager.getCurrentMainWindowInfo().state.size = customWorkspaceSize
+
+        val initialPresentation = windowManager.getCurrentMainWindowInfo().presentationId
+        windowManager.showMainWindow(WindowTrigger.MENU)
+        val firstPresentation = windowManager.getCurrentMainWindowInfo().presentationId
+        windowManager.hideMainWindow()
+        windowManager.showMainWindow(WindowTrigger.MENU)
+        val secondPresentation = windowManager.getCurrentMainWindowInfo().presentationId
+
+        assertTrue(firstPresentation > initialPresentation)
+        assertTrue(secondPresentation > firstPresentation)
+        assertEquals(customWorkspaceSize, windowManager.getCurrentMainWindowInfo().state.size)
+    }
+
+    @Test
+    fun `rapid search hide and show advances presentation even when final visible state is unchanged`() {
+        val windowManager = createWindowManager()
+
+        windowManager.showSearchWindow(WindowTrigger.SHORTCUT)
+        val firstPresentation = windowManager.getCurrentSearchWindowInfo().presentationId
+        windowManager.hideSearchWindow()
+        windowManager.showSearchWindow(WindowTrigger.SHORTCUT)
+        val secondPresentation = windowManager.getCurrentSearchWindowInfo().presentationId
+
+        assertTrue(windowManager.getCurrentSearchWindowInfo().show)
+        assertEquals(WindowTrigger.SHORTCUT, windowManager.getCurrentSearchWindowInfo().trigger)
+        assertTrue(firstPresentation > 0L)
+        assertTrue(secondPresentation > firstPresentation)
+    }
+
+    @Test
+    fun `preview refresh preserves presentation while interactive claim advances it`() {
+        val windowManager = createWindowManager()
+
+        windowManager.showSearchWindowPreview()
+        val previewPresentation = windowManager.getCurrentSearchWindowInfo().presentationId
+        windowManager.showSearchWindowPreview()
+        assertEquals(previewPresentation, windowManager.getCurrentSearchWindowInfo().presentationId)
+
+        windowManager.showSearchWindow(WindowTrigger.TRAY_ICON)
+        val interactivePresentation = windowManager.getCurrentSearchWindowInfo().presentationId
+        windowManager.showSearchWindowPreview()
+
+        assertTrue(interactivePresentation > previewPresentation)
+        assertEquals(interactivePresentation, windowManager.getCurrentSearchWindowInfo().presentationId)
+        assertEquals(WindowTrigger.TRAY_ICON, windowManager.getCurrentSearchWindowInfo().trigger)
     }
 
     @Test

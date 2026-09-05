@@ -8,15 +8,74 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @EnabledOnOs(OS.MAC)
 class MacosWindowFocusApiTest {
+
+    @Test
+    fun `malformed capture envelope releases its out of band native lease`() {
+        val released = mutableListOf<Long>()
+        assertNull(
+            consumeCapturedFocusEnvelope(
+                raw = "not-versioned-metadata",
+                leasedTargetToken = 41L,
+                releaseNative = { token -> released.add(token) },
+            ),
+        )
+        assertEquals(listOf(41L), released)
+
+        val validForDifferentToken =
+            listOf(
+                "1",
+                "42",
+                "123",
+                encodeMetadata("com.example.Editor"),
+                encodeMetadata("Editor"),
+                encodeMetadata("ax-window:123:42"),
+            ).joinToString("|")
+        assertNull(
+            consumeCapturedFocusEnvelope(
+                raw = validForDifferentToken,
+                leasedTargetToken = 43L,
+                releaseNative = { token -> released.add(token) },
+            ),
+        )
+        assertEquals(listOf(41L, 43L), released)
+    }
+
+    @Test
+    fun `valid capture envelope preserves its native lease`() {
+        val released = mutableListOf<Long>()
+        val raw =
+            listOf(
+                "1",
+                "44",
+                "321",
+                encodeMetadata("com.example.Editor"),
+                encodeMetadata("Editor"),
+                encodeMetadata("ax-window:321:44"),
+            ).joinToString("|")
+
+        val target =
+            assertNotNull(
+                consumeCapturedFocusEnvelope(
+                    raw = raw,
+                    leasedTargetToken = 44L,
+                    releaseNative = { token -> released.add(token) },
+                ),
+            )
+        assertEquals(44L, target.token)
+        assertTrue(released.isEmpty())
+    }
 
     @Test
     fun `native focus ABI enforces monotonic generations and permanent tombstones`() {
@@ -28,10 +87,10 @@ class MacosWindowFocusApiTest {
         assertEquals(1, api.isWindowFocusGenerationLatest(first))
         // A current generation reaches the operation and returns the null-handle result without
         // opening or focusing a real window.
-        assertEquals(0, api.bringWindowToFront(null, 0, first))
+        assertEquals(0, api.bringWindowToFront(null, 0, first, NATIVE_CALL_TIMEOUT_MILLIS))
 
         assertEquals(1, api.retireWindowFocusGeneration(first))
-        api.drainWindowFocusMainQueue()
+        assertEquals(1, api.drainWindowFocusMainQueue(NATIVE_CALL_TIMEOUT_MILLIS))
         // Explicit restore is legal after retirement while A remains the latest generation.
         assertEquals(1, api.isWindowFocusGenerationLatest(first))
 
@@ -42,9 +101,12 @@ class MacosWindowFocusApiTest {
         assertEquals(0, api.isWindowFocusGenerationLatest(first))
         assertEquals(1, api.isWindowFocusGenerationLatest(second))
         assertEquals(0, api.activateWindowFocusGeneration(first), "late A cannot replace B")
-        assertEquals(WINDOW_FOCUS_CANCELLED, api.bringWindowToFront(null, 0, first))
+        assertEquals(
+            WINDOW_FOCUS_CANCELLED,
+            api.bringWindowToFront(null, 0, first, NATIVE_CALL_TIMEOUT_MILLIS),
+        )
         assertEquals(0, api.retireWindowFocusGeneration(first), "old cancel cannot affect B")
-        assertEquals(0, api.bringWindowToFront(null, 0, second))
+        assertEquals(0, api.bringWindowToFront(null, 0, second, NATIVE_CALL_TIMEOUT_MILLIS))
 
         assertEquals(1, api.retireWindowFocusGeneration(second))
         assertEquals(1, api.isWindowFocusGenerationLatest(second), "B restore closure may run")
@@ -63,14 +125,17 @@ class MacosWindowFocusApiTest {
         )
         assertEquals(
             WINDOW_FOCUS_CANCELLED,
-            api.bringWindowToFront(null, 0, cancelledBeforeActivation),
+            api.bringWindowToFront(null, 0, cancelledBeforeActivation, NATIVE_CALL_TIMEOUT_MILLIS),
         )
 
         val finalGeneration = MacWindowFocusGenerationSource.next()
         assertEquals(1, api.activateWindowFocusGeneration(finalGeneration))
         assertEquals(1, api.retireWindowFocusGeneration(finalGeneration))
         assertEquals(0, api.activateWindowFocusGeneration(finalGeneration), "cancelled generation cannot revive")
-        assertEquals(WINDOW_FOCUS_CANCELLED, api.bringWindowToFront(null, 0, finalGeneration))
+        assertEquals(
+            WINDOW_FOCUS_CANCELLED,
+            api.bringWindowToFront(null, 0, finalGeneration, NATIVE_CALL_TIMEOUT_MILLIS),
+        )
     }
 
     @Test
@@ -78,136 +143,166 @@ class MacosWindowFocusApiTest {
         val api = MacosApi.INSTANCE
         val generation = MacWindowFocusGenerationSource.next()
         val request = MacSearchPasteRequestSource.next()
+        val target = captureAndBindTarget(api, generation)
         assertEquals(1, api.activateWindowFocusGeneration(generation))
         assertEquals(1, api.retireWindowFocusGeneration(generation))
 
-        assertEquals(0, api.cancelSearchPasteRequest(request), "no waiter exists yet")
-        assertEquals(
-            SEARCH_PASTE_CANCELLED,
-            api.searchToBackAndPaste(
-                activeBundleIdentifier(),
-                pasteKeyMemory(),
-                PASTE_KEY_COUNT,
-                generation,
-                request,
-                SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
-            ),
-        )
-        assertEquals(0, api.getSearchPasteRequestPhase(request))
+        try {
+            assertEquals(0, api.cancelSearchPasteRequest(request), "no waiter exists yet")
+            assertEquals(
+                SEARCH_PASTE_CANCELLED,
+                api.searchToBackAndPaste(
+                    target.token,
+                    pasteKeyMemory(),
+                    PASTE_KEY_COUNT,
+                    generation,
+                    request,
+                    SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
+                ),
+            )
+            assertEquals(0, api.getSearchPasteRequestPhase(request))
+        } finally {
+            assertEquals(1, api.releaseSearchFocusTarget(target.token))
+        }
     }
 
+    // These three live restore/injection tests require an authorized disposable editor with an
+    // editable AX control in the foreground. They must not run against an arbitrary developer app:
+    // absence of that control correctly cancels before RESTORED, and a scheduling delay could let
+    // the test post a real paste. Deterministic cancellation/publication tests run in the coordinator
+    // suite; opt into this integration layer only with the disposable target prepared.
     @Test
+    @EnabledIfEnvironmentVariable(named = "NEMESSIXPASTE_LIVE_PASTE_TESTS", matches = "1")
     fun `native paste timeout cancels delayed injection before clipboard can advance`() {
         val api = MacosApi.INSTANCE
         val generation = MacWindowFocusGenerationSource.next()
         val request = MacSearchPasteRequestSource.next()
+        val target = captureAndBindTarget(api, generation)
         assertEquals(1, api.activateWindowFocusGeneration(generation))
         assertEquals(1, api.retireWindowFocusGeneration(generation))
 
-        assertEquals(
-            SEARCH_PASTE_TIMED_OUT,
-            api.searchToBackAndPaste(
-                activeBundleIdentifier(),
-                pasteKeyMemory(),
-                PASTE_KEY_COUNT,
-                generation,
-                request,
-                1,
-            ),
-        )
-        assertEquals(0, api.getSearchPasteRequestPhase(request))
+        try {
+            assertEquals(
+                SEARCH_PASTE_TIMED_OUT,
+                api.searchToBackAndPaste(
+                    target.token,
+                    pasteKeyMemory(),
+                    PASTE_KEY_COUNT,
+                    generation,
+                    request,
+                    1,
+                ),
+            )
+            assertEquals(0, api.getSearchPasteRequestPhase(request))
+        } finally {
+            assertEquals(1, api.releaseSearchFocusTarget(target.token))
+        }
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "NEMESSIXPASTE_LIVE_PASTE_TESTS", matches = "1")
     fun `new focus generation between restore and delayed paste cancels native ack`() =
         runBlocking {
             val api = MacosApi.INSTANCE
             val firstGeneration = MacWindowFocusGenerationSource.next()
             val request = MacSearchPasteRequestSource.next()
+            val target = captureAndBindTarget(api, firstGeneration)
             assertEquals(1, api.activateWindowFocusGeneration(firstGeneration))
             assertEquals(1, api.retireWindowFocusGeneration(firstGeneration))
 
-            val firstPaste =
-                async(Dispatchers.IO) {
-                    api.searchToBackAndPaste(
-                        activeBundleIdentifier(),
-                        pasteKeyMemory(),
-                        PASTE_KEY_COUNT,
-                        firstGeneration,
-                        request,
-                        SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
-                    )
+            try {
+                val firstPaste =
+                    async(Dispatchers.IO) {
+                        api.searchToBackAndPaste(
+                            target.token,
+                            pasteKeyMemory(),
+                            PASTE_KEY_COUNT,
+                            firstGeneration,
+                            request,
+                            SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
+                        )
+                    }
+                withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) {
+                    while (api.getSearchPasteRequestPhase(request) != SEARCH_PASTE_PHASE_RESTORED) {
+                        delay(2)
+                    }
                 }
-            withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) {
-                while (api.getSearchPasteRequestPhase(request) != SEARCH_PASTE_PHASE_RESTORED) {
-                    delay(2)
-                }
-            }
 
-            val secondGeneration = MacWindowFocusGenerationSource.next()
-            assertEquals(1, api.activateWindowFocusGeneration(secondGeneration))
-            assertEquals(
-                SEARCH_PASTE_CANCELLED,
-                withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) { firstPaste.await() },
-            )
-            assertEquals(0, api.isWindowFocusGenerationLatest(firstGeneration))
-            assertEquals(0, api.getSearchPasteRequestPhase(request))
-            assertTrue(api.retireWindowFocusGeneration(secondGeneration) != 0)
+                val secondGeneration = MacWindowFocusGenerationSource.next()
+                assertEquals(1, api.activateWindowFocusGeneration(secondGeneration))
+                assertEquals(
+                    SEARCH_PASTE_CANCELLED,
+                    withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) { firstPaste.await() },
+                )
+                assertEquals(0, api.isWindowFocusGenerationLatest(firstGeneration))
+                assertEquals(0, api.getSearchPasteRequestPhase(request))
+                assertTrue(api.retireWindowFocusGeneration(secondGeneration) != 0)
+            } finally {
+                assertEquals(1, api.releaseSearchFocusTarget(target.token))
+            }
         }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = "NEMESSIXPASTE_LIVE_PASTE_TESTS", matches = "1")
     fun `late stale generation request cannot evict active newer paste request`() =
         runBlocking {
             val api = MacosApi.INSTANCE
             val staleGeneration = MacWindowFocusGenerationSource.next()
+            val staleTarget = captureAndBindTarget(api, staleGeneration)
             assertEquals(1, api.activateWindowFocusGeneration(staleGeneration))
             assertEquals(1, api.retireWindowFocusGeneration(staleGeneration))
 
             val currentGeneration = MacWindowFocusGenerationSource.next()
             val currentRequest = MacSearchPasteRequestSource.next()
+            val currentTarget = captureAndBindTarget(api, currentGeneration)
             assertEquals(1, api.activateWindowFocusGeneration(currentGeneration))
             assertEquals(1, api.retireWindowFocusGeneration(currentGeneration))
-            val currentPaste =
-                async(Dispatchers.IO) {
+            try {
+                val currentPaste =
+                    async(Dispatchers.IO) {
+                        api.searchToBackAndPaste(
+                            currentTarget.token,
+                            pasteKeyMemory(),
+                            PASTE_KEY_COUNT,
+                            currentGeneration,
+                            currentRequest,
+                            SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
+                        )
+                    }
+                withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) {
+                    while (api.getSearchPasteRequestPhase(currentRequest) != SEARCH_PASTE_PHASE_RESTORED) {
+                        delay(2)
+                    }
+                }
+
+                val lateStaleRequest = MacSearchPasteRequestSource.next()
+                assertEquals(
+                    SEARCH_PASTE_CANCELLED,
                     api.searchToBackAndPaste(
-                        activeBundleIdentifier(),
+                        staleTarget.token,
                         pasteKeyMemory(),
                         PASTE_KEY_COUNT,
-                        currentGeneration,
-                        currentRequest,
+                        staleGeneration,
+                        lateStaleRequest,
                         SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
-                    )
-                }
-            withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) {
-                while (api.getSearchPasteRequestPhase(currentRequest) != SEARCH_PASTE_PHASE_RESTORED) {
-                    delay(2)
-                }
+                    ),
+                )
+                assertEquals(
+                    SEARCH_PASTE_PHASE_RESTORED,
+                    api.getSearchPasteRequestPhase(currentRequest),
+                    "stale A must not advance the request watermark or evict B",
+                )
+
+                assertEquals(1, api.cancelSearchPasteRequest(currentRequest))
+                assertEquals(
+                    SEARCH_PASTE_CANCELLED,
+                    withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) { currentPaste.await() },
+                )
+                assertEquals(0, api.getSearchPasteRequestPhase(lateStaleRequest))
+            } finally {
+                assertEquals(1, api.releaseSearchFocusTarget(staleTarget.token))
+                assertEquals(1, api.releaseSearchFocusTarget(currentTarget.token))
             }
-
-            val lateStaleRequest = MacSearchPasteRequestSource.next()
-            assertEquals(
-                SEARCH_PASTE_CANCELLED,
-                api.searchToBackAndPaste(
-                    activeBundleIdentifier(),
-                    pasteKeyMemory(),
-                    PASTE_KEY_COUNT,
-                    staleGeneration,
-                    lateStaleRequest,
-                    SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
-                ),
-            )
-            assertEquals(
-                SEARCH_PASTE_PHASE_RESTORED,
-                api.getSearchPasteRequestPhase(currentRequest),
-                "stale A must not advance the request watermark or evict B",
-            )
-
-            assertEquals(1, api.cancelSearchPasteRequest(currentRequest))
-            assertEquals(
-                SEARCH_PASTE_CANCELLED,
-                withTimeout(SEARCH_PASTE_TEST_TIMEOUT_MILLIS.toLong()) { currentPaste.await() },
-            )
-            assertEquals(0, api.getSearchPasteRequestPhase(lateStaleRequest))
         }
 
     @Test
@@ -231,7 +326,7 @@ class MacosWindowFocusApiTest {
         // regular request immediately, but B still needs one native main-queue turn after any A
         // restore that already crossed its generation check.
         assertEquals(1, api.completeWindowFocusGeneration(generation))
-        api.drainWindowFocusMainQueue()
+        assertEquals(1, api.drainWindowFocusMainQueue(NATIVE_CALL_TIMEOUT_MILLIS))
 
         assertEquals(0, api.isWindowFocusOrderingGenerationActive(generation))
         assertEquals(generation, api.getLastCompletedWindowFocusOrderingGeneration())
@@ -240,23 +335,108 @@ class MacosWindowFocusApiTest {
         assertEquals(1, api.retireWindowFocusGeneration(generation))
     }
 
+    @Test
+    fun `captured target ABI is versioned generation bound and released exactly once`() {
+        val api = MacosApi.INSTANCE
+        val initialCount = api.getSearchFocusTargetCount()
+        val generation = MacWindowFocusGenerationSource.next()
+        val target = captureTarget(api)
+
+        assertEquals(MacCapturedFocusTarget.CURRENT_VERSION, target.version)
+        assertTrue(target.processIdentifier > 0)
+        assertTrue(target.windowIdentifier.startsWith("ax-window:"))
+        assertEquals(initialCount + 1, api.getSearchFocusTargetCount())
+        assertEquals(1, api.bindSearchFocusTarget(target.token, generation))
+        assertEquals(1, api.bindSearchFocusTarget(target.token, generation), "same bind is idempotent")
+        assertEquals(1, api.bindSearchFocusTarget(target.token, generation + 1), "new recall supersedes A")
+        assertEquals(0, api.bindSearchFocusTarget(target.token, generation))
+        assertEquals(1, api.releaseSearchFocusTarget(target.token))
+        assertEquals(0, api.releaseSearchFocusTarget(target.token), "native token is exactly-once")
+        assertEquals(initialCount, api.getSearchFocusTargetCount())
+    }
+
+    @Test
+    fun `released exact target fails closed for restore and every paste ABI`() {
+        val api = MacosApi.INSTANCE
+        val generation = MacWindowFocusGenerationSource.next()
+        val target = captureAndBindTarget(api, generation)
+        val firstRequest = MacSearchPasteRequestSource.next()
+        val laterRequest = MacSearchPasteRequestSource.next()
+        assertEquals(1, api.activateWindowFocusGeneration(generation))
+        assertEquals(1, api.retireWindowFocusGeneration(generation))
+        assertEquals(1, api.releaseSearchFocusTarget(target.token))
+
+        assertEquals(
+            FOCUS_RESTORE_FAILED,
+            api.restoreSearchFocusTarget(target.token, generation, SEARCH_PASTE_TEST_TIMEOUT_MILLIS),
+        )
+        assertEquals(
+            SEARCH_PASTE_CANCELLED,
+            api.searchToBackAndPaste(
+                target.token,
+                pasteKeyMemory(),
+                PASTE_KEY_COUNT,
+                generation,
+                firstRequest,
+                SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
+            ),
+        )
+        assertEquals(
+            SEARCH_PASTE_CANCELLED,
+            api.simulatePasteCommandForGeneration(
+                target.token,
+                pasteKeyMemory(),
+                PASTE_KEY_COUNT,
+                generation,
+                laterRequest,
+                SEARCH_PASTE_TEST_TIMEOUT_MILLIS,
+            ),
+        )
+        assertEquals(
+            0,
+            api.isSearchPasteTargetCurrent(target.token, generation, SEARCH_PASTE_TEST_TIMEOUT_MILLIS),
+        )
+    }
+
     private fun pasteKeyMemory(): Memory =
         Memory((PASTE_KEY_COUNT * Int.SIZE_BYTES).toLong()).apply {
             setInt(0L, MAC_COMMAND_KEY_CODE)
             setInt(Int.SIZE_BYTES.toLong(), MAC_V_KEY_CODE)
         }
 
-    private fun activeBundleIdentifier(): String {
-        val activeAppInfo = assertNotNull(MacAppUtils.getCurrentActiveAppInfo())
-        return activeAppInfo.lineSequence().first()
+    private fun encodeMetadata(value: String): String =
+        Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
+
+    private fun captureAndBindTarget(
+        api: MacosApi,
+        generation: Long,
+    ): MacCapturedFocusTarget =
+        captureTarget(api).also {
+            assertEquals(1, api.bindSearchFocusTarget(it.token, generation))
+        }
+
+    private fun captureTarget(api: MacosApi): MacCapturedFocusTarget {
+        api.startSearchFocusTargetMonitor()
+        assertEquals(1, api.drainWindowFocusMainQueue(NATIVE_CALL_TIMEOUT_MILLIS))
+        val target =
+            assertNotNull(
+                MacAppUtils.captureSearchFocusTarget(
+                    excludedBundleIdentifier = "",
+                    requestedAtEpochMillis = System.currentTimeMillis(),
+                ),
+            )
+        assertEquals(1, api.drainWindowFocusMainQueue(NATIVE_CALL_TIMEOUT_MILLIS))
+        return target
     }
 
     private companion object {
         const val WINDOW_FOCUS_CANCELLED: Int = 1 shl 3
+        const val FOCUS_RESTORE_FAILED: Int = 0
         const val SEARCH_PASTE_CANCELLED: Int = 2
         const val SEARCH_PASTE_TIMED_OUT: Int = 3
         const val SEARCH_PASTE_PHASE_RESTORED: Int = 2
         const val SEARCH_PASTE_TEST_TIMEOUT_MILLIS: Int = 1_000
+        const val NATIVE_CALL_TIMEOUT_MILLIS: Int = 1_000
         const val PASTE_KEY_COUNT: Int = 2
         const val MAC_COMMAND_KEY_CODE: Int = 0x37
         const val MAC_V_KEY_CODE: Int = 0x09

@@ -33,7 +33,11 @@ import com.crosspaste.ui.theme.AppUISize.xxxxLarge
 import org.koin.compose.koinInject
 
 @Composable
-fun StorageSettingsContentView(storagePathManager: StoragePathManager? = null) {
+fun StorageSettingsContentView(
+    storagePathManager: StoragePathManager? = null,
+    modifier: Modifier = Modifier,
+    target: String = "linux-generic",
+) {
     val configManager = koinInject<CommonConfigManager>()
     val copywriter = koinInject<GlobalCopywriter>()
     val pasteDao = koinInject<PasteDao>()
@@ -44,7 +48,8 @@ fun StorageSettingsContentView(storagePathManager: StoragePathManager? = null) {
     val storageStatisticsScope = remember { StorageStatisticsScope(pasteDao) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
         item {
@@ -52,7 +57,7 @@ fun StorageSettingsContentView(storagePathManager: StoragePathManager? = null) {
         }
 
         item {
-            storageStatisticsScope.StorageStatisticsContentView()
+            storageStatisticsScope.StorageStatisticsContentView(target)
         }
 
         storagePathManager?.let {

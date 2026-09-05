@@ -6,7 +6,6 @@ import com.crosspaste.paste.PasteType
 import com.crosspaste.paste.item.PasteItem
 import com.crosspaste.paste.item.PasteItemReader
 import com.crosspaste.utils.FileUtils
-import com.crosspaste.utils.cpuDispatcher
 import com.crosspaste.utils.ioDispatcher
 import com.github.benmanes.caffeine.cache.Cache
 import com.github.benmanes.caffeine.cache.Caffeine
@@ -18,10 +17,11 @@ import java.util.concurrent.TimeUnit
 private const val RICH_PREVIEW_CACHE_MAX_WEIGHT = 2 * 1024 * 1024L
 private const val IMAGE_METADATA_CACHE_MAX_SIZE = 512L
 private const val SIDE_PREVIEW_CACHE_EXPIRE_MINUTES = 5L
+private const val RICH_PREVIEW_TEXT_LIMIT = 4096
 
 internal data class RichTextPreview(
     val charCount: Int,
-    val previewHtml: String?,
+    val previewText: String,
 )
 
 internal data class RichTextPreviewResult(
@@ -67,7 +67,7 @@ internal fun richTextPreviewCacheKey(pasteItem: PasteItem): RichTextPreviewCache
     )
 
 internal fun richTextPreviewWeight(preview: RichTextPreview): Int =
-    (preview.charCount + (preview.previewHtml?.length ?: 0))
+    preview.previewText.length
         .coerceAtLeast(1)
         .coerceAtMost(Int.MAX_VALUE)
 
@@ -75,8 +75,14 @@ internal fun shouldPlayAnimatedPreview(
     isSearchWindowVisible: Boolean,
     isScrolling: Boolean,
     isCurrentItemVisible: Boolean,
+    isSelected: Boolean = true,
     isReducedMotion: Boolean = false,
-): Boolean = isSearchWindowVisible && !isScrolling && isCurrentItemVisible && !isReducedMotion
+): Boolean =
+    isSearchWindowVisible &&
+        !isScrolling &&
+        isCurrentItemVisible &&
+        isSelected &&
+        !isReducedMotion
 
 internal fun shouldComposeAnimatedPreview(
     isSearchWindowVisible: Boolean,
@@ -87,8 +93,12 @@ internal fun shouldStartAnimatedDecoder(
     isSearchWindowVisible: Boolean,
     isScrolling: Boolean,
     isCurrentItemVisible: Boolean,
+    isSelected: Boolean,
+    isReducedMotion: Boolean,
 ): Boolean =
-    !isScrolling &&
+    isSelected &&
+        !isReducedMotion &&
+        !isScrolling &&
         shouldComposeAnimatedPreview(
             isSearchWindowVisible = isSearchWindowVisible,
             isCurrentItemVisible = isCurrentItemVisible,
@@ -128,11 +138,12 @@ internal object SidePreviewCaches {
         pasteItem: PasteItem,
         pasteItemReader: PasteItemReader,
     ): RichTextPreview =
-        withContext(cpuDispatcher) {
+        withContext(ioDispatcher) {
             richTextPreviewCache.get(richTextPreviewCacheKey(pasteItem)) {
+                val text = pasteItemReader.getText(pasteItem)
                 RichTextPreview(
-                    charCount = pasteItemReader.getText(pasteItem).length,
-                    previewHtml = pasteItemReader.getPreviewHtml(pasteItem),
+                    charCount = text.length,
+                    previewText = text.take(RICH_PREVIEW_TEXT_LIMIT),
                 )
             }
         }

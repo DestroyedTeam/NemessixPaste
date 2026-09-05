@@ -1,41 +1,56 @@
 package com.crosspaste.ui.settings
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults.buttonColors
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Delete
 import com.composables.icons.materialsymbols.rounded.Tag
+import com.crosspaste.db.paste.PasteDeleteSnapshotResult
 import com.crosspaste.i18n.GlobalCopywriter
-import com.crosspaste.ui.LocalAppSizeValueState
 import com.crosspaste.ui.LocalThemeExtState
 import com.crosspaste.ui.base.AnimatedSegmentedControl
 import com.crosspaste.ui.base.IconData
@@ -51,8 +66,11 @@ import com.crosspaste.ui.theme.AppUISize.xxLarge
 import com.crosspaste.ui.theme.AppUISize.xxxLarge
 import com.crosspaste.ui.theme.AppUISize.xxxxLarge
 import com.crosspaste.utils.Quadruple
+import com.crosspaste.utils.ioDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -84,9 +102,18 @@ fun StorageStatisticsScope.StorageStatisticsHeader() {
 }
 
 @Composable
-fun StorageStatisticsScope.StorageStatisticsContentView() {
+fun StorageStatisticsScope.StorageStatisticsContentView(target: String = "linux-generic") {
     val copywriter = koinInject<GlobalCopywriter>()
     val themeExt = LocalThemeExtState.current
+    val uiScope = rememberCoroutineScope()
+    val clearInvokerFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    var confirmationVisible by remember { mutableStateOf(false) }
+    var clearResultKey by remember { mutableStateOf<String?>(null) }
+    var clearCandidateIds by remember { mutableStateOf<List<Long>?>(null) }
+    var clearCountFailed by remember { mutableStateOf(false) }
+    var clearSnapshotChanged by remember { mutableStateOf(false) }
+    var clearCountRequest by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -124,13 +151,18 @@ fun StorageStatisticsScope.StorageStatisticsContentView() {
             )
     }
 
-    SettingSectionCard {
+    SettingSectionCard(
+        modifier =
+            Modifier
+                .settingsFocusTarget("settings.row.storage_statistics")
+                .focusable(),
+    ) {
         Column {
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .height(xxxxLarge)
+                        .heightIn(min = xxxxLarge)
                         .padding(horizontal = medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -179,7 +211,7 @@ fun StorageStatisticsScope.StorageStatisticsContentView() {
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .height(xxxxLarge)
+                            .heightIn(min = xxxxLarge)
                             .padding(horizontal = medium),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -244,23 +276,26 @@ fun StorageStatisticsScope.StorageStatisticsContentView() {
             HorizontalDivider()
 
             SettingListItem(
-                title = "clear_untagged_pasteboards",
+                title = "settings_clear_history",
+                subtitle = "settings_clear_history_desc",
                 icon = IconData(MaterialSymbols.Rounded.Delete, themeExt.redIconColor),
+                semanticId = "settings.row.settings_clear_history",
                 trailingContent = {
                     Button(
                         onClick = {
-                            cleaning = true
-                            scope.launch {
-                                try {
-                                    pasteDao.markAllDeleteExceptTagged()
-                                } finally {
-                                    cleaning = false
-                                    refresh()
-                                }
-                            }
+                            clearResultKey = null
+                            clearCandidateIds = null
+                            clearCountFailed = false
+                            clearSnapshotChanged = false
+                            clearCountRequest += 1
+                            confirmationVisible = true
                         },
                         enabled = !cleaning,
-                        modifier = Modifier.height(xxLarge),
+                        modifier =
+                            Modifier
+                                .heightIn(min = xxLarge)
+                                .settingsFocusTarget("settings.clear-history-invoker", clearInvokerFocus)
+                                .testTag("nemessix.settings.clear-history-invoker.$target"),
                         contentPadding = PaddingValues(horizontal = small2X),
                         colors =
                             buttonColors(
@@ -269,7 +304,7 @@ fun StorageStatisticsScope.StorageStatisticsContentView() {
                             ),
                     ) {
                         Text(
-                            copywriter.getText("manual_clear"),
+                            copywriter.getText("settings_clear_history"),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -278,63 +313,165 @@ fun StorageStatisticsScope.StorageStatisticsContentView() {
         }
     }
 
-    if (cleaning) {
-        CleaningProgressDialog(copywriter)
-    }
-}
-
-@Composable
-private fun CleaningProgressDialog(copywriter: GlobalCopywriter) {
-    val appSizeValue = LocalAppSizeValueState.current
-
-    AlertDialog(
-        modifier = Modifier.width(appSizeValue.dialogWidth),
-        properties =
-            DialogProperties(
-                usePlatformDefaultWidth = false,
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false,
-            ),
-        onDismissRequest = {},
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = tiny),
-            ) {
-                Icon(
-                    imageVector = MaterialSymbols.Rounded.Delete,
-                    contentDescription = null,
-                    modifier = Modifier.size(xLarge),
-                    tint = MaterialTheme.colorScheme.error,
-                )
-                Spacer(modifier = Modifier.width(medium))
-                Text(
-                    text = copywriter.getText("cleaning_in_progress"),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
+    if (confirmationVisible) {
+        LaunchedEffect(clearCountRequest) {
+            clearCandidateIds = null
+            clearCountFailed = false
+            clearSnapshotChanged = false
+            try {
+                clearCandidateIds =
+                    withContext(ioDispatcher) {
+                        pasteDao.getAllDeleteExceptTaggedIds()
+                    }
+            } catch (cancellationException: CancellationException) {
+                throw cancellationException
+            } catch (_: Exception) {
+                clearCountFailed = true
             }
-        },
-        text = {
+        }
+        LaunchedEffect(Unit) { cancelFocus.requestFocus() }
+        Surface(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = tiny)
+                    .testTag("nemessix.settings.destructive.$target")
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                            confirmationVisible = false
+                            clearInvokerFocus.requestFocus()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.46f),
+        ) {
             Column(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = tiny),
-                verticalArrangement = Arrangement.spacedBy(xLarge),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = copywriter.getText("cleaning_untagged_in_progress_desc"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.2f,
+                    text = copywriter.getText("settings_clear_history_title"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                CircularProgressIndicator()
+                Text(
+                    text =
+                        when {
+                            clearCountFailed -> copywriter.getText("settings_clear_history_count_failed")
+                            clearCandidateIds == null -> copywriter.getText("settings_clear_history_count_loading")
+                            else -> copywriter.getText("settings_clear_history_scope", clearCandidateIds?.size ?: 0)
+                        },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = copywriter.getText("settings_clear_history_irreversible"),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (clearSnapshotChanged) {
+                    Text(
+                        text = copywriter.getText("settings_clear_history_scope_changed"),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        modifier =
+                            Modifier
+                                .focusRequester(cancelFocus)
+                                .testTag("nemessix.settings.destructive.cancel.$target"),
+                        enabled = !cleaning,
+                        onClick = {
+                            confirmationVisible = false
+                            clearInvokerFocus.requestFocus()
+                        },
+                    ) {
+                        Text(copywriter.getText("cancel"))
+                    }
+                    if (clearCountFailed) {
+                        OutlinedButton(
+                            modifier = Modifier.testTag("nemessix.settings.destructive.retry-count.$target"),
+                            enabled = !cleaning,
+                            onClick = { clearCountRequest += 1 },
+                        ) {
+                            Text(copywriter.getText("settings_clear_history_count_retry"))
+                        }
+                    } else {
+                        Button(
+                            modifier = Modifier.testTag("nemessix.settings.destructive.confirm.$target"),
+                            enabled = !cleaning && clearCandidateIds.orEmpty().isNotEmpty(),
+                            colors =
+                                buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                            onClick = {
+                                val candidateIds = clearCandidateIds.orEmpty()
+                                cleaning = true
+                                uiScope.launch {
+                                    val result =
+                                        withContext(ioDispatcher) {
+                                            pasteDao.markDeleteSnapshot(candidateIds)
+                                        }
+                                    cleaning = false
+                                    when (val outcome = result.getOrNull()) {
+                                        is PasteDeleteSnapshotResult.Changed -> {
+                                            clearCandidateIds = outcome.candidateIds
+                                            clearSnapshotChanged = true
+                                        }
+                                        is PasteDeleteSnapshotResult.Marked -> {
+                                            refresh()
+                                            confirmationVisible = false
+                                            clearResultKey = "settings_clear_history_success"
+                                            clearInvokerFocus.requestFocus()
+                                        }
+                                        null -> {
+                                            refresh()
+                                            confirmationVisible = false
+                                            clearResultKey = "settings_clear_history_failed"
+                                            clearInvokerFocus.requestFocus()
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            if (cleaning) {
+                                CircularProgressIndicator(modifier = Modifier.size(xLarge))
+                            } else {
+                                Text(copywriter.getText("settings_clear_history_confirm"))
+                            }
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {},
-    )
+        }
+    }
+
+    clearResultKey?.let { resultKey ->
+        Text(
+            text = copywriter.getText(resultKey),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = tiny, start = medium, end = medium)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            color =
+                if (resultKey == "settings_clear_history_success") {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.error
+                },
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 }

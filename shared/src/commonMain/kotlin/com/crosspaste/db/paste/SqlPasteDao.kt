@@ -177,6 +177,51 @@ class SqlPasteDao(
             logger.error(e) { "Mark all delete except tagged failed" }
         }
 
+    override suspend fun countAllDeleteExceptTagged(): Long =
+        withContext(ioDispatcher) {
+            pasteDatabaseQueries.countNoTag().executeAsOne()
+        }
+
+    override suspend fun getAllDeleteExceptTaggedIds(): List<Long> =
+        withContext(ioDispatcher) {
+            pasteDatabaseQueries.queryAllNoTag().executeAsList()
+        }
+
+    override suspend fun markDeleteSnapshot(ids: List<Long>): Result<PasteDeleteSnapshotResult> {
+        val requestedIds = ids.distinct()
+        if (requestedIds.isEmpty()) return Result.success(PasteDeleteSnapshotResult.Marked(0))
+
+        return withContext(ioDispatcher) {
+            runCatching {
+                lateinit var outcome: PasteDeleteSnapshotResult
+                taskSubmitter.submit {
+                    outcome =
+                        database.transactionWithResult {
+                            val eligibleIdSet =
+                                requestedIds
+                                    .chunked(markDeleteBatchNum.toInt())
+                                    .flatMap { batch ->
+                                        pasteDatabaseQueries.queryNoTagByIds(batch).executeAsList()
+                                    }.toSet()
+                            val eligibleIds = requestedIds.filter(eligibleIdSet::contains)
+                            if (eligibleIds.size != requestedIds.size) {
+                                PasteDeleteSnapshotResult.Changed(eligibleIds)
+                            } else {
+                                requestedIds.chunked(markDeleteBatchNum.toInt()).forEach { batch ->
+                                    pasteDatabaseQueries.markDeletePasteData(batch)
+                                    addDeletePasteTasks(batch)
+                                }
+                                PasteDeleteSnapshotResult.Marked(requestedIds.size)
+                            }
+                        }
+                }
+                outcome
+            }.onFailure { e ->
+                logger.error(e) { "Mark captured delete snapshot failed" }
+            }
+        }
+    }
+
     override suspend fun markDeletePasteData(id: Long): Result<Unit> =
         withContext(ioDispatcher) {
             runCatching {

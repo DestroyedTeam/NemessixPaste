@@ -12,20 +12,23 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,18 +69,20 @@ import com.crosspaste.ui.model.PasteSearchViewModel
 import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.model.RequestPasteListFocus
 import com.crosspaste.ui.model.RequestSearchInputFocus
-import com.crosspaste.ui.paste.PasteEmptyScreenView
 import com.crosspaste.ui.paste.createPasteDataScope
 import com.crosspaste.ui.paste.side.preview.SidePreviewView
+import com.crosspaste.ui.search.side.LocalShelfRuntimeTarget
+import com.crosspaste.ui.search.side.shelfRuntimeTag
 import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.medium
 import com.crosspaste.ui.theme.AppUISize.tiny2X
 import com.crosspaste.ui.theme.AppUISize.tiny3XRoundedCornerShape
 import com.crosspaste.ui.theme.AppUISize.xxLarge
 import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
-import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
@@ -97,6 +102,37 @@ internal fun selectedFocusPasteId(
 ): Long? = activeSelectedIndex(selectedIndexes)?.let { searchResult.getOrNull(it)?.id }
 
 internal fun activeSelectedIndex(selectedIndexes: List<Int>): Int? = selectedIndexes.lastOrNull()
+
+/** Stable item identity, not transient LazyRow position, owns expensive preview visibility. */
+internal fun stableVisiblePasteIds(keys: List<Any?>): Set<Long> = keys.mapNotNull { it as? Long }.toSet()
+
+internal fun recallShelfStatus(
+    selectedIndex: Int?,
+    resultCount: Int,
+    localizedType: String?,
+    source: String?,
+): String {
+    if (resultCount <= 0) return "0"
+    val position = ((selectedIndex ?: 0).coerceIn(0, resultCount - 1) + 1)
+    return listOfNotNull(
+        "$position / $resultCount",
+        localizedType?.takeIf(String::isNotBlank),
+        source?.takeIf(String::isNotBlank),
+    ).joinToString("  ·  ")
+}
+
+/** Merges high-frequency trackpad/wheel events before asking LazyRow for one layout mutation. */
+internal class ShelfScrollDeltaAccumulator {
+    private var pending = 0f
+
+    @Synchronized
+    fun add(deltaPx: Float) {
+        pending += deltaPx
+    }
+
+    @Synchronized
+    fun drain(): Float = pending.also { pending = 0f }
+}
 
 internal fun searchShelfHoverDurationMillis(reducedMotion: Boolean): Int = if (reducedMotion) 0 else 300
 
@@ -123,6 +159,7 @@ fun SidePasteboardContentView(
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
+    val runtimeTarget = LocalShelfRuntimeTarget.current
     val reducedMotion = LocalSearchShelfReducedMotion.current
     val searchResult by pasteSearchViewModel.searchResults.collectAsState()
     val searchState by pasteSearchViewModel.searchState.collectAsState()
@@ -140,6 +177,14 @@ fun SidePasteboardContentView(
     var showScrollbar by remember { mutableStateOf(false) }
     var scrollJob: Job? by remember { mutableStateOf(null) }
     val coroutineScope = rememberCoroutineScope()
+    val scrollDeltas =
+        remember {
+            MutableSharedFlow<Unit>(
+                extraBufferCapacity = 1,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+        }
+    val scrollDeltaAccumulator = remember { ShelfScrollDeltaAccumulator() }
     val latestSearchResult = rememberUpdatedState(searchResult)
     val isCardFocusMode = focusedElement == FocusedElement.PASTE_LIST
     var cardFocusRequestEpoch by remember { mutableIntStateOf(0) }
@@ -154,12 +199,19 @@ fun SidePasteboardContentView(
         }
     }
 
-    val visibleSearchItemIndexes by remember(searchListState, searchResult) {
+    val visibleSearchItemIds by remember(searchListState) {
         derivedStateOf {
-            searchListState.layoutInfo.visibleItemsInfo
-                .mapNotNull { itemInfo ->
-                    itemInfo.index.takeIf { it < searchResult.size }
-                }.toSet()
+            stableVisiblePasteIds(searchListState.layoutInfo.visibleItemsInfo.map { it.key })
+        }
+    }
+
+    LaunchedEffect(searchListState, scrollDeltas) {
+        scrollDeltas.collect {
+            // One short frame-sized merge window turns a burst of native wheel events into a
+            // single scroll/layout operation without adding perceptible pointer latency.
+            delay(8)
+            val delta = scrollDeltaAccumulator.drain()
+            if (delta != 0f) searchListState.scrollBy(delta)
         }
     }
 
@@ -304,16 +356,23 @@ fun SidePasteboardContentView(
         }
     }
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(bottom = appSizeValue.sideSearchPaddingSize),
-    ) {
+    val selectedIndex = activeSelectedIndex(selectedIndexes)
+    val selectedPasteData = selectedIndex?.let(searchResult::getOrNull)
+    val selectedStatus =
+        recallShelfStatus(
+            selectedIndex = selectedIndex,
+            resultCount = searchResult.size,
+            localizedType = selectedPasteData?.let { copywriter.getText(it.getTypeName()) },
+            source = selectedPasteData?.source,
+        )
+
+    Column(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier =
                 Modifier
-                    .fillMaxSize(),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(top = appSizeValue.sideSearchPaddingSize),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (shouldShowPasteList(searchState, searchResult.size)) {
@@ -321,89 +380,71 @@ fun SidePasteboardContentView(
                     state = searchListState,
                     modifier =
                         Modifier
-                            .wrapContentWidth()
-                            .testTag("uios.paste-list")
+                            .fillMaxSize()
+                            .testTag(shelfRuntimeTag("result-rail", runtimeTarget))
                             .onPointerEvent(PointerEventType.Scroll) { event ->
-                                val change = event.changes.first()
-                                val scrollDelta = change.scrollDelta
-                                coroutineScope.launch {
-                                    searchListState.scrollBy(scrollDelta.y * 50f)
+                                event.changes.firstOrNull()?.scrollDelta?.y?.let { wheelDelta ->
+                                    scrollDeltaAccumulator.add(wheelDelta * 50f)
+                                    scrollDeltas.tryEmit(Unit)
                                 }
                             },
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(appSizeValue.sideSearchPaddingSize),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     itemsIndexed(
                         searchResult,
                         key = { _, item -> item.id },
                         contentType = { _, item -> item.pasteType },
                     ) { index, pasteData ->
-
                         val currentIndex by rememberUpdatedState(index)
                         val currentPasteData by rememberUpdatedState(pasteData)
+                        val scope = remember(currentPasteData) { createPasteDataScope(currentPasteData) }
 
-                        val scope =
-                            remember(currentPasteData) {
-                                createPasteDataScope(currentPasteData)
-                            }
-
-                        scope?.let {
-                            Spacer(
-                                modifier =
-                                    Modifier.width(
-                                        if (index == 0) 24.dp else appSizeValue.sideSearchPaddingSize,
-                                    ),
-                            )
-                            scope.SidePasteItemView(
+                        scope?.SidePasteItemView(
+                            index = currentIndex,
+                            itemCount = searchResult.size,
+                            selected = currentIndex in selectedIndexes,
+                            requestFocus =
+                                isCardFocusMode && currentIndex == activeSelectedIndex(selectedIndexes),
+                            focusRequestEpoch = cardFocusRequestEpoch,
+                            onFocused = {
+                                pasteSelectionViewModel.setFocusedElement(FocusedElement.PASTE_LIST)
+                                if (currentIndex !in selectedIndexes) {
+                                    pasteSelectionViewModel.clickSelectedIndex(currentIndex)
+                                }
+                            },
+                            onPress = {
+                                pasteSelectionViewModel.clickSelectedIndex(currentIndex, isShiftPressed)
+                            },
+                            onDoubleTap = {
+                                // The visible card can outlive its request for one frame. Re-read
+                                // both state and stable id before crossing the paste boundary.
+                                val currentResult =
+                                    pasteSearchViewModel.searchResults.value.getOrNull(currentIndex)
+                                currentResult
+                                    ?.takeIf {
+                                        canActivateSidePasteItem(
+                                            searchState = pasteSearchViewModel.searchState.value,
+                                            isShiftPressed = isShiftPressed,
+                                            renderedPasteId = currentPasteData.id,
+                                            currentPasteId = it.id,
+                                        )
+                                    }?.let(pasteMenuService::quickPasteFromSearchWindow)
+                            },
+                        ) {
+                            scope.SidePreviewView(
+                                showTop9 = isCtrlPressed && currentIndex < 9,
                                 index = currentIndex,
-                                itemCount = searchResult.size,
-                                selected = currentIndex in selectedIndexes,
+                                isSearchWindowVisible = searchWindowInfo.show,
                                 isScrolling = searchListState.isScrollInProgress,
-                                requestFocus =
-                                    isCardFocusMode &&
-                                        currentIndex == activeSelectedIndex(selectedIndexes),
-                                focusRequestEpoch = cardFocusRequestEpoch,
-                                onFocused = {
-                                    pasteSelectionViewModel.setFocusedElement(FocusedElement.PASTE_LIST)
-                                    if (currentIndex !in selectedIndexes) {
-                                        pasteSelectionViewModel.clickSelectedIndex(currentIndex)
-                                    }
-                                },
-                                onPress = {
-                                    pasteSelectionViewModel.clickSelectedIndex(currentIndex, isShiftPressed)
-                                },
-                                onDoubleTap = {
-                                    // Read the StateFlow at activation time. A replacement query can
-                                    // enter SEARCHING before Compose has removed the old card, and
-                                    // that stale card must never be pasted during that frame.
-                                    val currentResult =
-                                        pasteSearchViewModel.searchResults.value.getOrNull(currentIndex)
-                                    currentResult
-                                        ?.takeIf {
-                                            canActivateSidePasteItem(
-                                                searchState = pasteSearchViewModel.searchState.value,
-                                                isShiftPressed = isShiftPressed,
-                                                renderedPasteId = currentPasteData.id,
-                                                currentPasteId = it.id,
-                                            )
-                                        }?.let(pasteMenuService::quickPasteFromSearchWindow)
-                                },
-                            ) {
-                                scope.SidePreviewView(
-                                    showTop9 = isCtrlPressed && currentIndex < 9,
-                                    index = currentIndex,
-                                    isSearchWindowVisible = searchWindowInfo.show,
-                                    isScrolling = searchListState.isScrollInProgress,
-                                    isCurrentItemVisible = currentIndex in visibleSearchItemIndexes,
-                                )
-                            }
-                        }
-
-                        if (index == searchResult.size - 1) {
-                            Spacer(modifier = Modifier.width(appSizeValue.sideSearchPaddingSize))
+                                isCurrentItemVisible = currentPasteData.id in visibleSearchItemIds,
+                            )
                         }
                     }
 
                     if (!loadAll) {
-                        item(key = "loading_indicator") {
+                        item(key = "loading_indicator", contentType = "loading_indicator") {
                             Box(
                                 modifier =
                                     Modifier
@@ -411,24 +452,19 @@ fun SidePasteboardContentView(
                                         .fillMaxHeight(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    if (reducedMotion) {
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .size(xxLarge)
-                                                    .border(tiny2X, AppUIColors.searchSecondary, CircleShape),
-                                        )
-                                    } else {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(xxLarge),
-                                            strokeWidth = tiny2X,
-                                            color = AppUIColors.searchSecondary,
-                                        )
-                                    }
+                                if (reducedMotion) {
+                                    Box(
+                                        modifier =
+                                            Modifier
+                                                .size(xxLarge)
+                                                .border(tiny2X, AppUIColors.searchSecondary, CircleShape),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(xxLarge),
+                                        strokeWidth = tiny2X,
+                                        color = AppUIColors.searchSecondary,
+                                    )
                                 }
                             }
                         }
@@ -438,9 +474,6 @@ fun SidePasteboardContentView(
 
             when (searchState) {
                 PasteSearchState.SEARCHING -> {
-                    // Replacement queries must not leave stale results mounted: Enter, Ctrl+1..9,
-                    // pointer activation and accessibility actions must all wait for the matching
-                    // result set. Limit-only requests use LOADING_MORE below instead.
                     SearchFeedbackState(
                         title = copywriter.getText("searching_clipboard_history"),
                         supportingText = copywriter.getText("searching_clipboard_history_desc"),
@@ -451,17 +484,34 @@ fun SidePasteboardContentView(
                 PasteSearchState.LOADING_MORE -> Unit
 
                 PasteSearchState.ERROR -> {
-                    RecoverableErrorView(
-                        onRetry = {
-                            pasteSearchViewModel.retrySearch()
-                            pasteSelectionViewModel.requestSearchInputFocus()
-                        },
-                    )
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .testTag(shelfRuntimeTag("error", runtimeTarget)),
+                    ) {
+                        RecoverableErrorView(
+                            onRetry = {
+                                pasteSearchViewModel.retrySearch()
+                                pasteSelectionViewModel.requestSearchInputFocus()
+                            },
+                        )
+                    }
                 }
 
                 PasteSearchState.READY -> {
                     if (searchResult.isEmpty()) {
-                        PasteEmptyScreenView()
+                        RecallEmptyState(
+                            title = copywriter.getText("no_matching_clipboard_items"),
+                            supportingText = copywriter.getText("no_matching_clipboard_items_desc"),
+                            clearLabel = copywriter.getText("clear_search"),
+                            runtimeTarget = runtimeTarget,
+                            onClear = {
+                                pasteSearchViewModel.resetSearch()
+                                pasteSelectionViewModel.initSelectIndex()
+                                pasteSelectionViewModel.requestSearchInputFocus()
+                            },
+                        )
                     }
                 }
             }
@@ -473,14 +523,13 @@ fun SidePasteboardContentView(
                             .background(color = Color.Transparent)
                             .fillMaxWidth()
                             .align(Alignment.BottomEnd)
-                            .offset(y = medium)
+                            .offset(y = (-2).dp)
                             .draggable(
                                 orientation = Orientation.Horizontal,
                                 state =
                                     rememberDraggableState { delta ->
-                                        coroutineScope.launch(CoroutineName("ScrollPaste")) {
-                                            searchListState.scrollBy(-delta)
-                                        }
+                                        scrollDeltaAccumulator.add(-delta)
+                                        scrollDeltas.tryEmit(Unit)
                                     },
                             ),
                     adapter = adapter,
@@ -492,12 +541,11 @@ fun SidePasteboardContentView(
                             hoverDurationMillis = searchShelfHoverDurationMillis(reducedMotion),
                             unhoverColor =
                                 if (showScrollbar) {
-                                    AppUIColors.searchSecondary.copy(alpha = 0.75f)
+                                    AppUIColors.searchSecondary.copy(alpha = 0.7f)
                                 } else {
                                     Color.Transparent
                                 },
-                            hoverColor =
-                                AppUIColors.searchSecondary,
+                            hoverColor = AppUIColors.searchSecondary,
                         ),
                 )
 
@@ -509,6 +557,38 @@ fun SidePasteboardContentView(
                     }
                 }
             }
+        }
+
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(appSizeValue.sideSearchFooterHeight)
+                    .background(AppUIColors.searchChromeBackground.copy(alpha = 0.72f))
+                    .border(width = 1.dp, color = AppUIColors.searchDivider.copy(alpha = 0.7f))
+                    .padding(horizontal = 20.dp)
+                    .testTag(shelfRuntimeTag("status", runtimeTarget))
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = selectedStatus
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = selectedStatus,
+                color = AppUIColors.searchSecondary,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+            )
+            Text(
+                text =
+                    "⌘/Ctrl 1–9  ·  ${copywriter.getText("paste_card_arrow_hint")}  ·  " +
+                        copywriter.getText("paste_card_enter_hint"),
+                color = AppUIColors.searchSecondary,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -532,6 +612,55 @@ private suspend fun LazyListState.scrollToItemWithMotion(
         scrollToItem(index)
     } else {
         animateScrollToItem(index)
+    }
+}
+
+@Composable
+private fun RecallEmptyState(
+    title: String,
+    supportingText: String,
+    clearLabel: String,
+    runtimeTarget: String,
+    onClear: () -> Unit,
+) {
+    Column(
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .testTag(shelfRuntimeTag("empty", runtimeTarget))
+                .semantics(mergeDescendants = true) {
+                    contentDescription = title
+                    stateDescription = supportingText
+                    liveRegion = LiveRegionMode.Polite
+                },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = title,
+            color = AppUIColors.searchOnSurface,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        )
+        Text(
+            modifier = Modifier.padding(top = 4.dp),
+            text = supportingText,
+            color = AppUIColors.searchSecondary,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Button(
+            onClick = onClear,
+            modifier =
+                Modifier
+                    .padding(top = 10.dp)
+                    .testTag(shelfRuntimeTag("clear", runtimeTarget)),
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = AppUIColors.searchPrimary,
+                    contentColor = AppUIColors.searchOnPrimary,
+                ),
+        ) {
+            Text(clearLabel)
+        }
     }
 }
 

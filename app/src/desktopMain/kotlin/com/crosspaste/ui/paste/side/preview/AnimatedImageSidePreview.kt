@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Size
 import com.crosspaste.app.UserAttentionService
 import com.crosspaste.ui.base.SmartImageDisplayStrategy
 import com.crosspaste.ui.base.TransparentBackground
+import com.crosspaste.ui.paste.side.LocalSidePasteCardSelected
 import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
 import okio.Path
 
@@ -27,18 +28,23 @@ fun BoxScope.AnimatedImageSidePreview(
     isCurrentItemVisible: Boolean,
 ) {
     val reducedMotion = LocalSearchShelfReducedMotion.current
+    val isSelected = LocalSidePasteCardSelected.current
     // The side preview is mounted only inside the search window
     // (see SideSearchWindowContent), so we gate solely on that surface — the
     // main window's visibility is irrelevant here, and watching it would keep
     // the frame loop running while the GIF is not actually on screen.
     val isAttentive by userAttentionService.isSearchWindowVisible.collectAsState()
     val isSearchSurfaceVisible = isSearchWindowVisible && isAttentive
-    val shouldCompose = shouldComposeAnimatedPreview(isSearchSurfaceVisible, isCurrentItemVisible)
+    val shouldCompose =
+        isSelected &&
+            !reducedMotion &&
+            shouldComposeAnimatedPreview(isSearchSurfaceVisible, isCurrentItemVisible)
     val isPlaying =
         shouldPlayAnimatedPreview(
             isSearchWindowVisible = isSearchSurfaceVisible,
             isScrolling = isScrolling,
             isCurrentItemVisible = isCurrentItemVisible,
+            isSelected = isSelected,
             isReducedMotion = reducedMotion,
         )
     val shouldStartDecoder =
@@ -46,6 +52,8 @@ fun BoxScope.AnimatedImageSidePreview(
             isSearchWindowVisible = isSearchSurfaceVisible,
             isScrolling = isScrolling,
             isCurrentItemVisible = isCurrentItemVisible,
+            isSelected = isSelected,
+            isReducedMotion = reducedMotion,
         )
 
     TransparentBackground(modifier = Modifier.matchParentSize())

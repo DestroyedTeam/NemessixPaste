@@ -5,6 +5,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.LongByReference
 
 interface MacosApi : Library {
 
@@ -66,13 +67,38 @@ interface MacosApi : Library {
         count: Int,
     )
 
-    fun searchToBack(
-        appName: String,
+    /**
+     * Captures the exact frontmost process plus its focused AX window/control in the native
+     * registry. The returned string is versioned metadata; AX IPC itself is queued separately on
+     * the native serial transition queue so this call is safe on the shortcut callback thread.
+     */
+    fun startSearchFocusTargetMonitor()
+
+    fun captureSearchFocusTarget(
+        excludedBundleIdentifier: String,
+        requestedAtEpochMillis: Long,
+        leasedTargetToken: LongByReference,
+    ): Pointer?
+
+    /** Short registry-only bind. No AppKit or AX call is made synchronously. */
+    fun bindSearchFocusTarget(
+        targetToken: Long,
         generation: Long,
-    )
+    ): Int
+
+    /** Removes one native strong-reference lease. Returns 1 only for the first release. */
+    fun releaseSearchFocusTarget(targetToken: Long): Int
+
+    fun getSearchFocusTargetCount(): Int
+
+    fun restoreSearchFocusTarget(
+        targetToken: Long,
+        generation: Long,
+        timeoutMillis: Int,
+    ): Int
 
     fun searchToBackAndPaste(
-        appName: String,
+        targetToken: Long,
         array: Pointer,
         count: Int,
         generation: Long,
@@ -85,13 +111,17 @@ interface MacosApi : Library {
 
     fun getSearchPasteRequestPhase(request: Long): Int
 
-    fun isSearchPasteTargetCurrent(generation: Long): Int
+    fun isSearchPasteTargetCurrent(
+        targetToken: Long,
+        generation: Long,
+        timeoutMillis: Int,
+    ): Int
 
     fun setWindowLevelPopUpMenu(windowPtr: Pointer?)
 
-    fun applyAcrylicBackground(
+    fun applyNativeShelfMaterial(
         windowPtr: Pointer?,
-        isDark: Boolean,
+        isDark: Int,
     )
 
     /**
@@ -115,7 +145,7 @@ interface MacosApi : Library {
 
     fun getLastCompletedWindowFocusOrderingGeneration(): Long
 
-    fun drainWindowFocusMainQueue()
+    fun drainWindowFocusMainQueue(timeoutMillis: Int): Int
 
     fun isWindowFocusGenerationLatest(generation: Long): Int
 
@@ -123,6 +153,7 @@ interface MacosApi : Library {
         windowPtr: Pointer?,
         showDockIcon: Int,
         generation: Long,
+        timeoutMillis: Int,
     ): Int
 
     // showDockIcon is an Int (0/1) rather than Boolean: JNA marshals Java boolean
@@ -140,10 +171,12 @@ interface MacosApi : Library {
     )
 
     fun simulatePasteCommandForGeneration(
+        targetToken: Long,
         array: Pointer,
         count: Int,
         generation: Long,
         request: Long,
+        timeoutMillis: Int,
     ): Int
 
     fun checkAccessibilityPermissions(): Boolean

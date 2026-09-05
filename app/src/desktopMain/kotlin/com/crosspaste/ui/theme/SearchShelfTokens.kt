@@ -3,7 +3,7 @@ package com.crosspaste.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 
-/** Geometry tokens owned by the desktop recall shelf's frozen Direction A contract. */
+/** Geometry tokens owned by the desktop recall shelf's frozen Direction B contract. */
 object SearchShelfShapes {
     val destination = RoundedCornerShape(13.dp)
     val searchField = RoundedCornerShape(10.dp)

@@ -45,14 +45,8 @@ import com.crosspaste.ui.extension.ocr.OCRContentView
 import com.crosspaste.ui.extension.sourcecontrol.SourceControlContentView
 import com.crosspaste.ui.paste.PasteExportContentView
 import com.crosspaste.ui.paste.PasteImportContentView
-import com.crosspaste.ui.settings.AppearanceSettingsContentView
-import com.crosspaste.ui.settings.DesktopNetworkSettingsContentView
-import com.crosspaste.ui.settings.DesktopPasteboardSettingsContentView
-import com.crosspaste.ui.settings.PasteboardSettingsContentView
 import com.crosspaste.ui.settings.SettingsContentView
-import com.crosspaste.ui.settings.ShortcutKeysContentView
 import com.crosspaste.ui.settings.StoragePathManager
-import com.crosspaste.ui.settings.StorageSettingsContentView
 import com.crosspaste.ui.theme.AppUISize.medium
 import com.crosspaste.ui.theme.AppUISize.xxLarge
 import com.crosspaste.ui.theme.AppUISize.zero
@@ -382,54 +376,32 @@ class DesktopScreenProvider(
 
     @Composable
     private fun ShortcutKeysScreen() {
-        DesktopScreenLayout {
-            CompositionLocalProvider(LocalSmallSettingItemState provides true) {
-                ShortcutKeysContentView()
-            }
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(ShortcutKeys.NAME)!!)
     }
 
     @Composable
     private fun SettingsScreen() {
-        DesktopScreenLayout {
-            SettingsContentView()
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(Settings.NAME)!!)
     }
 
     @Composable
     private fun AppearanceSettingsScreen() {
-        DesktopScreenLayout {
-            AppearanceSettingsContentView()
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(AppearanceSettings.NAME)!!)
     }
 
     @Composable
     private fun PasteboardSettingsScreen() {
-        DesktopScreenLayout {
-            CompositionLocalProvider(LocalSmallSettingItemState provides true) {
-                PasteboardSettingsContentView {
-                    DesktopPasteboardSettingsContentView(platform)
-                }
-            }
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(PasteboardSettings.NAME)!!)
     }
 
     @Composable
     private fun NetworkSettingsScreen() {
-        DesktopScreenLayout {
-            CompositionLocalProvider(LocalSmallSettingItemState provides true) {
-                DesktopNetworkSettingsContentView()
-            }
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(NetworkSettings.NAME)!!)
     }
 
     @Composable
     private fun StorageSettingsScreen() {
-        DesktopScreenLayout {
-            CompositionLocalProvider(LocalSmallSettingItemState provides true) {
-                StorageSettingsContentView(storagePathManager)
-            }
-        }
+        SettingsContentView(initialCategory = settingsWorkspaceCategory(StorageSettings.NAME)!!)
     }
 
     @Composable

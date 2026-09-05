@@ -3,15 +3,17 @@ package com.crosspaste.ui.paste.side.preview
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import com.crosspaste.i18n.GlobalCopywriter
 import com.crosspaste.paste.item.HtmlPasteItem
 import com.crosspaste.paste.item.PasteItemReader
@@ -20,12 +22,8 @@ import com.crosspaste.ui.paste.PasteDataScope
 import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.small2X
 import com.crosspaste.utils.ColorAccessibility
-import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
-import com.mohamedrejeb.richeditor.model.RichTextState
-import com.mohamedrejeb.richeditor.ui.material3.RichText
 import org.koin.compose.koinInject
 
-@OptIn(ExperimentalRichTextApi::class)
 @Composable
 fun PasteDataScope.HtmlSidePreviewView() {
     val copywriter = koinInject<GlobalCopywriter>()
@@ -75,26 +73,19 @@ fun PasteDataScope.HtmlSidePreviewView() {
     SidePasteLayoutView(
         metadata = listOf(copywriter.getText("character_count", "$charCount")),
     ) {
-        val state =
-            remember(htmlPasteItem.hash, htmlPasteItem.size) {
-                RichTextState()
-            }
-
-        LaunchedEffect(htmlPasteItem.hash, htmlPasteItem.size, richTextPreview?.previewHtml) {
-            if (richTextPreview == null) {
-                state.setHtml("")
-                return@LaunchedEffect
-            }
-            state.setHtml(richTextPreview.previewHtml.orEmpty())
-        }
-        RichText(
-            color = richTextColor,
-            state = state,
+        // The recall shelf intentionally renders a plain, bounded excerpt. Building a RichTextState
+        // calls the HTML parser synchronously and previously blocked the Compose thread for every
+        // visible card. Full rich representations remain untouched for the actual paste payload.
+        BasicText(
+            text = AnnotatedString(richTextPreview?.previewText.orEmpty()),
             modifier =
                 Modifier
                     .fillMaxSize()
                     .background(htmlBackground)
                     .padding(small2X),
+            style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

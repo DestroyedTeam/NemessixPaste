@@ -27,7 +27,7 @@ import com.crosspaste.ui.theme.AppUIColors
 import org.koin.compose.koinInject
 
 /**
- * Direction A's bounded, non-actionable empty result status.
+ * Direction B's bounded, non-actionable empty result status.
  *
  * Compose Desktop has no public `Role.Status`; a named polite live region is the
  * native semantics equivalent and keeps the query/filter controls enabled.

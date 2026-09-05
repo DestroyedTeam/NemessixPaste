@@ -28,6 +28,7 @@ fun ThemeSettingItem() {
 
     SegmentedControlSettingsRow(
         title = copywriter.getText("theme"),
+        semanticId = "settings.row.theme",
         icon = IconData(MaterialSymbols.Rounded.Palette, themeExt.purpleIconColor),
         options = themeOptions,
         selectedOptionIndex = selectedIndex,

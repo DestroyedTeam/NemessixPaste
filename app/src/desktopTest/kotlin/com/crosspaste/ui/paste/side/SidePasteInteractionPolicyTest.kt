@@ -84,4 +84,34 @@ class SidePasteInteractionPolicyTest {
         assertEquals(0, searchShelfHoverDurationMillis(reducedMotion = true))
         assertEquals(300, searchShelfHoverDurationMillis(reducedMotion = false))
     }
+
+    @Test
+    fun `preview visibility follows stable paste ids and ignores synthetic row keys`() {
+        assertEquals(
+            setOf(11L, 22L),
+            stableVisiblePasteIds(listOf(11L, "loading_indicator", 22L, 11L, null)),
+        )
+    }
+
+    @Test
+    fun `trackpad burst deltas are merged and drained exactly once`() {
+        val accumulator = ShelfScrollDeltaAccumulator()
+
+        accumulator.add(12.5f)
+        accumulator.add(-2.5f)
+        accumulator.add(4f)
+
+        assertEquals(14f, accumulator.drain())
+        assertEquals(0f, accumulator.drain())
+    }
+
+    @Test
+    fun `status follows selected item after rail refinement`() {
+        assertEquals("0", recallShelfStatus(null, 0, null, null))
+        assertEquals(
+            "2 / 7  ·  Rich Text  ·  Safari",
+            recallShelfStatus(1, 7, "Rich Text", "Safari"),
+        )
+        assertEquals("7 / 7  ·  Text", recallShelfStatus(99, 7, "Text", null))
+    }
 }

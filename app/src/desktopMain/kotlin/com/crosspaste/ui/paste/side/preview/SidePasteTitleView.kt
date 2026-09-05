@@ -1,16 +1,22 @@
 package com.crosspaste.ui.paste.side.preview
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -33,10 +40,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.crosspaste.i18n.GlobalCopywriter
 import com.crosspaste.notification.MessageType
 import com.crosspaste.notification.NotificationManager
+import com.crosspaste.paste.getIconData
 import com.crosspaste.paste.item.PasteItem
 import com.crosspaste.paste.item.PasteText
 import com.crosspaste.paste.item.UpdatePasteItemHelper
@@ -45,6 +54,7 @@ import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.paste.PasteDataScope
 import com.crosspaste.ui.theme.AppUIColors
+import com.crosspaste.utils.getDateUtils
 import kotlinx.coroutines.CoroutineScope
 import org.koin.compose.koinInject
 
@@ -118,16 +128,13 @@ internal fun sidePasteKind(
 @Composable
 fun PasteDataScope.SidePasteTitleView(
     modifier: Modifier = Modifier,
-    kindHeight: Dp,
-    kindTitleGap: Dp,
-    titleHeight: Dp,
+    headerHeight: Dp,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
     val updatePasteItemHelper = koinInject<UpdatePasteItemHelper>()
     val notificationManager = koinInject<NotificationManager>()
     val pasteItem = pasteData.pasteAppearItem
     val scope = rememberCoroutineScope()
-    val onBackground = AppUIColors.searchOnSurface
     val initialName = pasteItem?.getUserEditName() ?: copywriter.getText(pasteData.getTypeName())
 
     var pasteboardName by remember(pasteData.id, initialName) { mutableStateOf(initialName) }
@@ -143,54 +150,85 @@ fun PasteDataScope.SidePasteTitleView(
             text = (pasteItem as? PasteText)?.text,
             title = pasteboardName,
         )
+    val relativeTime =
+        remember(pasteData.id, pasteData.createTime) {
+            getDateUtils().getRelativeTime(pasteData.createTime)
+        }
+    val relativeLabel =
+        relativeTime.value?.let { copywriter.getText(relativeTime.unit, it) }
+            ?: copywriter.getText(relativeTime.unit)
+    val subtitle =
+        listOfNotNull(kind, relativeLabel, pasteData.source?.takeIf(String::isNotBlank))
+            .joinToString("  ·  ")
+    val iconData = pasteData.getType().getIconData()
 
-    PasteTooltipAreaView(
-        text = editedTextValue.text,
-        enabled = titleOverflowed && !isEditing,
+    Row(
+        modifier = modifier.height(headerHeight).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = modifier) {
-            Text(
-                modifier = Modifier.fillMaxWidth().height(kindHeight),
-                text = kind,
-                color = AppUIColors.searchSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold,
-                lineHeight = 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Box(
+            modifier =
+                Modifier
+                    .size(32.dp)
+                    .background(iconData.bgColor, RoundedCornerShape(9.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = iconData.imageVector,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = iconData.color,
             )
-            Spacer(Modifier.height(kindTitleGap))
-            if (isEditing && pasteItem != null) {
-                EditableSidePasteTitle(
-                    modifier = Modifier.fillMaxWidth().height(titleHeight),
-                    pasteItem = pasteItem,
-                    pasteboardName = pasteboardName,
-                    editedTextValue = editedTextValue,
-                    onEditedTextValueChange = { editedTextValue = it },
-                    onPasteboardNameChange = { pasteboardName = it },
-                    onEditingChange = { isEditing = it },
-                    focusRequester = focusRequester,
-                    scope = scope,
-                    updatePasteItemHelper = updatePasteItemHelper,
-                    notificationManager = notificationManager,
-                    copywriter = copywriter,
-                )
-            } else {
+        }
+
+        PasteTooltipAreaView(
+            modifier = Modifier.weight(1f).padding(start = 10.dp, end = 24.dp),
+            text = editedTextValue.text,
+            enabled = titleOverflowed && !isEditing,
+        ) {
+            Column {
+                if (isEditing && pasteItem != null) {
+                    EditableSidePasteTitle(
+                        modifier = Modifier.fillMaxWidth().height(20.dp),
+                        pasteItem = pasteItem,
+                        pasteboardName = pasteboardName,
+                        editedTextValue = editedTextValue,
+                        onEditedTextValueChange = { editedTextValue = it },
+                        onPasteboardNameChange = { pasteboardName = it },
+                        onEditingChange = { isEditing = it },
+                        focusRequester = focusRequester,
+                        scope = scope,
+                        updatePasteItemHelper = updatePasteItemHelper,
+                        notificationManager = notificationManager,
+                        copywriter = copywriter,
+                    )
+                } else {
+                    Text(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .height(20.dp)
+                                .focusProperties { canFocus = false }
+                                .clickable(enabled = pasteItem != null) { isEditing = true },
+                        text = editedTextValue.text,
+                        color = AppUIColors.searchOnSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { titleOverflowed = it.hasVisualOverflow },
+                    )
+                }
                 Text(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(titleHeight)
-                            .focusProperties { canFocus = false }
-                            .clickable(enabled = pasteItem != null) { isEditing = true },
-                    text = editedTextValue.text,
-                    color = onBackground,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 20.sp,
+                    modifier = Modifier.fillMaxWidth().height(16.dp),
+                    text = subtitle,
+                    color = AppUIColors.searchSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { titleOverflowed = it.hasVisualOverflow },
                 )
             }
         }

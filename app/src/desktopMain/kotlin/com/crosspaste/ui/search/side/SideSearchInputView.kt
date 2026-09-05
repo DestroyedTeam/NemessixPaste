@@ -3,6 +3,7 @@ package com.crosspaste.ui.search.side
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,12 +11,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults.iconButtonColors
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
@@ -47,18 +51,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Chevron_left
+import com.composables.icons.materialsymbols.rounded.Chevron_right
+import com.composables.icons.materialsymbols.rounded.Close
+import com.composables.icons.materialsymbols.rounded.Content_paste
 import com.composables.icons.materialsymbols.rounded.Search
-import com.composables.icons.materialsymbols.rounded.Settings
 import com.crosspaste.app.DesktopAppWindowManager
-import com.crosspaste.app.WindowTrigger
 import com.crosspaste.i18n.GlobalCopywriter
-import com.crosspaste.platform.Platform
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.LocalSearchWindowInfoState
-import com.crosspaste.ui.NavigationManager
-import com.crosspaste.ui.Settings
 import com.crosspaste.ui.base.CustomTextField
-import com.crosspaste.ui.base.GeneralIconButton
 import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchState
 import com.crosspaste.ui.model.PasteSearchViewModel
@@ -66,7 +68,6 @@ import com.crosspaste.ui.model.PasteSelectionViewModel
 import com.crosspaste.ui.model.RequestSearchInputFocus
 import com.crosspaste.ui.search.SearchTrailingIcon
 import com.crosspaste.ui.theme.AppUIColors
-import com.crosspaste.ui.theme.AppUISize.small
 import com.crosspaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -87,36 +88,37 @@ internal data class SearchShelfCommandLayout(
 )
 
 internal object SearchShelfCommandGeometry {
-    val regularBreakpoint: Dp = 1200.dp
+    val regularBreakpoint: Dp = 960.dp
     val wideBreakpoint: Dp = 1440.dp
     val compactHorizontalPadding: Dp = 16.dp
     val regularHorizontalPadding: Dp = 20.dp
     val wideHorizontalPadding: Dp = 24.dp
-    val destinationWidth: Dp = 156.dp
-    val destinationToSearchGap: Dp = 16.dp
-    val compactSearchMinWidth: Dp = 320.dp
-    val regularSearchMinWidth: Dp = 360.dp
+    val destinationWidth: Dp = 172.dp
+    val destinationToSearchGap: Dp = 14.dp
+    val compactSearchMinWidth: Dp = 160.dp
+    val regularSearchMinWidth: Dp = 300.dp
     val wideSearchMinWidth: Dp = 420.dp
-    val searchMaxWidth: Dp = 680.dp
-    val searchHeight: Dp = 36.dp
-    val searchToFiltersGap: Dp = 12.dp
+    val searchMaxWidth: Dp = 620.dp
+    val searchHeight: Dp = 38.dp
+    val searchToFiltersGap: Dp = 10.dp
     val filterGap: Dp = 6.dp
     val sortToTypeGap: Dp = 6.dp
     val sortWidth: Dp = 92.dp
     val typeWidth: Dp = 78.dp
     val tagWidth: Dp = 78.dp
-    val settingsSize: Dp = 30.dp
-    val hintGap: Dp = 18.dp
-    val hintWidth: Dp = 218.dp
+    val navigationSize: Dp = 32.dp
+    val pasteWidth: Dp = 96.dp
+    val closeSize: Dp = 32.dp
+    val actionsGap: Dp = 8.dp
+    val hintGap: Dp = 0.dp
+    val hintWidth: Dp = 0.dp
 
     val filterAndSettingsWidth: Dp =
         sortWidth +
             sortToTypeGap +
             typeWidth +
             filterGap +
-            tagWidth +
-            filterGap +
-            settingsSize
+            tagWidth
 }
 
 internal fun searchShelfCommandLayout(windowWidth: Dp): SearchShelfCommandLayout =
@@ -128,7 +130,7 @@ internal fun searchShelfCommandLayout(windowWidth: Dp): SearchShelfCommandLayout
                 searchMinWidth = SearchShelfCommandGeometry.wideSearchMinWidth,
                 searchMaxWidth = SearchShelfCommandGeometry.searchMaxWidth,
                 showDestination = true,
-                showHint = true,
+                showHint = false,
             )
         windowWidth >= SearchShelfCommandGeometry.regularBreakpoint ->
             SearchShelfCommandLayout(
@@ -136,7 +138,7 @@ internal fun searchShelfCommandLayout(windowWidth: Dp): SearchShelfCommandLayout
                 horizontalPadding = SearchShelfCommandGeometry.regularHorizontalPadding,
                 searchMinWidth = SearchShelfCommandGeometry.regularSearchMinWidth,
                 searchMaxWidth = SearchShelfCommandGeometry.searchMaxWidth,
-                showDestination = true,
+                showDestination = false,
                 showHint = false,
             )
         else ->
@@ -169,6 +171,12 @@ internal fun searchShelfMinimumRequiredWidth(layout: SearchShelfCommandLayout): 
         layout.searchMinWidth +
         SearchShelfCommandGeometry.searchToFiltersGap +
         SearchShelfCommandGeometry.filterAndSettingsWidth +
+        SearchShelfCommandGeometry.actionsGap +
+        SearchShelfCommandGeometry.navigationSize * 2f +
+        SearchShelfCommandGeometry.actionsGap +
+        SearchShelfCommandGeometry.pasteWidth +
+        SearchShelfCommandGeometry.actionsGap +
+        SearchShelfCommandGeometry.closeSize +
         hintWidth
 }
 
@@ -187,25 +195,27 @@ internal fun searchFieldStatusKey(state: PasteSearchState): String? =
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
-fun SideSearchInputView(
+internal fun SideSearchInputView(
     isSearchInteractionMode: Boolean,
     isPreview: Boolean,
     onSearchInputPointerIntent: () -> Unit,
     onSearchInputChanged: (String) -> Unit,
+    onHistoryNavigation: (SearchNavigationDirection) -> Unit,
+    onDismiss: suspend () -> Unit,
 ) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val copywriter = koinInject<GlobalCopywriter>()
-    val navigationManager = koinInject<NavigationManager>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
-    val platform = koinInject<Platform>()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
+    val runtimeTarget = LocalShelfRuntimeTarget.current
     val commandLayout = searchShelfCommandLayout(searchWindowInfo.state.size.width)
 
     val inputSearch by pasteSearchViewModel.inputSearch.collectAsState()
     val searchState by pasteSearchViewModel.searchState.collectAsState()
+    val searchBaseParams by pasteSearchViewModel.searchBaseParams.collectAsState()
 
     val prevAppName by appWindowManager.getPrevAppName().collectAsState(null)
     val searchStatus = searchFieldStatusKey(searchState)?.let(copywriter::getText)
@@ -215,6 +225,17 @@ fun SideSearchInputView(
     val showSearchFocusRing = isSearchFocused && isSearchInteractionMode
 
     val scope = rememberCoroutineScope()
+
+    // Every refinement creates a new result identity. Keep the keyboard contract deterministic:
+    // the first surviving card is selected and typing continues in the physical query field.
+    var previousRefinement by remember { mutableStateOf(searchBaseParams) }
+    LaunchedEffect(searchBaseParams.pasteTypeList, searchBaseParams.sort, searchBaseParams.tag) {
+        if (previousRefinement != searchBaseParams) {
+            previousRefinement = searchBaseParams
+            pasteSelectionViewModel.initSelectIndex()
+            pasteSelectionViewModel.requestSearchInputFocus()
+        }
+    }
 
     LaunchedEffect(Unit) {
         pasteSelectionViewModel.uiEvent.collect { event ->
@@ -235,27 +256,58 @@ fun SideSearchInputView(
             Modifier
                 .fillMaxWidth()
                 .height(appSizeValue.sideSearchTopBarHeight)
-                .background(AppUIColors.searchChromeBackground)
+                // AppKit owns macOS' only material layer. This translucent tint preserves that
+                // material instead of stacking a second fake blur; on opaque Windows/Linux roots
+                // it simply composites to the same stable command surface.
+                .background(AppUIColors.searchChromeBackground.copy(alpha = 0.84f))
                 .padding(horizontal = commandLayout.horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (commandLayout.showDestination) {
-            Text(
+            Row(
                 modifier =
                     Modifier
                         .width(SearchShelfCommandGeometry.destinationWidth)
                         .testTag("uios.destination"),
-                text =
-                    prevAppName?.let { "${copywriter.getText("paste_to")} $it" }
-                        ?: copywriter.getText("paste_to"),
-                style =
-                    MaterialTheme.typography.labelSmall.copy(
-                        color = AppUIColors.searchSecondary,
-                        fontSize = 12.sp,
-                    ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(32.dp)
+                            .clip(SearchShelfShapes.destination)
+                            .background(AppUIColors.searchPrimary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MaterialSymbols.Rounded.Content_paste,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = AppUIColors.searchPrimary,
+                    )
+                }
+                Column(modifier = Modifier.padding(start = 10.dp)) {
+                    Text(
+                        text = copywriter.getText("paste_to"),
+                        style =
+                            MaterialTheme.typography.labelSmall.copy(
+                                color = AppUIColors.searchSecondary,
+                                fontSize = 11.sp,
+                            ),
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = prevAppName ?: "—",
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                color = AppUIColors.searchOnSurface,
+                                fontSize = 13.sp,
+                            ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.destinationToSearchGap))
         }
@@ -265,7 +317,7 @@ fun SideSearchInputView(
                 Modifier
                     .weight(1f)
                     .height(SearchShelfCommandGeometry.searchHeight),
-            contentAlignment = Alignment.CenterStart,
+            contentAlignment = Alignment.Center,
         ) {
             CustomTextField(
                 modifier =
@@ -285,7 +337,7 @@ fun SideSearchInputView(
                                     else -> AppUIColors.searchDivider
                                 },
                             shape = SearchShelfShapes.searchField,
-                        ).testTag("uios.search-input")
+                        ).testTag(shelfRuntimeTag("query", runtimeTarget))
                         .semantics {
                             if (searchStatus != null) stateDescription = searchStatus
                         }.onPointerEvent(
@@ -312,7 +364,7 @@ fun SideSearchInputView(
                     Icon(
                         imageVector = MaterialSymbols.Rounded.Search,
                         contentDescription = "search",
-                        tint = AppUIColors.searchSecondary,
+                        tint = AppUIColors.searchFieldSecondary,
                     )
                 },
                 onValueChange = onSearchInputChanged,
@@ -322,7 +374,7 @@ fun SideSearchInputView(
                     Text(
                         modifier = Modifier.wrapContentSize(),
                         text = copywriter.getText("search_pasteboard"),
-                        color = AppUIColors.searchSecondary,
+                        color = AppUIColors.searchFieldSecondary,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -347,10 +399,10 @@ fun SideSearchInputView(
                         unfocusedContainerColor = Color.Transparent,
                         disabledContainerColor = Color.Transparent,
                         errorContainerColor = Color.Transparent,
-                        focusedPlaceholderColor = AppUIColors.searchSecondary,
-                        unfocusedPlaceholderColor = AppUIColors.searchSecondary,
+                        focusedPlaceholderColor = AppUIColors.searchFieldSecondary,
+                        unfocusedPlaceholderColor = AppUIColors.searchFieldSecondary,
                         disabledPlaceholderColor = Color.Transparent,
-                        errorPlaceholderColor = AppUIColors.searchSecondary,
+                        errorPlaceholderColor = AppUIColors.searchFieldSecondary,
                     ),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
             )
@@ -358,60 +410,106 @@ fun SideSearchInputView(
 
         Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.searchToFiltersGap))
 
-        SearchTrailingIcon()
+        Row(
+            modifier = Modifier.testTag(shelfRuntimeTag("filters", runtimeTarget)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SearchTrailingIcon()
+            Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.filterGap))
+            SearchTagsView()
+        }
 
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.filterGap))
+        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.actionsGap))
 
-        SearchTagsView()
+        RecallCommandIconButton(
+            contentDescription = "Previous clipboard item",
+            testTag = "uios.previous-action",
+            onClick = { onHistoryNavigation(SearchNavigationDirection.PREVIOUS) },
+            onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
+        ) {
+            Icon(MaterialSymbols.Rounded.Chevron_left, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+        RecallCommandIconButton(
+            contentDescription = "Next clipboard item",
+            testTag = "uios.next-action",
+            onClick = { onHistoryNavigation(SearchNavigationDirection.NEXT) },
+            onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
+        ) {
+            Icon(MaterialSymbols.Rounded.Chevron_right, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
 
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.filterGap))
+        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.actionsGap))
 
-        GeneralIconButton(
-            imageVector = MaterialSymbols.Rounded.Settings,
-            desc = "settings",
-            colors =
-                iconButtonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = AppUIColors.searchSecondary,
-                ),
-            shape = SearchShelfShapes.commandControl,
+        val canPaste = canPasteSearchResults(searchState, pasteSearchViewModel.searchResults.value.size)
+        Button(
+            onClick = {
+                // Re-read the state in the coroutine so a same-frame replacement query cannot
+                // paste the rail which was rendered for the prior fingerprint.
+                if (
+                    canPasteSearchResults(
+                        pasteSearchViewModel.searchState.value,
+                        pasteSearchViewModel.searchResults.value.size,
+                    )
+                ) {
+                    scope.launch { pasteSelectionViewModel.toPaste() }
+                }
+            },
+            enabled = canPaste,
             modifier =
                 Modifier
-                    .testTag("uios.settings-action")
+                    .width(SearchShelfCommandGeometry.pasteWidth)
+                    .height(SearchShelfCommandGeometry.searchHeight)
+                    .testTag(shelfRuntimeTag("paste", runtimeTarget))
                     .onFocusEvent {
-                        if (it.isFocused) {
-                            pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND)
-                        }
+                        if (it.isFocused) pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND)
                     },
-            buttonSize = SearchShelfCommandGeometry.settingsSize,
-            iconSize = small,
+            shape = SearchShelfShapes.commandControl,
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = AppUIColors.searchPrimary,
+                    contentColor = AppUIColors.searchOnPrimary,
+                    disabledContainerColor = AppUIColors.searchDivider.copy(alpha = 0.65f),
+                    disabledContentColor = AppUIColors.searchSecondary,
+                ),
+            contentPadding = PaddingValues(horizontal = 12.dp),
         ) {
-            scope.launch {
-                navigationManager.navigateAndClearStack(Settings)
-                appWindowManager.showMainWindow(WindowTrigger.MENU)
-                appWindowManager.hideSearchWindow()
-            }
+            Text(copywriter.getText("paste"), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
-        if (commandLayout.showHint) {
-            Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.hintGap))
-            Text(
-                modifier =
-                    Modifier
-                        .width(SearchShelfCommandGeometry.hintWidth)
-                        .testTag("uios.command-hint"),
-                text =
-                    searchShelfCommandHint(
-                        isMacos = platform.isMacos(),
-                        isWindows = platform.isWindows(),
-                    ),
-                color = AppUIColors.searchSecondary,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.actionsGap))
+
+        RecallCommandIconButton(
+            contentDescription = "Close clipboard history",
+            testTag = shelfRuntimeTag("dismiss", runtimeTarget),
+            onClick = { scope.launch { onDismiss() } },
+            onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
+        ) {
+            Icon(MaterialSymbols.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
         }
     }
+}
+
+@Composable
+private fun RecallCommandIconButton(
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onFocus: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier =
+            Modifier
+                .size(SearchShelfCommandGeometry.navigationSize)
+                .clip(SearchShelfShapes.commandControl)
+                .background(AppUIColors.searchFieldBackground)
+                .border(1.dp, AppUIColors.searchDivider, SearchShelfShapes.commandControl)
+                .testTag(testTag)
+                .semantics { stateDescription = contentDescription }
+                .onFocusEvent { if (it.isFocused) onFocus() },
+        content = content,
+    )
 }
 
 internal fun shouldStartSearchInputFromPointer(isPreview: Boolean): Boolean = !isPreview

@@ -2,7 +2,7 @@ package com.crosspaste.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -53,7 +53,7 @@ fun LanguageSettingItemView() {
                         DropdownMenuItem(
                             modifier =
                                 Modifier
-                                    .height(xxLarge)
+                                    .heightIn(min = xxLarge)
                                     .background(
                                         if (isSelected) {
                                             MaterialTheme.colorScheme.secondaryContainer

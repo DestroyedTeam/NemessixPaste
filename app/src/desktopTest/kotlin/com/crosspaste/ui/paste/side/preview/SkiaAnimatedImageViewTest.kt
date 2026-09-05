@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -15,6 +16,7 @@ import kotlinx.coroutines.yield
 import okio.Path.Companion.toPath
 import org.jetbrains.skia.impl.Stats
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -185,7 +187,9 @@ class SkiaAnimatedImageViewTest {
                     loadAndRunAnimationLoop(
                         loadDecoder = {
                             loadStarted.complete(Unit)
-                            loadUnblock.await()
+                            // Model one synchronous native acquisition that cannot itself be
+                            // pre-empted. The owner must close its result at the next checkpoint.
+                            withContext(NonCancellable) { loadUnblock.await() }
                             decoder
                         },
                         isPlaying = { true },
@@ -205,6 +209,45 @@ class SkiaAnimatedImageViewTest {
 
             assertEquals(1, events.count { it == "decoder.close" })
             assertEquals(0, events.count { it == "buffer.close" })
+            assertEquals("decoder.close", events.last())
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancel during first native buffer allocation skips second allocation and decode`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val events = mutableListOf<String>()
+            val allocationStarted = CompletableDeferred<Unit>()
+            val allocationUnblock = CountDownLatch(1)
+            val decoder =
+                FakeFrameDecoder(
+                    events = events,
+                    frameCount = 1,
+                    beforeFirstBufferReturn = {
+                        allocationStarted.complete(Unit)
+                        allocationUnblock.await()
+                    },
+                )
+
+            val job: Job =
+                launch {
+                    runAnimationLoop(
+                        decoder = decoder,
+                        isPlaying = { true },
+                        awaitPlaying = {},
+                        onReady = { _, _ -> },
+                    )
+                }
+
+            allocationStarted.await()
+            job.cancel()
+            allocationUnblock.countDown()
+            job.join()
+
+            assertEquals(1, events.count { it == "buffer.allocate" })
+            assertEquals(1, events.count { it == "buffer.close" })
+            assertEquals(0, events.count { it.startsWith("decode.start") })
+            assertEquals(1, events.count { it == "decoder.close" })
             assertEquals("decoder.close", events.last())
         }
 
@@ -314,6 +357,7 @@ class SkiaAnimatedImageViewTest {
             val events = mutableListOf<String>()
             // frameCount == 1 → loop awaitCancellation()s after priming
             val decoder = FakeFrameDecoder(events = events, frameCount = 1)
+            val ready = CompletableDeferred<Unit>()
             var readyCount = 0
 
             val job =
@@ -322,13 +366,17 @@ class SkiaAnimatedImageViewTest {
                         decoder = decoder,
                         isPlaying = { true },
                         awaitPlaying = { },
-                        onReady = { _, _ -> readyCount++ },
+                        onReady = { _, _ ->
+                            readyCount++
+                            ready.complete(Unit)
+                        },
                     )
                 }
 
-            // Priming decode + onReady run eagerly under UnconfinedTestDispatcher
-            // before the loop reaches awaitCancellation.
-            yield()
+            // Buffer allocation intentionally switches to the IO dispatcher,
+            // so wait for the first published frame rather than assuming eager
+            // execution on the test dispatcher.
+            ready.await()
 
             job.cancelAndJoin()
 
@@ -417,12 +465,17 @@ private class FakeFrameDecoder(
     override val frameCount: Int,
     private val blockingFrames: Map<Int, BlockingFrame> = emptyMap(),
     private val failedFrames: Set<Int> = emptySet(),
+    private val beforeFirstBufferReturn: (() -> Unit)? = null,
 ) : FrameDecoder {
     override val srcSize: Size = Size(1f, 1f)
 
     override fun frameDelayMs(index: Int): Int = MIN_FRAME_DURATION_MS
 
-    override fun newBuffer(): FrameBuffer = FakeFrameBuffer(events)
+    override fun newBuffer(): FrameBuffer {
+        events += "buffer.allocate"
+        if (events.count { it == "buffer.allocate" } == 1) beforeFirstBufferReturn?.invoke()
+        return FakeFrameBuffer(events)
+    }
 
     override suspend fun decodeFrame(
         into: FrameBuffer,

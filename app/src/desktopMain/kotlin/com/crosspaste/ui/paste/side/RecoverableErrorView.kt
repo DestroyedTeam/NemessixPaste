@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.crosspaste.i18n.GlobalCopywriter
+import com.crosspaste.ui.search.side.LocalShelfRuntimeTarget
+import com.crosspaste.ui.search.side.shelfRuntimeTag
 import com.crosspaste.ui.theme.AppUIColors
 import com.crosspaste.ui.theme.AppUISize.small3XRoundedCornerShape
 import org.koin.compose.koinInject
@@ -37,6 +39,7 @@ import org.koin.compose.koinInject
 @Composable
 fun RecoverableErrorView(onRetry: () -> Unit) {
     val copywriter = koinInject<GlobalCopywriter>()
+    val runtimeTarget = LocalShelfRuntimeTarget.current
     val title = copywriter.getText("clipboard_history_load_error")
     val supportingText = copywriter.getText("clipboard_history_load_error_desc")
     val retry = copywriter.getText("retry")
@@ -75,7 +78,7 @@ fun RecoverableErrorView(onRetry: () -> Unit) {
                     .padding(top = 16.dp)
                     .width(84.dp)
                     .height(34.dp)
-                    .testTag("uios.error-retry"),
+                    .testTag(shelfRuntimeTag("retry", runtimeTarget)),
             onClick = onRetry,
             shape = small3XRoundedCornerShape,
             border = BorderStroke(1.dp, AppUIColors.searchError),

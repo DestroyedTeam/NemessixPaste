@@ -22,35 +22,39 @@ internal data class SearchShelfColors(
     val divider: Color,
 )
 
-internal object DirectionASearchColors {
+internal object DirectionBSearchColors {
+    // The frozen secondary token is 4.42:1 on the light search field. Text and placeholder
+    // content rendered directly on that field use this accessibility-only override instead.
+    val lightFieldSecondary = Color(0xFF626B7A)
+
     val light =
         SearchShelfColors(
-            shelf = Color(0xFFF8FAFC),
-            chrome = Color(0xFFFFFFFF),
-            field = Color(0xFFE8EDF4),
+            shelf = Color(0xFFF8FAFD),
+            chrome = Color(0xFFF8FAFD),
+            field = Color(0xFFEDF2F8),
             card = Color(0xFFFFFFFF),
-            primary = Color(0xFF496EF5),
+            primary = Color(0xFF0A84FF),
             onPrimary = Color(0xFFFFFFFF),
             onSurface = Color(0xFF18202B),
-            secondary = Color(0xFF5B6472),
-            success = Color(0xFF0B6B57),
-            error = Color(0xFFBA1A1A),
-            divider = Color(0xFFD8DEE8),
+            secondary = Color(0xFF667085),
+            success = Color(0xFF248A3D),
+            error = Color(0xFFD92D3A),
+            divider = Color(0x18172033),
         )
 
     val dark =
         SearchShelfColors(
-            shelf = Color(0xFF171A20),
-            chrome = Color(0xFF20242C),
-            field = Color(0xFF2A303A),
-            card = Color(0xFF242933),
-            primary = Color(0xFFAFC6FF),
-            onPrimary = Color(0xFF20242C),
-            onSurface = Color(0xFFE7EAF0),
-            secondary = Color(0xFFB9C0CC),
-            success = Color(0xFF9FE7D0),
-            error = Color(0xFFFFB4AB),
-            divider = Color(0xFF353C48),
+            shelf = Color(0xFF252830),
+            chrome = Color(0xFF20232A),
+            field = Color(0xFF20232A),
+            card = Color(0xFF2B2F38),
+            primary = Color(0xFF0A84FF),
+            onPrimary = Color(0xFFFFFFFF),
+            onSurface = Color(0xFFF4F6FA),
+            secondary = Color(0xFFA9B0BC),
+            success = Color(0xFF248A3D),
+            error = Color(0xFFD92D3A),
+            divider = Color(0x1AFFFFFF),
         )
 }
 
@@ -59,9 +63,9 @@ object AppUIColors {
         @Composable @ReadOnlyComposable
         get() =
             if (LocalThemeState.current.isCurrentThemeDark) {
-                DirectionASearchColors.dark
+                DirectionBSearchColors.dark
             } else {
-                DirectionASearchColors.light
+                DirectionBSearchColors.light
             }
 
     val appBackground: Color
@@ -130,6 +134,15 @@ object AppUIColors {
     val searchSecondary: Color
         @Composable @ReadOnlyComposable
         get() = searchShelfColors.secondary
+
+    val searchFieldSecondary: Color
+        @Composable @ReadOnlyComposable
+        get() =
+            if (LocalThemeState.current.isCurrentThemeDark) {
+                DirectionBSearchColors.dark.secondary
+            } else {
+                DirectionBSearchColors.lightFieldSecondary
+            }
 
     val searchError: Color
         @Composable @ReadOnlyComposable

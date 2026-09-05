@@ -3,6 +3,7 @@ package com.crosspaste.app
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.crosspaste.app.DesktopAppSize.Companion.clampMainWindowSize
+import com.crosspaste.app.DesktopAppSize.Companion.clampWorkspaceWindowSize
 import java.awt.Insets
 import java.awt.Rectangle
 import kotlin.test.Test
@@ -46,6 +47,37 @@ class DesktopAppSizeTest {
         val usable = DpSize(width = 1920.dp, height = 50.dp)
 
         assertEquals(designSize, clampMainWindowSize(designSize, usable))
+    }
+
+    @Test
+    fun `settings workspace clamps both dimensions to the usable screen`() {
+        val settingsSize = DpSize(width = 1100.dp, height = 760.dp)
+        val usable = DpSize(width = 900.dp, height = 650.dp)
+
+        assertEquals(
+            DpSize(width = 868.dp, height = 618.dp),
+            clampWorkspaceWindowSize(settingsSize, usable),
+        )
+    }
+
+    @Test
+    fun `settings workspace keeps its design size on a large screen`() {
+        val settingsSize = DpSize(width = 1100.dp, height = 760.dp)
+
+        assertEquals(
+            settingsSize,
+            clampWorkspaceWindowSize(settingsSize, DpSize(width = 1728.dp, height = 1080.dp)),
+        )
+    }
+
+    @Test
+    fun `settings workspace ignores implausible display reports`() {
+        val settingsSize = DpSize(width = 1100.dp, height = 760.dp)
+
+        assertEquals(
+            settingsSize,
+            clampWorkspaceWindowSize(settingsSize, DpSize(width = 50.dp, height = 50.dp)),
+        )
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.crosspaste.ui
 
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
+import com.crosspaste.ui.settings.SettingsCategory
 
 fun getRouteName(dest: NavDestination): String? =
     when {
@@ -51,6 +52,18 @@ fun getRootRouteName(dest: NavDestination): String? =
         dest.hasRoute<PasteboardSettings>() -> Settings.NAME
         dest.hasRoute<NetworkSettings>() -> Settings.NAME
         dest.hasRoute<StorageSettings>() -> Settings.NAME
-        dest.hasRoute<ShortcutKeys>() -> ShortcutKeys.NAME
+        dest.hasRoute<ShortcutKeys>() -> Settings.NAME
+        else -> null
+    }
+
+internal fun isSettingsWorkspaceRoute(rootRouteName: String?): Boolean = rootRouteName == Settings.NAME
+
+internal fun settingsWorkspaceCategory(routeName: String?): SettingsCategory? =
+    when (routeName) {
+        Settings.NAME, PasteboardSettings.NAME -> SettingsCategory.CLIPBOARD
+        AppearanceSettings.NAME -> SettingsCategory.APPEARANCE
+        NetworkSettings.NAME -> SettingsCategory.SYNC_NETWORK
+        StorageSettings.NAME -> SettingsCategory.PRIVACY_STORAGE
+        ShortcutKeys.NAME -> SettingsCategory.KEYBOARD_ACCESSIBILITY
         else -> null
     }

@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 class SearchShelfTokensTest {
 
     @Test
-    fun `direction A shape and focus tokens match frozen contract`() {
+    fun `direction B shape and focus tokens match frozen contract`() {
         assertEquals(RoundedCornerShape(13.dp), SearchShelfShapes.destination)
         assertEquals(RoundedCornerShape(10.dp), SearchShelfShapes.searchField)
         assertEquals(RoundedCornerShape(8.dp), SearchShelfShapes.commandControl)

@@ -93,7 +93,7 @@ SELECT * FROM PasteDataEntity WHERE pasteState = 1 ORDER BY createTime DESC, id 
 
 queryNoTag:
 SELECT id FROM PasteDataEntity
-WHERE pasteState != -1
+WHERE pasteState = 1
   AND NOT EXISTS (
       SELECT 1 FROM PasteTagEntity
       WHERE PasteTagEntity.pasteId = PasteDataEntity.id
@@ -101,11 +101,37 @@ WHERE pasteState != -1
 ORDER BY createTime DESC
 LIMIT ?;
 
+countNoTag:
+SELECT count(*) FROM PasteDataEntity
+WHERE pasteState = 1
+  AND NOT EXISTS (
+      SELECT 1 FROM PasteTagEntity
+      WHERE PasteTagEntity.pasteId = PasteDataEntity.id
+  );
+
+queryAllNoTag:
+SELECT id FROM PasteDataEntity
+WHERE pasteState = 1
+  AND NOT EXISTS (
+      SELECT 1 FROM PasteTagEntity
+      WHERE PasteTagEntity.pasteId = PasteDataEntity.id
+  )
+ORDER BY createTime DESC, id DESC;
+
+queryNoTagByIds:
+SELECT id FROM PasteDataEntity
+WHERE id IN :ids
+  AND pasteState = 1
+  AND NOT EXISTS (
+      SELECT 1 FROM PasteTagEntity
+      WHERE PasteTagEntity.pasteId = PasteDataEntity.id
+  );
+
 queryByCleanTime:
 SELECT id
 FROM PasteDataEntity
 WHERE createTime < :cleanTime
-  AND pasteState != -1
+  AND pasteState = 1
   AND (:pasteType IS NULL OR pasteType = :pasteType)
   AND NOT EXISTS (
       SELECT 1 FROM PasteTagEntity
@@ -256,6 +282,11 @@ UPDATE PasteDataEntity
 SET pasteState = :state
 WHERE id = :id;
 
+updatePasteDataStateToLoadedIfLoading:
+UPDATE PasteDataEntity
+SET pasteState = 1
+WHERE id = :id AND pasteState = 0;
+
 updateCreateTime:
 UPDATE PasteDataEntity
 SET createTime = :time
@@ -303,7 +334,7 @@ SET pasteAppearItem = :pasteAppearItem,
     pasteSearchContent = :pasteSearchContent,
     size = :size,
     hash = :hash
-WHERE id = :id;
+WHERE id = :id AND pasteState = 0;
 
 updateRemotePasteDataWithFile:
 UPDATE PasteDataEntity

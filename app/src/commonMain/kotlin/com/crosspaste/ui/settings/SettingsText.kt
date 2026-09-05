@@ -22,7 +22,7 @@ fun SettingsText(
     Text(
         modifier = modifier,
         text = text,
-        maxLines = 1,
+        maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         style = SettingsTextStyle(color),
     )

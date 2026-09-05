@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
-fun AppearanceSettingsContentView() {
+fun AppearanceSettingsContentView(modifier: Modifier = Modifier) {
     val appSize = koinInject<DesktopAppSize>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val configManager = koinInject<DesktopConfigManager>()
@@ -81,7 +81,8 @@ fun AppearanceSettingsContentView() {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
         item {

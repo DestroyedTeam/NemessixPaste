@@ -138,10 +138,8 @@ fun SearchTagsView() {
         ) {
             Text(
                 text =
-                    copywriter.getText(
-                        "tag_filter",
-                        selectedTagName ?: copywriter.getText("all"),
-                    ),
+                    selectedTagName?.let { "${copywriter.getText("filters")}: $it" }
+                        ?: copywriter.getText("filters"),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -186,6 +184,7 @@ fun SearchTagsView() {
                                 pasteSearchViewModel.updateTag(null)
                                 showTags = false
                             },
+                            enabled = searchBaseParams.tag != null,
                             label = { Text(copywriter.getText("all")) },
                             modifier = Modifier.height(xxLarge),
                             border =

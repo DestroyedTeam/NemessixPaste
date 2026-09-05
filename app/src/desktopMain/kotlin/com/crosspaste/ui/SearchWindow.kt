@@ -30,7 +30,7 @@ import com.crosspaste.ui.search.side.SearchShelfSessionState
 import com.crosspaste.ui.search.side.SideSearchWindowContent
 import com.crosspaste.ui.theme.DesktopReducedMotionDetector
 import com.crosspaste.ui.theme.LocalSearchShelfReducedMotion
-import com.crosspaste.utils.cpuDispatcher
+import com.crosspaste.utils.ioDispatcher
 import com.sun.jna.Pointer
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
@@ -58,6 +58,7 @@ fun SearchWindow(windowIcon: Painter?) {
     val resolvedRequestFingerprint by pasteSearchViewModel.resolvedRequestFingerprint.collectAsState()
 
     val isMac = remember { platform.isMacos() }
+    val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
     val macAppWindowManager =
         remember(isMac, appWindowManager) {
             if (isMac) appWindowManager as? MacAppWindowManager else null
@@ -76,7 +77,11 @@ fun SearchWindow(windowIcon: Painter?) {
     val scope = rememberCoroutineScope()
     val searchShelfSessionState = remember { SearchShelfSessionState() }
     val openSessionId =
-        remember(searchWindowInfo.show, searchWindowInfo.trigger) {
+        remember(
+            searchWindowInfo.show,
+            searchWindowInfo.trigger,
+            searchWindowInfo.presentationId,
+        ) {
             searchShelfSessionState.reserveSession(
                 interactive = searchWindowInfo.show && searchWindowInfo.trigger != WindowTrigger.PREVIEW,
             )
@@ -84,7 +89,7 @@ fun SearchWindow(windowIcon: Painter?) {
     // Swift keeps a process-wide monotonic tombstone. Keep its generation independent from the
     // composable-local selection session, which may restart if this composition is recreated.
     val macFocusGeneration =
-        remember(isMac, openSessionId) {
+        remember(isMac, openSessionId, searchWindowInfo.presentationId) {
             reserveMacSearchFocusGeneration(isMac, openSessionId)
         }
     val activeMacFocusGeneration = remember { AtomicLong(0L) }
@@ -94,7 +99,13 @@ fun SearchWindow(windowIcon: Painter?) {
     SideEffect {
         searchShelfSessionState.commitSession(openSessionId)
     }
-    DisposableEffect(macAppWindowManager, macFocusGeneration, openSessionId, searchWindowInfo.show) {
+    DisposableEffect(
+        macAppWindowManager,
+        macFocusGeneration,
+        openSessionId,
+        searchWindowInfo.show,
+        searchWindowInfo.presentationId,
+    ) {
         // Arm before any suspending activation/focus work. An A restore already executing on
         // AppKit main can transiently take focus while B is becoming visible; that callback must
         // not close B before B's own main-queue focus request gets its turn.
@@ -118,7 +129,7 @@ fun SearchWindow(windowIcon: Painter?) {
 
     // Prime this while the search window is hidden, then refresh whenever its visibility
     // changes so a system accessibility change is applied by the next interactive frame.
-    LaunchedEffect(searchWindowInfo.show) {
+    LaunchedEffect(searchWindowInfo.show, searchWindowInfo.presentationId) {
         reducedMotionDetector.refresh()
     }
 
@@ -134,7 +145,37 @@ fun SearchWindow(windowIcon: Painter?) {
         windowState.position = searchWindowInfo.state.position
     }
 
-    LaunchedEffect(searchWindowInfo.show, searchWindowInfo.trigger, openSessionId, macFocusGeneration) {
+    fun requestPassiveSearchFocusLoss(
+        expectedSessionId: Long,
+        expectedGeneration: Long,
+    ) {
+        if (
+            !searchShelfSessionState.isCurrent(expectedSessionId) ||
+            !appWindowManager.getCurrentSearchWindowInfo().show ||
+            appWindowManager.isBubbleWindowVisible()
+        ) {
+            return
+        }
+        if (macAppWindowManager != null && expectedGeneration > 0L) {
+            // The short native tombstone must be visible before returning to AWT/main. Native
+            // draining and the generation-owned final hide remain on the existing suspend path.
+            if (macAppWindowManager.retireSearchWindowFocusSessionForPassiveLoss(expectedGeneration)) {
+                scope.launch {
+                    macAppWindowManager.finishPassiveSearchWindowFocusLoss(expectedGeneration)
+                }
+            }
+        } else {
+            appWindowManager.hideSearchWindow()
+        }
+    }
+
+    LaunchedEffect(
+        searchWindowInfo.show,
+        searchWindowInfo.trigger,
+        searchWindowInfo.presentationId,
+        openSessionId,
+        macFocusGeneration,
+    ) {
         if (searchWindowInfo.show) {
             // Generation publication is a short lock-only native call. Any prior restore already
             // executing on AppKit main cannot hide this shelf; B's focus request is queued after it
@@ -177,7 +218,21 @@ fun SearchWindow(windowIcon: Painter?) {
                 }
             }
             delay(1000.milliseconds)
-            focusLossStartupGate.disarm(openSessionId)
+            val deferredPassiveLoss = focusLossStartupGate.disarmAndConsumePassiveLoss(openSessionId)
+            val currentWindowFocused = appWindowManager.searchComposeWindow?.isFocused == true
+            if (
+                deferredPassiveLoss &&
+                shouldFinishDeferredSearchFocusLoss(
+                    expectedSessionId = openSessionId,
+                    currentSessionId = searchShelfSessionState.currentSessionId(),
+                    expectedGeneration = macFocusGeneration,
+                    activeGeneration = activeMacFocusGeneration.get(),
+                    isWindowVisible = appWindowManager.getCurrentSearchWindowInfo().show,
+                    isWindowFocused = currentWindowFocused,
+                )
+            ) {
+                requestPassiveSearchFocusLoss(openSessionId, macFocusGeneration)
+            }
         }
     }
 
@@ -223,18 +278,20 @@ fun SearchWindow(windowIcon: Painter?) {
         icon = windowIcon,
         alwaysOnTop = true,
         undecorated = true,
-        // Direction A is an opaque, edge-to-edge shelf on every desktop platform.
-        // Platform acrylic/backdrop would be hidden by its semantic surface anyway and
-        // can introduce theme-dependent contrast, so only the macOS popup window level
-        // behavior is retained below.
-        transparent = false,
+        // macOS owns one native structural material below the transparent Compose surface.
+        // Windows/Linux remain opaque and keep their platform-native solid shelf treatment.
+        transparent = isMac,
         resizable = false,
         // During an appearance preview the window must not steal focus from the
         // settings window (AWT setVisible would otherwise auto-request focus)
         focusable = searchWindowInfo.trigger != WindowTrigger.PREVIEW,
     ) {
         if (isMac) {
-            MacAcrylicEffect(window = this.window)
+            MacNativeShelfMaterialEffect(
+                window = this.window,
+                isDark = isCurrentThemeDark,
+                refreshKey = searchWindowInfo.show,
+            )
         }
 
         DisposableEffect(Unit) {
@@ -251,31 +308,17 @@ fun SearchWindow(windowIcon: Painter?) {
                     }
 
                     override fun windowLostFocus(e: WindowEvent) {
-                        if (focusLossStartupGate.isArmed(searchShelfSessionState.currentSessionId())) {
-                            logger.info { "Ignored focus loss during startup grace period" }
+                        val lostSessionId = searchShelfSessionState.currentSessionId()
+                        if (focusLossStartupGate.deferPassiveLoss(lostSessionId)) {
+                            logger.info { "Deferred focus loss during startup grace period" }
                             return
                         }
 
                         logger.info { "Search window lost focus" }
-                        if (!appWindowManager.isBubbleWindowVisible()) {
-                            val lostGeneration = activeMacFocusGeneration.get()
-                            if (macAppWindowManager != null && lostGeneration > 0L) {
-                                // The short native tombstone must be visible before this AWT
-                                // callback returns. Drain the AppKit queue off EDT, then hide only
-                                // if this generation still owns the shelf. Passive loss never
-                                // activates the app captured when the shelf opened.
-                                macAppWindowManager.retireSearchWindowFocusSessionForPassiveLoss(
-                                    lostGeneration,
-                                )
-                                scope.launch {
-                                    macAppWindowManager.finishPassiveSearchWindowFocusLoss(
-                                        lostGeneration,
-                                    )
-                                }
-                            } else {
-                                appWindowManager.hideSearchWindow()
-                            }
-                        }
+                        requestPassiveSearchFocusLoss(
+                            expectedSessionId = lostSessionId,
+                            expectedGeneration = activeMacFocusGeneration.get(),
+                        )
                     }
                 }
 
@@ -324,16 +367,59 @@ internal fun reserveMacSearchFocusGeneration(
  * recall has armed the gate, so only the owning session may disarm it.
  */
 internal class SearchFocusLossStartupGate {
-    private val session = AtomicLong(0L)
+    private var session: Long = 0L
+    private var pendingPassiveLossSession: Long = 0L
 
+    @Synchronized
     fun arm(candidate: Long) {
-        if (candidate > 0L) session.set(candidate)
+        if (candidate <= 0L) return
+        session = candidate
+        pendingPassiveLossSession = 0L
     }
 
-    fun disarm(candidate: Long): Boolean = candidate > 0L && session.compareAndSet(candidate, 0L)
+    @Synchronized
+    fun disarm(candidate: Long): Boolean {
+        if (candidate <= 0L || session != candidate) return false
+        session = 0L
+        if (pendingPassiveLossSession == candidate) pendingPassiveLossSession = 0L
+        return true
+    }
 
-    fun isArmed(candidate: Long): Boolean = candidate > 0L && session.get() == candidate
+    /** Records a real loss instead of swallowing it while an older AppKit turn settles. */
+    @Synchronized
+    fun deferPassiveLoss(candidate: Long): Boolean {
+        if (candidate <= 0L || session != candidate) return false
+        pendingPassiveLossSession = candidate
+        return true
+    }
+
+    /** Disarms only the owning session and atomically transfers its deferred-loss responsibility. */
+    @Synchronized
+    fun disarmAndConsumePassiveLoss(candidate: Long): Boolean {
+        if (candidate <= 0L || session != candidate) return false
+        session = 0L
+        val pending = pendingPassiveLossSession == candidate
+        pendingPassiveLossSession = 0L
+        return pending
+    }
+
+    @Synchronized
+    fun isArmed(candidate: Long): Boolean = candidate > 0L && session == candidate
 }
+
+internal fun shouldFinishDeferredSearchFocusLoss(
+    expectedSessionId: Long,
+    currentSessionId: Long,
+    expectedGeneration: Long,
+    activeGeneration: Long,
+    isWindowVisible: Boolean,
+    isWindowFocused: Boolean,
+): Boolean =
+    expectedSessionId > 0L &&
+        expectedSessionId == currentSessionId &&
+        expectedGeneration == activeGeneration &&
+        isWindowVisible &&
+        !isWindowFocused
 
 internal data class SearchNavigationReplay(
     val resetToTop: Boolean,
@@ -433,25 +519,44 @@ private fun PasteSelectionViewModel.applyReplay(replay: SearchNavigationReplay) 
 }
 
 @Composable
-fun MacAcrylicEffect(
+fun MacNativeShelfMaterialEffect(
     window: ComposeWindow,
-    isDark: Boolean? = null,
+    isDark: Boolean,
+    refreshKey: Boolean,
 ) {
-    LaunchedEffect(window, isDark) {
+    LaunchedEffect(window, isDark, refreshKey) {
         snapshotFlow { window.isDisplayable }
             .first { it }
 
-        if (isDark != null) {
-            window.background = java.awt.Color(0, 0, 0, 0)
-        }
+        window.background = java.awt.Color(0, 0, 0, 0)
+        // ComposeWindow/AWT peer state is read only on the composition/EDT context. The detached
+        // IO work receives an immutable native-handle value and never dereferences the AWT window.
+        val windowHandle = window.windowHandle
+        if (windowHandle == 0L) return@LaunchedEffect
 
-        withContext(cpuDispatcher) {
+        // Material installation is deliberately detached from first-input focus. Native returns
+        // after queueing AppKit work; neither Compose input nor the AWT event thread waits for it.
+        withContext(ioDispatcher) {
             runCatching {
-                val pointer = Pointer(window.windowHandle)
+                val pointer = Pointer(windowHandle)
                 MacAppUtils.setWindowLevelPopUpMenu(pointer)
-                if (isDark != null) {
-                    MacAppUtils.applyAcrylicBackground(pointer, isDark)
-                }
+                MacAppUtils.applyNativeShelfMaterial(pointer, isDark)
+            }
+        }
+    }
+}
+
+/** Bubble-window compatibility: it needs popup level only and never installs the shelf material. */
+@Composable
+fun MacAcrylicEffect(window: ComposeWindow) {
+    LaunchedEffect(window) {
+        snapshotFlow { window.isDisplayable }
+            .first { it }
+        val windowHandle = window.windowHandle
+        if (windowHandle == 0L) return@LaunchedEffect
+        withContext(ioDispatcher) {
+            runCatching {
+                MacAppUtils.setWindowLevelPopUpMenu(Pointer(windowHandle))
             }
         }
     }

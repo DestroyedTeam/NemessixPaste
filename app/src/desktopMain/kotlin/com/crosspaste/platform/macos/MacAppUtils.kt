@@ -3,6 +3,8 @@ package com.crosspaste.platform.macos
 import com.crosspaste.platform.macos.api.MacosApi
 import com.crosspaste.platform.macos.api.MacosApi.Companion.INSTANCE
 import com.sun.jna.Pointer
+import com.sun.jna.ptr.LongByReference
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 
 object MacAppUtils {
@@ -26,42 +28,88 @@ object MacAppUtils {
         INSTANCE.mainToBackAndPaste(appName, array, count)
     }
 
-    fun searchToBack(
-        appName: String,
-        generation: Long,
-    ) {
-        INSTANCE.searchToBack(appName, generation)
+    fun startSearchFocusTargetMonitor() {
+        INSTANCE.startSearchFocusTargetMonitor()
     }
 
+    internal fun captureSearchFocusTarget(
+        excludedBundleIdentifier: String,
+        requestedAtEpochMillis: Long,
+    ): MacCapturedFocusTarget? {
+        val leasedTargetToken = LongByReference(0L)
+        val raw =
+            try {
+                MacosApi.getString(
+                    INSTANCE.captureSearchFocusTarget(
+                        excludedBundleIdentifier,
+                        requestedAtEpochMillis,
+                        leasedTargetToken,
+                    ),
+                )
+            } catch (error: Throwable) {
+                leasedTargetToken.value.takeIf { it > 0L }?.let(::releaseSearchFocusTarget)
+                throw error
+            }
+        return consumeCapturedFocusEnvelope(
+            raw = raw,
+            leasedTargetToken = leasedTargetToken.value,
+            releaseNative = ::releaseSearchFocusTarget,
+        )
+    }
+
+    fun bindSearchFocusTarget(
+        targetToken: Long,
+        generation: Long,
+    ): Boolean = INSTANCE.bindSearchFocusTarget(targetToken, generation) != 0
+
+    fun releaseSearchFocusTarget(targetToken: Long): Boolean = INSTANCE.releaseSearchFocusTarget(targetToken) != 0
+
+    fun restoreSearchFocusTarget(
+        targetToken: Long,
+        generation: Long,
+        timeoutMillis: Int,
+    ): Int = INSTANCE.restoreSearchFocusTarget(targetToken, generation, timeoutMillis)
+
     fun searchToBackAndPaste(
-        appName: String,
+        targetToken: Long,
         array: Pointer,
         count: Int,
         generation: Long,
         request: Long,
         timeoutMillis: Int,
-    ): Int = INSTANCE.searchToBackAndPaste(appName, array, count, generation, request, timeoutMillis)
+    ): Int = INSTANCE.searchToBackAndPaste(targetToken, array, count, generation, request, timeoutMillis)
 
     fun cancelSearchPasteRequest(request: Long): Boolean = INSTANCE.cancelSearchPasteRequest(request) != 0
 
-    fun isSearchPasteTargetCurrent(generation: Long): Boolean = INSTANCE.isSearchPasteTargetCurrent(generation) != 0
+    fun isSearchPasteTargetCurrent(
+        targetToken: Long,
+        generation: Long,
+        timeoutMillis: Int,
+    ): Boolean = INSTANCE.isSearchPasteTargetCurrent(targetToken, generation, timeoutMillis) != 0
 
     fun setWindowLevelPopUpMenu(windowPtr: Pointer?) {
         INSTANCE.setWindowLevelPopUpMenu(windowPtr)
     }
 
-    fun applyAcrylicBackground(
+    fun applyNativeShelfMaterial(
         windowPtr: Pointer?,
         isDark: Boolean,
     ) {
-        INSTANCE.applyAcrylicBackground(windowPtr, isDark)
+        INSTANCE.applyNativeShelfMaterial(windowPtr, if (isDark) 1 else 0)
     }
 
     fun bringWindowToFront(
         windowPtr: Pointer?,
         showDockIcon: Boolean,
         generation: Long,
-    ): Int = INSTANCE.bringWindowToFront(windowPtr, if (showDockIcon) 1 else 0, generation)
+        timeoutMillis: Int,
+    ): Int =
+        INSTANCE.bringWindowToFront(
+            windowPtr,
+            if (showDockIcon) 1 else 0,
+            generation,
+            timeoutMillis,
+        )
 
     fun activateWindowFocusGeneration(generation: Long): Boolean =
         INSTANCE.activateWindowFocusGeneration(generation) != 0
@@ -82,9 +130,7 @@ object MacAppUtils {
             if (showDockIcon) 1 else 0,
         ) != 0
 
-    fun drainWindowFocusMainQueue() {
-        INSTANCE.drainWindowFocusMainQueue()
-    }
+    fun drainWindowFocusMainQueue(timeoutMillis: Int): Boolean = INSTANCE.drainWindowFocusMainQueue(timeoutMillis) != 0
 
     fun bringToFront(
         appName: String,
@@ -128,6 +174,68 @@ object MacAppUtils {
         videoPath: String,
         thumbnailPath: String,
     ): Boolean = INSTANCE.createVideoThumbnail(videoPath, thumbnailPath)
+}
+
+/**
+ * Consumes the native capture envelope while retaining an independent out-of-band lease token.
+ * A malformed or newer metadata version therefore cannot orphan a native registry entry.
+ */
+internal fun consumeCapturedFocusEnvelope(
+    raw: String?,
+    leasedTargetToken: Long,
+    releaseNative: (Long) -> Boolean,
+): MacCapturedFocusTarget? {
+    val parsed = raw?.let(MacCapturedFocusTarget::parse)
+    if (leasedTargetToken <= 0L || parsed?.token != leasedTargetToken) {
+        if (leasedTargetToken > 0L) releaseNative(leasedTargetToken)
+        return null
+    }
+    return parsed
+}
+
+/**
+ * Versioned JVM-side identity for a native retained focus target. [windowIdentifier] identifies
+ * the exact retained AX window lease, not a title that could collide across application windows.
+ */
+internal data class MacCapturedFocusTarget(
+    val version: Int,
+    val token: Long,
+    val processIdentifier: Long,
+    val bundleIdentifier: String,
+    val localizedName: String,
+    val windowIdentifier: String,
+) {
+    init {
+        require(version == CURRENT_VERSION)
+        require(token > 0L)
+        require(processIdentifier > 0L)
+        require(bundleIdentifier.isNotBlank())
+        require(windowIdentifier.isNotBlank())
+    }
+
+    companion object {
+        const val CURRENT_VERSION: Int = 1
+        private const val FIELD_COUNT: Int = 6
+
+        fun parse(raw: String): MacCapturedFocusTarget? =
+            runCatching {
+                val fields = raw.split('|', limit = FIELD_COUNT)
+                if (fields.size != FIELD_COUNT) return null
+                MacCapturedFocusTarget(
+                    version = fields[0].toInt(),
+                    token = fields[1].toLong(),
+                    processIdentifier = fields[2].toLong(),
+                    bundleIdentifier = decode(fields[3]),
+                    localizedName = decode(fields[4]),
+                    windowIdentifier = decode(fields[5]),
+                )
+            }.getOrNull()
+
+        private fun decode(value: String): String {
+            val decoded = Base64.getDecoder().decode(value)
+            return String(decoded, Charsets.UTF_8)
+        }
+    }
 }
 
 internal object MacSearchPasteStatus {

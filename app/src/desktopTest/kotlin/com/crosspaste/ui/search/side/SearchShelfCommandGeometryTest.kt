@@ -12,9 +12,9 @@ import kotlin.test.assertTrue
 class SearchShelfCommandGeometryTest {
 
     @Test
-    fun `direction A command bar uses calm responsive disclosure`() {
-        val compact = searchShelfCommandLayout(900.dp)
-        val regular = searchShelfCommandLayout(1280.dp)
+    fun `d9r2 command bar uses bottom shelf responsive disclosure`() {
+        val compact = searchShelfCommandLayout(680.dp)
+        val regular = searchShelfCommandLayout(960.dp)
         val wide = searchShelfCommandLayout(1440.dp)
         val extraWide = searchShelfCommandLayout(1800.dp)
 
@@ -23,38 +23,38 @@ class SearchShelfCommandGeometryTest {
         assertFalse(compact.showHint)
 
         assertEquals(SearchShelfCommandWidthClass.REGULAR, regular.widthClass)
-        assertTrue(regular.showDestination)
+        assertFalse(regular.showDestination)
         assertFalse(regular.showHint)
 
         assertEquals(SearchShelfCommandWidthClass.WIDE, wide.widthClass)
         assertTrue(wide.showDestination)
-        assertTrue(wide.showHint)
+        assertFalse(wide.showHint)
         assertEquals(wide, extraWide)
     }
 
     @Test
-    fun `900 through 1800 widths always reserve a non-overlapping search field`() {
-        listOf(900.dp, 1280.dp, 1440.dp, 1800.dp).forEach { width ->
+    fun `680 through 1800 widths always reserve a non-overlapping search field`() {
+        listOf(680.dp, 960.dp, 1440.dp, 1800.dp).forEach { width ->
             val layout = searchShelfCommandLayout(width)
 
             assertTrue(
                 searchShelfMinimumRequiredWidth(layout) <= width,
                 "${layout.widthClass} minimum ${searchShelfMinimumRequiredWidth(layout)} exceeds $width",
             )
-            assertTrue(layout.searchMinWidth >= 320.dp)
-            assertTrue(layout.searchMaxWidth <= 680.dp)
+            assertTrue(layout.searchMinWidth >= 160.dp)
+            assertTrue(layout.searchMaxWidth <= 620.dp)
             assertTrue(layout.searchMinWidth <= layout.searchMaxWidth)
         }
     }
 
     @Test
     fun `breakpoints consume spare width before disclosing secondary context`() {
-        assertTransitionDoesNotOverflow(1199.dp, 1200.dp)
+        assertTransitionDoesNotOverflow(959.dp, 960.dp)
         assertTransitionDoesNotOverflow(1439.dp, 1440.dp)
 
-        assertEquals(660.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(900.dp)))
-        assertEquals(880.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(1280.dp)))
-        assertEquals(1184.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(1440.dp)))
+        assertEquals(678.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(680.dp)))
+        assertEquals(826.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(960.dp)))
+        assertEquals(1140.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(1440.dp)))
     }
 
     @Test
@@ -79,6 +79,13 @@ class SearchShelfCommandGeometryTest {
         assertNull(searchFieldStatusKey(PasteSearchState.SEARCHING))
         assertNull(searchFieldStatusKey(PasteSearchState.LOADING_MORE))
         assertEquals("search_status_error", searchFieldStatusKey(PasteSearchState.ERROR))
+    }
+
+    @Test
+    fun `d9r2 runtime ids remain platform explicit`() {
+        assertEquals("nemessix.shelf.query.macos", shelfRuntimeTag("query", "macos"))
+        assertEquals("nemessix.shelf.filters.windows", shelfRuntimeTag("filters", "windows"))
+        assertEquals("nemessix.shelf.card.linux-generic", shelfRuntimeTag("card", "linux-generic"))
     }
 
     private fun assertTransitionDoesNotOverflow(

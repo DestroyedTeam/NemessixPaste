@@ -2,7 +2,9 @@ package com.crosspaste.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,7 +54,11 @@ import com.crosspaste.utils.getJsonUtils
 import org.koin.compose.koinInject
 
 @Composable
-fun NetworkSettingsContentView(syncExtContent: @Composable () -> Unit = {}) {
+fun NetworkSettingsContentView(
+    modifier: Modifier = Modifier,
+    leadingContent: @Composable (() -> Unit)? = null,
+    syncExtContent: @Composable () -> Unit = {},
+) {
     val configManager = koinInject<CommonConfigManager>()
     val copywriter = koinInject<GlobalCopywriter>()
     val networkInterfaceService = koinInject<NetworkInterfaceService>()
@@ -87,9 +93,13 @@ fun NetworkSettingsContentView(syncExtContent: @Composable () -> Unit = {}) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
+        state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
+        leadingContent?.let { content ->
+            item { content() }
+        }
         item {
             SettingSectionCard {
                 SettingListSwitchItem(
@@ -271,7 +281,15 @@ fun NetworkSettingsContentView(syncExtContent: @Composable () -> Unit = {}) {
         }
 
         item {
-            SectionHeader("blacklist", topPadding = medium)
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .settingsFocusTarget("settings.row.blacklist")
+                        .focusable(),
+            ) {
+                SectionHeader("blacklist", topPadding = medium)
+            }
         }
 
         if (blacklist.isEmpty()) {

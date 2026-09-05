@@ -78,6 +78,16 @@ class DesktopAppSize(
         private val MIN_PLAUSIBLE_USABLE_SIZE = 200.dp
 
         /**
+         * Direction B gives Settings its own resizable workspace instead of forcing
+         * the searchable split view into the legacy 600 x 700 two-column shell.
+         */
+        val SETTINGS_WINDOW_SIZE = DpSize(width = 1100.dp, height = 760.dp)
+        private val WINDOWS_SETTINGS_WINDOW_SIZE = DpSize(width = 1160.dp, height = 760.dp)
+        private val LINUX_SETTINGS_WINDOW_SIZE = DpSize(width = 1080.dp, height = 760.dp)
+        val SETTINGS_MIN_WINDOW_SIZE = DpSize(width = 680.dp, height = 560.dp)
+        val SETTINGS_TITLE_BAR_HEIGHT: Dp = 52.dp
+
+        /**
          * The design size assumes it always fits on screen, which breaks on small or
          * heavily scaled displays (e.g. XWayland misreporting a 2.5x scale, #4759):
          * a 700dp-tall window can exceed the physical screen and gets pinned to full
@@ -104,9 +114,36 @@ class DesktopAppSize(
             )
         }
 
-        // Title bar height as a fixed proportion of the square paste card,
-        // matching the original 60dp title on a 252dp card at the 332dp default
+        /**
+         * Settings can reflow, so unlike [clampMainWindowSize] both dimensions
+         * are constrained to the current usable screen. The small-screen guard
+         * avoids replacing a valid design size with transient/headless values.
+         */
+        fun clampWorkspaceWindowSize(
+            designSize: DpSize,
+            usableScreenSize: DpSize,
+        ): DpSize {
+            if (
+                usableScreenSize.width < MIN_PLAUSIBLE_USABLE_SIZE ||
+                usableScreenSize.height < MIN_PLAUSIBLE_USABLE_SIZE
+            ) {
+                return designSize
+            }
+            return DpSize(
+                width = minOf(designSize.width, usableScreenSize.width - SCREEN_CLAMP_MARGIN),
+                height = minOf(designSize.height, usableScreenSize.height - SCREEN_CLAMP_MARGIN),
+            )
+        }
+
+        // Title bar height as a fixed proportion of the paste card, matching
+        // the original 60dp title on a 252dp card at the 332dp default.
         private const val SIDE_TITLE_HEIGHT_RATIO: Float = 60f / 252f
+
+        // Frozen Direction-B reference geometry at a 360dp shelf height.
+        private const val SIDE_SEARCH_TOP_BAR_HEIGHT_RATIO: Float = 82f / 360f
+        private const val SIDE_SEARCH_RAIL_GAP_RATIO: Float = 14f / 360f
+        private const val SIDE_SEARCH_FOOTER_HEIGHT_RATIO: Float = 38f / 360f
+        private const val SIDE_PASTE_ASPECT_RATIO: Float = 300.8f / 226f
 
         private fun createAppSizeValue(searchWindowHeight: Int): DesktopAppSizeValue {
             // --- Basic Constants ---
@@ -138,8 +175,14 @@ class DesktopAppSize(
                 searchWindowHeight
                     .coerceIn(MIN_SEARCH_WINDOW_HEIGHT, MAX_SEARCH_WINDOW_HEIGHT)
                     .dp
-            val sideSearchTopBarHeight: Dp = 64.dp
-            val sideSearchPaddingSize: Dp = 16.dp
+            val sideSearchTopBarHeight: Dp =
+                sideSearchWindowHeight * SIDE_SEARCH_TOP_BAR_HEIGHT_RATIO
+            // This value is the rail's top/card gap only. The footer remains a
+            // distinct layout region in SidePasteboardContentView.
+            val sideSearchPaddingSize: Dp =
+                sideSearchWindowHeight * SIDE_SEARCH_RAIL_GAP_RATIO
+            val sideSearchFooterHeight: Dp =
+                sideSearchWindowHeight * SIDE_SEARCH_FOOTER_HEIGHT_RATIO
 
             // --- Bubble Window ---
             val bubbleBodySize = DpSize(480.dp, 360.dp)
@@ -147,11 +190,16 @@ class DesktopAppSize(
             val bubbleTailWidth: Dp = 24.dp
             val bubbleTailHeight: Dp = 12.dp
 
-            // Use 'run' block logic to calculate sidePasteSize
+            // Direction B uses compact 4:3-ish cards so the bottom shelf shows
+            // more history without making previews square or center-palette-like.
             val sidePasteSize =
                 run {
-                    val size = sideSearchWindowHeight - sideSearchTopBarHeight - sideSearchPaddingSize
-                    DpSize(width = size, height = size)
+                    val height =
+                        sideSearchWindowHeight -
+                            sideSearchTopBarHeight -
+                            sideSearchPaddingSize -
+                            sideSearchFooterHeight
+                    DpSize(width = height * SIDE_PASTE_ASPECT_RATIO, height = height)
                 }
 
             val sideTitleHeight: Dp = sidePasteSize.height * SIDE_TITLE_HEIGHT_RATIO
@@ -181,6 +229,7 @@ class DesktopAppSize(
                 sidePasteSize = sidePasteSize,
                 sideSearchTopBarHeight = sideSearchTopBarHeight,
                 sideSearchPaddingSize = sideSearchPaddingSize,
+                sideSearchFooterHeight = sideSearchFooterHeight,
                 sideSearchWindowHeight = sideSearchWindowHeight,
                 sideTitleHeight = sideTitleHeight,
                 // Bubble window
@@ -260,6 +309,18 @@ class DesktopAppSize(
             ?: designSize
     }
 
+    fun getClampedSettingsWindowSize(): DpSize {
+        val designSize =
+            when {
+                platform.isWindows() -> WINDOWS_SETTINGS_WINDOW_SIZE
+                platform.isLinux() -> LINUX_SETTINGS_WINDOW_SIZE
+                else -> SETTINGS_WINDOW_SIZE
+            }
+        return getUsableScreenSize()
+            ?.let { clampWorkspaceWindowSize(designSize, it) }
+            ?: designSize
+    }
+
     // The main window is centered via WindowPosition(Alignment.Center), which
     // resolves against the default screen, so the clamp uses the same screen.
     private fun getUsableScreenSize(): DpSize? =
@@ -331,6 +392,7 @@ class DesktopAppSizeValue(
     val sidePasteSize: DpSize,
     val sideSearchTopBarHeight: Dp,
     val sideSearchPaddingSize: Dp,
+    val sideSearchFooterHeight: Dp,
     val sideSearchWindowHeight: Dp,
     val sideTitleHeight: Dp,
     val bubbleBodySize: DpSize,

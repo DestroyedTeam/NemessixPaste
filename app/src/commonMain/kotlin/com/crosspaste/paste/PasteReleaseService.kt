@@ -491,8 +491,12 @@ class PasteReleaseService(
                 taskSubmitter.submit {
                     database
                         .transactionWithResult {
-                            database.pasteDatabaseQueries.updatePasteDataState(PasteState.LOADED.toLong(), id)
-                            pasteDao.getNoDeletePasteDataBlock(id)
+                            database.pasteDatabaseQueries.updatePasteDataStateToLoadedIfLoading(id)
+                            if (database.pasteDatabaseQueries.change().executeAsOne() > 0) {
+                                pasteDao.getNoDeletePasteDataBlock(id)
+                            } else {
+                                null
+                            }
                         }?.let {
                             markDeleteSameHash(id, it.pasteType, it.hash)
                             addRelaySyncTask(id, it.appInstanceId)

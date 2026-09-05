@@ -8,6 +8,7 @@ import com.crosspaste.ui.model.FocusedElement
 import com.crosspaste.ui.model.PasteSearchState
 import com.crosspaste.ui.model.SearchRequestFingerprint
 import com.crosspaste.ui.reserveMacSearchFocusGeneration
+import com.crosspaste.ui.shouldFinishDeferredSearchFocusLoss
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
 import kotlin.test.Test
@@ -42,12 +43,63 @@ class SideSearchWindowKeyPolicyTest {
         val secondSession = 42L
 
         gate.arm(firstSession)
+        assertTrue(gate.deferPassiveLoss(firstSession))
         gate.arm(secondSession)
 
         assertFalse(gate.disarm(firstSession), "old effect disposal must not disarm the new recall")
+        assertFalse(
+            gate.disarmAndConsumePassiveLoss(firstSession),
+            "old deferred loss must not transfer responsibility from the new recall",
+        )
         assertTrue(gate.isArmed(secondSession), "lostFocus during B startup must not hide B")
         assertTrue(gate.disarm(secondSession))
         assertFalse(gate.isArmed(secondSession))
+    }
+
+    @Test
+    fun `real focus loss during startup is consumed and hides only when owner remains unfocused`() {
+        val gate = SearchFocusLossStartupGate()
+        val session = 51L
+        val generation = 501L
+
+        gate.arm(session)
+        assertTrue(gate.deferPassiveLoss(session))
+        assertTrue(gate.disarmAndConsumePassiveLoss(session))
+        assertTrue(
+            shouldFinishDeferredSearchFocusLoss(
+                expectedSessionId = session,
+                currentSessionId = session,
+                expectedGeneration = generation,
+                activeGeneration = generation,
+                isWindowVisible = true,
+                isWindowFocused = false,
+            ),
+        )
+        assertFalse(
+            shouldFinishDeferredSearchFocusLoss(
+                expectedSessionId = session,
+                currentSessionId = session,
+                expectedGeneration = generation,
+                activeGeneration = generation,
+                isWindowVisible = true,
+                isWindowFocused = true,
+            ),
+            "a transient startup loss that regained focus must not hide the shelf",
+        )
+    }
+
+    @Test
+    fun `deferred focus loss from old session cannot hide a newer recall`() {
+        assertFalse(
+            shouldFinishDeferredSearchFocusLoss(
+                expectedSessionId = 61L,
+                currentSessionId = 62L,
+                expectedGeneration = 601L,
+                activeGeneration = 602L,
+                isWindowVisible = true,
+                isWindowFocused = false,
+            ),
+        )
     }
 
     @Test

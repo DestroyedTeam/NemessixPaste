@@ -5,11 +5,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -28,12 +32,10 @@ import androidx.compose.ui.draganddrop.DragAndDropTransferAction
 import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.DragAndDropTransferable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -47,7 +49,6 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Check
@@ -60,34 +61,19 @@ import com.crosspaste.paste.TransferableProducer
 import com.crosspaste.ui.LocalDesktopAppSizeValueState
 import com.crosspaste.ui.base.PasteContextMenuView
 import com.crosspaste.ui.paste.PasteDataScope
+import com.crosspaste.ui.search.side.LocalShelfRuntimeTarget
+import com.crosspaste.ui.search.side.shelfRuntimeTag
 import com.crosspaste.ui.theme.AppUIColors
-import com.crosspaste.ui.theme.AppUISize.highlightedCardElevation
 import com.crosspaste.ui.theme.SearchShelfShapes
 import com.crosspaste.ui.theme.SearchShelfStrokes
-import kotlinx.coroutines.runBlocking
+import com.crosspaste.utils.ioDispatcher
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
-internal data class DragPreviewSnapshotKey(
-    val pasteId: Long,
-    val pasteHash: String,
-    val pasteSize: Long,
-    val pasteState: Int,
-    val pasteSearchContent: String?,
-    val index: Int,
-    val selected: Boolean,
-)
-
-private class DragPreviewSnapshotState {
-    var recordedKey: DragPreviewSnapshotKey? = null
-}
-
-internal fun shouldRecordDragPreview(isScrolling: Boolean): Boolean = !isScrolling
-
-internal fun canDrawRecordedDragPreview(
-    hasRecordedLayer: Boolean,
-    recordedKey: DragPreviewSnapshotKey?,
-    currentKey: DragPreviewSnapshotKey,
-): Boolean = hasRecordedLayer && recordedKey == currentKey
+internal fun shouldPrepareDragTransferable(
+    isHovered: Boolean,
+    hasPreparedTransferable: Boolean,
+): Boolean = isHovered && !hasPreparedTransferable
 
 /**
  * Space changes the focused card's selection. Enter deliberately bubbles to the shelf-level key
@@ -107,7 +93,6 @@ fun PasteDataScope.SidePasteItemView(
     index: Int,
     itemCount: Int,
     selected: Boolean,
-    isScrolling: Boolean,
     requestFocus: Boolean,
     focusRequestEpoch: Int,
     onFocused: () -> Unit,
@@ -121,22 +106,16 @@ fun PasteDataScope.SidePasteItemView(
     val pasteProducer = koinInject<TransferableProducer>()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
+    val runtimeTarget = LocalShelfRuntimeTarget.current
 
-    val graphicsLayer = rememberGraphicsLayer()
-    val dragPreviewSnapshotState = remember { DragPreviewSnapshotState() }
+    val dragInteractionSource = remember { MutableInteractionSource() }
+    val isHovered by dragInteractionSource.collectIsHoveredAsState()
+    var preparedDragTransferable by remember(pasteData.id, pasteData.hash, pasteData.size) {
+        mutableStateOf<DesktopWriteTransferable?>(null)
+    }
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
     val placeholderColor = AppUIColors.searchCardBackground
-    val dragPreviewSnapshotKey =
-        DragPreviewSnapshotKey(
-            pasteId = pasteData.id,
-            pasteHash = pasteData.hash,
-            pasteSize = pasteData.size,
-            pasteState = pasteData.pasteState,
-            pasteSearchContent = pasteData.pasteSearchContent,
-            index = index,
-            selected = selected,
-        )
     val localizedType = copywriter.getText(pasteData.getTypeName())
     val displayTitle =
         pasteData.pasteAppearItem
@@ -162,59 +141,60 @@ fun PasteDataScope.SidePasteItemView(
         if (requestFocus) focusRequester.requestFocus()
     }
 
+    LaunchedEffect(isHovered, pasteData.id, pasteData.hash, pasteData.size) {
+        if (
+            shouldPrepareDragTransferable(
+                isHovered = isHovered,
+                hasPreparedTransferable = preparedDragTransferable != null,
+            )
+        ) {
+            val primaryOnly = configManager.getCurrentConfig().pastePrimaryTypeOnly
+            preparedDragTransferable =
+                withContext(ioDispatcher) {
+                    runCatching {
+                        pasteProducer.produce(
+                            pasteData = pasteData,
+                            localOnly = true,
+                            primary = primaryOnly,
+                        ) as? DesktopWriteTransferable
+                    }.getOrNull()
+                }
+        }
+    }
+
+    val readyDragTransferable = preparedDragTransferable
+    val dragSourceModifier =
+        if (readyDragTransferable != null) {
+            Modifier.dragAndDropSource(
+                drawDragDecoration = {
+                    // The live card is deliberately not captured into a GraphicsLayer. A compact
+                    // local decoration keeps recall rendering free of offscreen recording and GIF /
+                    // rich-preview invalidations while still giving immediate drag feedback.
+                    drawRect(color = placeholderColor)
+                },
+            ) { offset ->
+                DragAndDropTransferData(
+                    transferable = DragAndDropTransferable(readyDragTransferable),
+                    supportedActions = listOf(DragAndDropTransferAction.Copy),
+                    dragDecorationOffset = offset,
+                    onTransferCompleted = {},
+                )
+            }
+        } else {
+            // Transferable preparation starts only after hover and runs on IO. An immediate drag
+            // before it is ready simply does not start instead of blocking the UI thread.
+            Modifier
+        }
+
     Row(
         modifier =
             Modifier
-                .dragAndDropSource(
-                    drawDragDecoration = {
-                        // The graphics layer is empty until the first non-scrolling
-                        // frame records it. If a drag starts before that, fall back
-                        // to a blank tile sized to the source so the preview is
-                        // still visible — the drag itself shouldn't be blocked by
-                        // rendering state.
-                        if (
-                            canDrawRecordedDragPreview(
-                                hasRecordedLayer = graphicsLayer.size != IntSize.Zero,
-                                recordedKey = dragPreviewSnapshotState.recordedKey,
-                                currentKey = dragPreviewSnapshotKey,
-                            )
-                        ) {
-                            drawLayer(graphicsLayer)
-                        } else {
-                            drawRect(color = placeholderColor)
-                        }
-                    },
-                ) { offset ->
-                    DragAndDropTransferData(
-                        transferable =
-                            DragAndDropTransferable(
-                                runBlocking {
-                                    pasteProducer
-                                        .produce(
-                                            pasteData = pasteData,
-                                            localOnly = true,
-                                            primary = configManager.getCurrentConfig().pastePrimaryTypeOnly,
-                                        )?.let {
-                                            it as DesktopWriteTransferable
-                                        } ?: DesktopWriteTransferable(LinkedHashMap())
-                                },
-                            ),
-                        supportedActions =
-                            listOf(
-                                DragAndDropTransferAction.Copy,
-                            ),
-                        dragDecorationOffset = offset,
-                        onTransferCompleted = {},
-                    )
-                }.size(appSizeValue.sidePasteSize)
+                .hoverable(dragInteractionSource)
+                .then(dragSourceModifier)
+                .size(appSizeValue.sidePasteSize)
                 .clip(SearchShelfShapes.card)
-                .then(
-                    if (fidelityTag != null) {
-                        Modifier.testTag(fidelityTag)
-                    } else {
-                        Modifier
-                    },
-                ).semantics(mergeDescendants = true) {
+                .testTag(shelfRuntimeTag("card", runtimeTarget))
+                .semantics(mergeDescendants = true) {
                     this.selected = selected
                     contentDescription = accessibleName
                     role = Role.Button
@@ -247,7 +227,7 @@ fun PasteDataScope.SidePasteItemView(
                 }.border(
                     when {
                         isFocused -> SearchShelfStrokes.cardFocused
-                        selected -> SearchShelfStrokes.cardSelected
+                        selected -> 2.dp
                         else -> SearchShelfStrokes.cardDefault
                     },
                     // Highlight the selected item the same way whether the search input or the
@@ -264,52 +244,40 @@ fun PasteDataScope.SidePasteItemView(
                 ),
     ) {
         Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        // Child invalidations (async rich previews, image loads and GIF frames)
-                        // re-enter this draw block without changing the paste key. Refresh the
-                        // drag layer on every such stable, non-scrolling draw so a later drag uses
-                        // the pixels currently visible on screen. While scrolling, render live
-                        // content directly and retain the last key-matched snapshot.
-                        if (!shouldRecordDragPreview(isScrolling)) {
-                            drawContent()
-                        } else {
-                            // Until this draw records successfully, the previous pixels are no
-                            // longer authoritative for the same logical item: an async child may
-                            // be exactly what invalidated us.
-                            dragPreviewSnapshotState.recordedKey = null
-                            try {
-                                graphicsLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                dragPreviewSnapshotState.recordedKey = dragPreviewSnapshotKey
-                                drawLayer(graphicsLayer)
-                            } catch (_: IllegalStateException) {
-                                // A freshly recycled text child can briefly lack its
-                                // layout cache. Render directly; the next stable draw can
-                                // refresh the drag layer instead of poisoning this item.
-                                drawContent()
-                            }
-                        }
-                    },
+            modifier = Modifier.fillMaxSize(),
         ) {
             Card(
                 modifier =
-                    Modifier.fillMaxSize(),
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (fidelityTag != null) Modifier.testTag(fidelityTag) else Modifier,
+                        ),
                 shape = SearchShelfShapes.card,
-                elevation = highlightedCardElevation,
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 colors =
                     CardDefaults.cardColors(
                         containerColor = AppUIColors.searchCardBackground,
                     ),
             ) {
-                PasteContextMenuView(
-                    items = pasteMenuService.sidePasteMenuItemsProvider(this@SidePasteItemView),
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(
+                                if (selected) {
+                                    AppUIColors.searchPrimary.copy(alpha = 0.10f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            ),
                 ) {
-                    CompositionLocalProvider(LocalSidePasteCardSelected provides selected) {
-                        pasteData.pasteContent()
+                    PasteContextMenuView(
+                        items = pasteMenuService.sidePasteMenuItemsProvider(this@SidePasteItemView),
+                    ) {
+                        CompositionLocalProvider(LocalSidePasteCardSelected provides selected) {
+                            pasteData.pasteContent()
+                        }
                     }
                 }
             }
@@ -319,16 +287,11 @@ fun PasteDataScope.SidePasteItemView(
                     modifier =
                         Modifier
                             .align(Alignment.TopEnd)
-                            .size(26.dp)
+                            .padding(10.dp)
+                            .size(20.dp)
                             .background(
                                 color = AppUIColors.searchPrimary,
-                                shape =
-                                    RoundedCornerShape(
-                                        topStart = 0.dp,
-                                        topEnd = 0.dp,
-                                        bottomEnd = 0.dp,
-                                        bottomStart = 8.dp,
-                                    ),
+                                shape = CircleShape,
                             ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -336,7 +299,7 @@ fun PasteDataScope.SidePasteItemView(
                         imageVector = MaterialSymbols.Rounded.Check,
                         contentDescription = null,
                         tint = AppUIColors.searchOnPrimary,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }
