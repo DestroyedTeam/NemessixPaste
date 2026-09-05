@@ -10,6 +10,8 @@ fun getRouteName(dest: NavDestination): String? =
         dest.hasRoute<ManagementSettings>() -> "management_settings"
         dest.hasRoute<About>() -> About.NAME
         dest.hasRoute<ChangeLog>() -> ChangeLog.NAME
+        dest.hasRoute<Licenses>() -> Licenses.NAME
+        dest.hasRoute<ServerPlan>() -> ServerPlan.NAME
         dest.hasRoute<DeviceDetail>() -> DeviceDetail.NAME
         dest.hasRoute<Devices>() -> Devices.NAME
         dest.hasRoute<CliTool>() -> CliTool.NAME
@@ -37,6 +39,8 @@ fun getRootRouteName(dest: NavDestination): String? =
         dest.hasRoute<ManagementSettings>() -> "management_settings"
         dest.hasRoute<About>() -> About.NAME
         dest.hasRoute<ChangeLog>() -> ChangeLog.NAME
+        dest.hasRoute<Licenses>() -> About.NAME
+        dest.hasRoute<ServerPlan>() -> PairingCode.NAME
         dest.hasRoute<DeviceDetail>() -> Devices.NAME
         dest.hasRoute<Devices>() -> Devices.NAME
         dest.hasRoute<CliTool>() -> Extension.NAME

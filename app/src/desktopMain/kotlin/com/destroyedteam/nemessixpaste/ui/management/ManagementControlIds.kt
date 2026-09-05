@@ -152,11 +152,12 @@ private val managementControlInventory =
             ),
         "about" to
             mapOf(
-                "settings.row.official_website" to "control.about.122",
+                // Shared actions are merged, not rendered twice to satisfy old inventories.
+                "settings.row.official_website" to "control.about-update.119",
                 "settings.row.newbie_tutorial" to "control.about.123",
-                "settings.row.change_log" to "control.about.124",
-                "settings.row.feedback" to "control.about.125",
-                "settings.row.contact_us" to "control.about.126",
+                "settings.row.change_log" to "control.about-update.118",
+                "settings.row.feedback" to "control.about-update.120",
+                "settings.row.contact_us" to "control.about-update.121",
             ),
         "changelog" to
             mapOf(

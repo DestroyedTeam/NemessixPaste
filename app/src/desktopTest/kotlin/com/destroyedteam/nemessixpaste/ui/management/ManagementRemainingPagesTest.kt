@@ -81,6 +81,34 @@ class ManagementRemainingPagesTest {
     }
 
     @Test
+    fun mergedAboutRendersEachSharedResourceOnceWithoutLosingItsAction() {
+        Harness().use { h ->
+            h.scene(height = 1700) { SettingsCategoryDetail("macos", SettingsCategory.ABOUT_UPDATE) }.use { scene ->
+                h.settle(scene)
+                for (key in listOf("official_website", "change_log", "feedback", "contact_us")) {
+                    assertEquals(
+                        1,
+                        h.nodes(scene).count { node ->
+                            val text = node.config.getOrNull(SemanticsProperties.Text)
+                            text?.any { it.text == h.copywriter.getText(key) } == true
+                        },
+                        key,
+                    )
+                    assertEquals(
+                        managementControlIds("about-update")["settings.row.$key"],
+                        managementControlIds("about")["settings.row.$key"],
+                    )
+                }
+                h.click(scene, "control.about-update.119")
+                h.click(scene, "control.about-update.120")
+                h.click(scene, "control.about-update.121")
+                verify(exactly = 2) { h.support.openUrlInBrowser(any()) }
+                verify(exactly = 1) { h.support.openEmailClient(any()) }
+            }
+        }
+    }
+
+    @Test
     fun aboutKeepsRealUpdateTutorialSourceLicenseAndDebugCapabilities() {
         Harness().use { h ->
             h.scene { SettingsCategoryDetail("macos", SettingsCategory.ABOUT_UPDATE) }.use { scene ->
@@ -576,10 +604,11 @@ class ManagementRemainingPagesTest {
         fun scene(
             dark: Boolean = false,
             scale: Float = 1f,
+            height: Int = 708,
             content: @Composable () -> Unit,
         ): ImageComposeScene =
             edt {
-                ImageComposeScene(828, 708, Density(1f, scale)) {
+                ImageComposeScene(828, height, Density(1f, scale)) {
                     KoinIsolatedContext(application) {
                         MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
                             ManagementTheme("macos") {

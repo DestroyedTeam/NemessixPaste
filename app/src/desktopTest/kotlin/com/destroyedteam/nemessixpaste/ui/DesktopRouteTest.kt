@@ -1,5 +1,8 @@
 package com.destroyedteam.nemessixpaste.ui
 
+import androidx.navigation.NavDestinationBuilder
+import androidx.navigation.compose.ComposeNavigator
+import com.destroyedteam.nemessixpaste.ui.management.ManagementChildDestination
 import com.destroyedteam.nemessixpaste.ui.management.ManagementDestination
 import com.destroyedteam.nemessixpaste.ui.settings.SettingsCategory
 import kotlin.test.Test
@@ -7,6 +10,20 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class DesktopRouteTest {
+    @Test
+    fun `native typed child destinations retain their management sidebar parent`() {
+        // Testing route.name alone missed the native NavDestination -> name bridge.
+        ManagementChildDestination.entries.forEach { child ->
+            val destination = NavDestinationBuilder(ComposeNavigator(), child.route::class, emptyMap()).build()
+            assertEquals(child.route.name, getRouteName(destination), child.name)
+            assertEquals(child.parent, ManagementDestination.forRoute(getRouteName(destination)), child.name)
+        }
+        val licenses = NavDestinationBuilder(ComposeNavigator(), Licenses::class, emptyMap()).build()
+        val serverPlan = NavDestinationBuilder(ComposeNavigator(), ServerPlan::class, emptyMap()).build()
+        assertEquals(About.NAME, getRootRouteName(licenses))
+        assertEquals(PairingCode.NAME, getRootRouteName(serverPlan))
+    }
+
     @Test
     fun `all legacy and new routes resolve to the same management navigation model`() {
         val routes =

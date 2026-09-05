@@ -95,33 +95,14 @@ internal fun ManagementAboutPane(target: String) {
                 }
             }
         }
-        // D4 preserves the original resource links, including the tutorial and legal/source entry.
+        // About and About/Updates now share a single surface. Keep each shared action once;
+        // the original source-inventory aliases resolve to the canonical rows above.
         item("resources") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ManagementPreferenceRow(
-                    "control.about.122",
-                    copywriter.getText("official_website"),
-                    onClick = { support.openNemessixPasteWebInBrowser() },
-                ) { ManagementPreferenceValue("›") }
                 ManagementPreferenceRow(
                     "control.about.123",
                     copywriter.getText("newbie_tutorial"),
                     onClick = { support.openNemessixPasteWebInBrowser("tutorial/pasteboard") },
-                ) { ManagementPreferenceValue("›") }
-                ManagementPreferenceRow(
-                    "control.about.124",
-                    copywriter.getText("change_log"),
-                    onClick = { navigation.navigate(ChangeLog) },
-                ) { ManagementPreferenceValue("›") }
-                ManagementPreferenceRow(
-                    "control.about.125",
-                    copywriter.getText("feedback"),
-                    onClick = { support.openUrlInBrowser(urls.issueTrackerUrl) },
-                ) { ManagementPreferenceValue("›") }
-                ManagementPreferenceRow(
-                    "control.about.126",
-                    copywriter.getText("contact_us"),
-                    onClick = { support.openEmailClient(urls.supportEmail) },
                 ) { ManagementPreferenceValue("›") }
                 ManagementPreferenceRow(
                     "control.licenses.129",
