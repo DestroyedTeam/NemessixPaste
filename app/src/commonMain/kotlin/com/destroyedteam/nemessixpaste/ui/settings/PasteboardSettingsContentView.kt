@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,6 +21,7 @@ import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.base.Counter
 import com.destroyedteam.nemessixpaste.ui.base.IconData
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
 import org.koin.compose.koinInject
@@ -57,10 +57,10 @@ fun PasteboardSettingsContentView(
                     pasteboardService.toggle()
                 }
                 afterListeningContent?.let { content ->
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                     content()
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "paste_primary_type_only",
                     icon = IconData(MaterialSymbols.Rounded.Stacks, themeExt.amberIconColor),
@@ -71,7 +71,7 @@ fun PasteboardSettingsContentView(
                         newPastePrimaryTypeOnly,
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "skip_pre_launch_pasteboard_content",
                     icon = IconData(MaterialSymbols.Rounded.Skip_next, themeExt.purpleIconColor),
@@ -82,7 +82,7 @@ fun PasteboardSettingsContentView(
                         newEnableSkipPreLaunchPasteboardContent,
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sound_effect",
                     icon = IconData(MaterialSymbols.Rounded.Music_note, themeExt.redIconColor),
@@ -93,7 +93,7 @@ fun PasteboardSettingsContentView(
                         enableSoundEffect,
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "url_preview",
                     subtitle = "url_preview_desc",
@@ -105,7 +105,7 @@ fun PasteboardSettingsContentView(
                         enableUrlPreview,
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "max_back_up_file_size",
                     icon = IconData(MaterialSymbols.Rounded.Archive, themeExt.greenIconColor),
@@ -117,7 +117,7 @@ fun PasteboardSettingsContentView(
                         }
                     },
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "max_non_file_paste_size",
                     subtitle = "max_non_file_paste_size_desc",

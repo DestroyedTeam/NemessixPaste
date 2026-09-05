@@ -1,231 +1,110 @@
 package com.destroyedteam.nemessixpaste.ui.paste
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.style.TextAlign
-import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Upload_file
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.app.AppFileChooser
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
-import com.destroyedteam.nemessixpaste.notification.MessageType
 import com.destroyedteam.nemessixpaste.paste.PasteImportParamFactory
 import com.destroyedteam.nemessixpaste.paste.PasteImportService
-import com.destroyedteam.nemessixpaste.ui.base.AlertCard
-import com.destroyedteam.nemessixpaste.ui.base.InnerScaffold
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.enormous
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.huge
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3X
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny4X
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny4XRoundedCornerShape
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xLarge
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xLargeRoundedCornerShape
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
+import com.destroyedteam.nemessixpaste.ui.settings.SettingListActionItem
+import com.destroyedteam.nemessixpaste.ui.settings.SettingListItem
+import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
+import kotlinx.coroutines.launch
 import okio.Path
 import org.koin.compose.koinInject
 
+/** Same import service and lossless archive format, embedded in the management preference rows. */
 @Composable
 fun PasteImportContentView() {
-    val appFileChooser = koinInject<AppFileChooser>()
+    val chooser = koinInject<AppFileChooser>()
     val copywriter = koinInject<GlobalCopywriter>()
-    val pasteImportParamFactory = koinInject<PasteImportParamFactory<Any>>()
-    val pasteImportService = koinInject<PasteImportService>()
-
-    var importPath by remember { mutableStateOf<Path?>(null) }
-
+    val factory = koinInject<PasteImportParamFactory<Any>>()
+    val service = koinInject<PasteImportService>()
+    var path by remember { mutableStateOf<Path?>(null) }
+    var choosing by remember { mutableStateOf(false) }
     var progressing by remember { mutableStateOf(false) }
-    var progress by remember { mutableStateOf(0f) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var resultKey by remember { mutableStateOf<String?>(null) }
+    val busy = choosing || progressing
 
-    InnerScaffold(
-        bottomBar = {
-            Column {
-                if (progressing) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .height(medium),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LinearProgressIndicator(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(tiny3X)
-                                    .padding(horizontal = tiny)
-                                    .clip(tiny4XRoundedCornerShape),
-                            progress = { progress },
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !progressing,
-                        onClick = {
-                            importPath?.let {
-                                val importParam = pasteImportParamFactory.createPasteImportParam(it)
-                                progress = 0f
-                                progressing = true
-
-                                pasteImportService.import(importParam) { currentProgress ->
-                                    progress = currentProgress
-                                    if (progress == 1f || progress < 0f) {
-                                        progressing = false
-                                        progress = 0f
-                                    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingListItem(
+                title = "browse_files",
+                subtitleContent = { Text(path?.toString() ?: copywriter.getText("select_import_file")) },
+                onClick =
+                    if (busy) {
+                        null
+                    } else {
+                        {
+                            choosing = true
+                            try {
+                                chooser.openFileChooserToImport(cancel = { choosing = false }) { selected ->
+                                    path = selected as? Path
+                                    choosing = false
+                                    resultKey = null
+                                }
+                            } catch (_: Exception) {
+                                choosing = false
+                                resultKey = "management_file_dialog_failed"
+                            }
+                        }
+                    },
+            )
+            Text(copywriter.getText("import_data_merge_notice"), style = MaterialTheme.typography.bodySmall)
+        }
+        if (progressing) {
+            LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        }
+        resultKey?.let {
+            Text(
+                copywriter.getText(it),
+                Modifier.testTag("import.result").semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        SettingListActionItem(
+            title = "import",
+            semanticId = "control.import.105",
+            enabled = path != null && !busy,
+            onClick = {
+                val selected = path
+                if (selected != null && !busy) {
+                    progressing = true
+                    progress = 0f
+                    resultKey = null
+                    try {
+                        service.import(factory.createPasteImportParam(selected)) { current ->
+                            mainCoroutineDispatcher.launch {
+                                progress = current
+                                if (current >= 1f || current < 0f) {
+                                    progressing = false
+                                    // Completion can be partial; the service owns the authoritative result notification.
+                                    resultKey = if (current < 0f) "import_fail" else "management_transfer_finished"
                                 }
                             }
-                        },
-                    ) {
-                        Text(
-                            if (progressing) {
-                                "${(progress * 100).toInt()}%"
-                            } else {
-                                copywriter.getText("import")
-                            },
-                            style =
-                                if (progressing) {
-                                    MaterialTheme.typography.bodyMedium
-                                        .copy(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
-                                } else {
-                                    MaterialTheme.typography.bodyMedium
-                                },
-                        )
+                        }
+                    } catch (_: Exception) {
+                        progressing = false
+                        resultKey = "import_fail"
                     }
                 }
-            }
-        },
-    ) {
-        LazyColumn(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        bottom =
-                            if (!progressing) {
-                                huge
-                            } else {
-                                huge + medium
-                            },
-                    ),
-            verticalArrangement = Arrangement.spacedBy(tiny),
-        ) {
-            item {
-                val borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
-                Surface(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight()
-                            .drawWithContent {
-                                drawContent()
-
-                                val strokeWidth = tiny4X.toPx()
-                                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-
-                                val halfStroke = strokeWidth / 2
-                                drawRoundRect(
-                                    color = borderColor,
-                                    topLeft = Offset(halfStroke, halfStroke),
-                                    size =
-                                        Size(
-                                            width = size.width - strokeWidth,
-                                            height = size.height - strokeWidth,
-                                        ),
-                                    style =
-                                        Stroke(
-                                            width = strokeWidth,
-                                            pathEffect = dashEffect,
-                                        ),
-                                    cornerRadius = CornerRadius(xLarge.toPx()),
-                                )
-                            },
-                    shape = xLargeRoundedCornerShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(medium),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Surface(
-                            modifier = Modifier.size(enormous),
-                            shape = RoundedCornerShape(xxLarge),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Icon(
-                                imageVector = MaterialSymbols.Rounded.Upload_file,
-                                contentDescription = null,
-                                modifier = Modifier.padding(medium),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(medium))
-                        importPath?.let {
-                            Text(
-                                text = it.toString(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 5,
-                                textAlign = TextAlign.Center,
-                            )
-                        } ?: run {
-                            Text(copywriter.getText("select_import_file"), style = MaterialTheme.typography.titleLarge)
-                        }
-                        Spacer(modifier = Modifier.height(tiny))
-                        Button(onClick = {
-                            appFileChooser.openFileChooserToImport { path ->
-                                importPath = path as? Path
-                            }
-                        }) {
-                            Text(copywriter.getText("browse_files"))
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(medium))
-                AlertCard(
-                    title = copywriter.getText("import_data_merge_notice"),
-                    messageType = MessageType.Info,
-                )
-            }
-        }
+            },
+        )
     }
 }

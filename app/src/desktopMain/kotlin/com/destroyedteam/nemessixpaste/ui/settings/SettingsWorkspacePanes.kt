@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -32,16 +30,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Auto_awesome
-import com.composables.icons.materialsymbols.rounded.Feedback
-import com.composables.icons.materialsymbols.rounded.Info
-import com.composables.icons.materialsymbols.rounded.Language
-import com.composables.icons.materialsymbols.rounded.Mail
-import com.composables.icons.materialsymbols.rounded.Refresh
-import com.destroyedteam.nemessixpaste.app.AppInfo
-import com.destroyedteam.nemessixpaste.app.AppUpdateService
-import com.destroyedteam.nemessixpaste.app.AppUrls
 import com.destroyedteam.nemessixpaste.app.DesktopAppLaunchState
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
@@ -49,12 +37,7 @@ import com.destroyedteam.nemessixpaste.listener.GlobalListener
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
 import com.destroyedteam.nemessixpaste.sync.SyncManager
-import com.destroyedteam.nemessixpaste.ui.ChangeLog
-import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
-import com.destroyedteam.nemessixpaste.ui.NavigationManager
-import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.UISupport
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import kotlinx.coroutines.delay
@@ -316,69 +299,6 @@ internal fun IntegrationsSettingsPane(target: String) {
 
 @Composable
 internal fun AboutUpdateSettingsPane(target: String) {
-    val appInfo = koinInject<AppInfo>()
-    val appUpdateService = koinInject<AppUpdateService>()
-    val appUrls = koinInject<AppUrls>()
-    val navigationManager = koinInject<NavigationManager>()
-    val uiSupport = koinInject<UISupport>()
-    val themeExt = LocalThemeExtState.current
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("nemessix.settings.group.about-update.$target"),
-        state = rememberSettingsLazyListState(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            SettingSectionCard {
-                SettingListItem(
-                    title = "app_version",
-                    semanticId = "settings.row.app_version",
-                    icon = IconData(MaterialSymbols.Rounded.Info, themeExt.blueIconColor),
-                    trailingContent = { Text(appInfo.displayVersion()) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "check_for_updates",
-                    semanticId = "settings.row.check_for_updates",
-                    icon = IconData(MaterialSymbols.Rounded.Refresh, themeExt.greenIconColor),
-                    onClick = appUpdateService::tryTriggerUpdate,
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "change_log",
-                    subtitle = "change_log_desc",
-                    semanticId = "settings.row.change_log",
-                    icon = IconData(MaterialSymbols.Rounded.Auto_awesome, themeExt.purpleIconColor),
-                    onClick = { navigationManager.navigate(ChangeLog) },
-                )
-            }
-        }
-        item {
-            SettingSectionCard {
-                SettingListItem(
-                    title = "official_website",
-                    subtitle = "official_website_desc",
-                    semanticId = "settings.row.official_website",
-                    icon = IconData(MaterialSymbols.Rounded.Language, themeExt.blueIconColor),
-                    onClick = { uiSupport.openUrlInBrowser(appUrls.homeUrl) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "feedback",
-                    subtitle = "feedback_desc",
-                    semanticId = "settings.row.feedback",
-                    icon = IconData(MaterialSymbols.Rounded.Feedback, themeExt.amberIconColor),
-                    onClick = { uiSupport.openUrlInBrowser(appUrls.issueTrackerUrl) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "contact_us",
-                    subtitle = "contact_us_desc",
-                    semanticId = "settings.row.contact_us",
-                    icon = IconData(MaterialSymbols.Rounded.Mail, themeExt.cyanIconColor),
-                    onClick = { uiSupport.openEmailClient(appUrls.supportEmail) },
-                )
-            }
-        }
-    }
+    com.destroyedteam.nemessixpaste.ui.management
+        .ManagementAboutPane(target)
 }

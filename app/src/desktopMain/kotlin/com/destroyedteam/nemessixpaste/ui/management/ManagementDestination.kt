@@ -65,14 +65,14 @@ enum class ManagementDestination(
             } else {
                 when (route) {
                     Devices.NAME, DeviceDetail.NAME, NearbyDeviceDetail.NAME -> DEVICES
-                    PairingCode.NAME -> PAIRING
+                    PairingCode.NAME, ServerPlan.NAME -> PAIRING
                     NetworkSettings.NAME -> NETWORK
                     AppearanceSettings.NAME -> APPEARANCE
                     PasteboardSettings.NAME, Pasteboard.NAME -> CLIPBOARD
                     ShortcutKeys.NAME -> KEYBOARD
                     StorageSettings.NAME, Import.NAME, Export.NAME -> STORAGE
                     Extension.NAME, CliTool.NAME, MCP.NAME, OCR.NAME, SourceControl.NAME -> INTEGRATIONS
-                    About.NAME, ChangeLog.NAME, Share.NAME -> ABOUT
+                    About.NAME, ChangeLog.NAME, Share.NAME, Licenses.NAME -> ABOUT
                     Settings.NAME -> GENERAL
                     else -> DEVICES
                 }

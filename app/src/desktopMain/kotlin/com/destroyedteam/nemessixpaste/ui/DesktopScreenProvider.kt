@@ -13,7 +13,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -28,9 +27,7 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.ui.base.ShareContentView
-import com.destroyedteam.nemessixpaste.ui.devices.DeviceDetailContentView
 import com.destroyedteam.nemessixpaste.ui.devices.DeviceScopeFactory
-import com.destroyedteam.nemessixpaste.ui.devices.NearbyDeviceDetailContentView
 import com.destroyedteam.nemessixpaste.ui.devices.SyncScopeFactory
 import com.destroyedteam.nemessixpaste.ui.devices.TokenView
 import com.destroyedteam.nemessixpaste.ui.extension.CliToolContentView
@@ -42,9 +39,6 @@ import com.destroyedteam.nemessixpaste.ui.paste.PasteExportContentView
 import com.destroyedteam.nemessixpaste.ui.paste.PasteImportContentView
 import com.destroyedteam.nemessixpaste.ui.settings.*
 import com.destroyedteam.nemessixpaste.ui.settings.StoragePathManager
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.zero
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,6 +172,12 @@ class DesktopScreenProvider(
             }
             composable<About> { AboutScreen() }
             composable<ChangeLog> { ChangeLogScreen() }
+            composable<Licenses> {
+                ManagementChildPage(ManagementChildDestination.LICENSES) { ManagementNoticesPane() }
+            }
+            composable<ServerPlan> {
+                ManagementChildPage(ManagementChildDestination.SERVER_PLAN) { ManagementServerPlanPane() }
+            }
 
             navigation<DevicesGraph>(startDestination = Devices) {
                 composable<Devices> {
@@ -278,25 +278,13 @@ class DesktopScreenProvider(
     }
 
     @Composable
-    private fun DesktopScreenLayout(content: @Composable BoxScope.() -> Unit) {
-        ScreenLayout(
-            horizontal = medium,
-            top = zero,
-            bottom = medium,
-            content = content,
-        )
-    }
-
-    @Composable
     private fun AboutScreen() {
-        DesktopScreenLayout {
-            AboutContentView()
-        }
+        SettingsCategoryDetail(target = managementTarget(), category = SettingsCategory.ABOUT_UPDATE)
     }
 
     @Composable
     private fun ChangeLogScreen() {
-        DesktopScreenLayout {
+        ManagementChildPage(ManagementChildDestination.CHANGE_LOG) {
             ChangeLogContentView()
         }
     }
@@ -305,10 +293,9 @@ class DesktopScreenProvider(
     private fun NavBackStackEntry.DeviceDetailScreen() {
         val deviceDetail = toRoute<DeviceDetail>()
 
-        val syncRuntimeInfo by syncManager
-            .getSyncHandlers()[deviceDetail.appInstanceId]
-            ?.syncRuntimeInfoFlow
-            ?.collectAsState() ?: remember { mutableStateOf(null) }
+        // Observe the collection too: removing a handler must not leave a frozen detail snapshot.
+        val devices by syncManager.realTimeSyncRuntimeInfos.collectAsState()
+        val syncRuntimeInfo = devices.firstOrNull { it.appInstanceId == deviceDetail.appInstanceId }
 
         LaunchedEffect(syncRuntimeInfo) {
             if (syncRuntimeInfo == null) {
@@ -321,9 +308,7 @@ class DesktopScreenProvider(
                 remember(currentSyncRuntimeInfo) {
                     deviceScopeFactory.createDeviceScope(currentSyncRuntimeInfo)
                 }
-            DesktopScreenLayout {
-                scope.DeviceDetailContentView()
-            }
+            scope.ManagementDeviceDetailPane()
         }
     }
 
@@ -334,7 +319,7 @@ class DesktopScreenProvider(
 
     @Composable
     private fun ExportScreen() {
-        DesktopScreenLayout {
+        ManagementChildPage(ManagementChildDestination.EXPORT) {
             CompositionLocalProvider(LocalSmallSettingItemState provides true) {
                 PasteExportContentView()
             }
@@ -349,35 +334,35 @@ class DesktopScreenProvider(
 
     @Composable
     private fun CliToolScreen() {
-        ManagementIntegrationChild("command_line") {
+        ManagementChildPage(ManagementChildDestination.CLI) {
             CliToolContentView()
         }
     }
 
     @Composable
     private fun McpSettingsScreen() {
-        ManagementIntegrationChild("management_child_mcp") {
+        ManagementChildPage(ManagementChildDestination.MCP_SETTINGS) {
             McpContentView()
         }
     }
 
     @Composable
     private fun OCRSettingsScreen() {
-        ManagementIntegrationChild("management_child_ocr") {
+        ManagementChildPage(ManagementChildDestination.OCR_SETTINGS) {
             OCRContentView()
         }
     }
 
     @Composable
     private fun SourceControlSettingsScreen() {
-        ManagementIntegrationChild("management_child_source_control") {
+        ManagementChildPage(ManagementChildDestination.SOURCE_CONTROL) {
             SourceControlContentView()
         }
     }
 
     @Composable
     private fun ImportScreen() {
-        DesktopScreenLayout {
+        ManagementChildPage(ManagementChildDestination.IMPORT) {
             PasteImportContentView()
         }
     }
@@ -393,20 +378,23 @@ class DesktopScreenProvider(
                 it.appInfo.appInstanceId == nearbyDeviceDetail.appInstanceId
             }
 
-        LaunchedEffect(nearbyDeviceInfo) {
-            if (nearbyDeviceInfo == null) {
+        val devices by syncManager.realTimeSyncRuntimeInfos.collectAsState()
+        val paired = devices.any { it.appInstanceId == nearbyDeviceDetail.appInstanceId }
+        LaunchedEffect(nearbyDeviceInfo, paired) {
+            // A successful connect removes discovery state. Prefer its paired detail, never race a child redirect.
+            if (paired) {
+                navigateAndClearStack(DeviceDetail(nearbyDeviceDetail.appInstanceId))
+            } else if (nearbyDeviceInfo == null) {
                 navigateAndClearStack(Devices)
             }
         }
 
         nearbyDeviceInfo?.let {
             val scope =
-                remember(nearbyDeviceDetail) {
+                remember(nearbyDeviceInfo) {
                     syncScopeFactory.createSyncScope(nearbyDeviceInfo)
                 }
-            DesktopScreenLayout {
-                scope.NearbyDeviceDetailContentView()
-            }
+            scope.ManagementNearbyDetailPane()
         }
     }
 
@@ -466,11 +454,7 @@ class DesktopScreenProvider(
 
     @Composable
     private fun ShareScreen() {
-        ScreenLayout(
-            horizontal = xxLarge,
-            top = xxLarge,
-            bottom = xxLarge,
-        ) {
+        ManagementChildPage(ManagementChildDestination.SHARE) {
             ShareContentView()
         }
     }

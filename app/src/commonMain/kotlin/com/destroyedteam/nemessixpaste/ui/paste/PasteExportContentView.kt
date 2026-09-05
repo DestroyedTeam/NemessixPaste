@@ -2,17 +2,10 @@ package com.destroyedteam.nemessixpaste.ui.paste
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -20,11 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Storage
+import androidx.compose.ui.platform.testTag
 import com.destroyedteam.nemessixpaste.app.AppFileChooser
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
@@ -39,18 +29,12 @@ import com.destroyedteam.nemessixpaste.paste.PasteType.Companion.TEXT_TYPE
 import com.destroyedteam.nemessixpaste.paste.PasteType.Companion.URL_TYPE
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.base.Counter
-import com.destroyedteam.nemessixpaste.ui.base.IconData
-import com.destroyedteam.nemessixpaste.ui.base.InnerScaffold
-import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
+import com.destroyedteam.nemessixpaste.ui.settings.SettingListActionItem
+import com.destroyedteam.nemessixpaste.ui.settings.SettingListCheckboxItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingListItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingListSwitchItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingSectionCard
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.huge
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3X
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny4XRoundedCornerShape
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
 import com.destroyedteam.nemessixpaste.utils.FileUtils
 import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
@@ -85,262 +69,142 @@ fun PasteExportContentView() {
 
     // Export progress state
     var progressing by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var resultKey by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf(0f) }
 
     val themeExt = LocalThemeExtState.current
 
-    InnerScaffold(
-        bottomBar = {
-            Column {
-                if (progressing) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .height(medium),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LinearProgressIndicator(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(tiny3X)
-                                    .padding(horizontal = tiny)
-                                    .clip(tiny4XRoundedCornerShape),
-                            progress = { progress },
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !progressing,
-                        onClick = {
-                            handleExportClick(
-                                appFileChooser = appFileChooser,
-                                types =
-                                    collectSelectedTypes(
-                                        textTypeSelected,
-                                        urlTypeSelected,
-                                        htmlTypeSelected,
-                                        fileTypeSelected,
-                                        imageTypeSelected,
-                                        rtfTypeSelected,
-                                        colorTypeSelected,
-                                    ),
-                                taggedSelected = taggedSelected,
-                                sizeFilterSelected = sizeFilterSelected,
-                                maxFileSize = maxFileSize,
-                                fileUtils = fileUtils,
-                                pasteExportService = pasteExportService,
-                                pasteExportParamFactory = pasteExportParamFactory,
-                                onProgressChange = {
-                                    progress = it
-                                    // 1f means export finished
-                                    // < 0f means export failed
-                                    if (progress == 1f || progress < 0f) {
-                                        progressing = false
-                                        progress = 0f
-                                    }
-                                },
-                                onExportStart = {
-                                    progress = 0f
-                                    progressing = true
-                                },
-                            )
-                        },
-                    ) {
-                        Text(
-                            if (progressing) {
-                                "${(progress * 100).toInt()}%"
-                            } else {
-                                copywriter.getText("export")
-                            },
-                            style =
-                                if (progressing) {
-                                    MaterialTheme.typography.bodyMedium
-                                        .copy(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
-                                } else {
-                                    MaterialTheme.typography.bodyMedium
-                                },
-                        )
-                    }
-                }
-            }
-        },
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
-        LazyColumn(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(
-                        bottom =
-                            if (!progressing) {
-                                huge
-                            } else {
-                                huge + medium
-                            },
-                    ),
-            verticalArrangement = Arrangement.spacedBy(tiny),
-        ) {
-            item {
-                SectionHeader("select_export_type")
+        item {
+            SettingSectionCard {
+                SettingListCheckboxItem(
+                    title = "text",
+                    icon = themeExt.textTypeIconData,
+                    checked = textTypeSelected,
+                    onCheckedChange = { textTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "link",
+                    icon = themeExt.urlTypeIconData,
+                    checked = urlTypeSelected,
+                    onCheckedChange = { urlTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "html",
+                    icon = themeExt.htmlTypeIconData,
+                    checked = htmlTypeSelected,
+                    onCheckedChange = { htmlTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "file",
+                    icon = themeExt.fileTypeIconData,
+                    checked = fileTypeSelected,
+                    onCheckedChange = { fileTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "image",
+                    icon = themeExt.imageTypeIconData,
+                    checked = imageTypeSelected,
+                    onCheckedChange = { imageTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "rtf",
+                    icon = themeExt.rtfTypeIconData,
+                    checked = rtfTypeSelected,
+                    onCheckedChange = { rtfTypeSelected = it },
+                )
+                SettingListCheckboxItem(
+                    title = "color",
+                    icon = themeExt.colorTypeIconData,
+                    checked = colorTypeSelected,
+                    onCheckedChange = { colorTypeSelected = it },
+                )
             }
-
-            item {
-                SettingSectionCard {
+        }
+        item {
+            SettingSectionCard {
+                SettingListSwitchItem("export_tagged_only", checked = taggedSelected, onCheckedChange = {
+                    taggedSelected =
+                        it
+                })
+                SettingListSwitchItem("max_back_up_file_size", checked = sizeFilterSelected, onCheckedChange = {
+                    sizeFilterSelected =
+                        it
+                })
+                if (sizeFilterSelected) {
                     SettingListItem(
-                        title = "text",
-                        icon = themeExt.textTypeIconData,
+                        title = "max_back_up_file_size",
+                        semanticId = "settings.counter.max_back_up_file_size",
                         trailingContent = {
-                            Checkbox(
-                                checked = textTypeSelected,
-                                onCheckedChange = { checked ->
-                                    textTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            textTypeSelected = !textTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "link",
-                        icon = themeExt.urlTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = urlTypeSelected,
-                                onCheckedChange = { checked ->
-                                    urlTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            urlTypeSelected = !urlTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "html",
-                        icon = themeExt.htmlTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = htmlTypeSelected,
-                                onCheckedChange = { checked ->
-                                    htmlTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            htmlTypeSelected = !htmlTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "file",
-                        icon = themeExt.fileTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = fileTypeSelected,
-                                onCheckedChange = { checked ->
-                                    fileTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            fileTypeSelected = !fileTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "image",
-                        icon = themeExt.imageTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = imageTypeSelected,
-                                onCheckedChange = { checked ->
-                                    imageTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            imageTypeSelected = !imageTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "rtf",
-                        icon = themeExt.rtfTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = rtfTypeSelected,
-                                onCheckedChange = { checked ->
-                                    rtfTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            rtfTypeSelected = !rtfTypeSelected
-                        },
-                    )
-                    HorizontalDivider()
-                    SettingListItem(
-                        title = "color",
-                        icon = themeExt.colorTypeIconData,
-                        trailingContent = {
-                            Checkbox(
-                                checked = colorTypeSelected,
-                                onCheckedChange = { checked ->
-                                    colorTypeSelected = checked
-                                },
-                            )
-                        },
-                        onClick = {
-                            colorTypeSelected = !colorTypeSelected
+                            Counter(defaultValue = maxFileSize, unit = "MB", rule = { it >= 0 }) { maxFileSize = it }
                         },
                     )
                 }
             }
-
-            item {
-                SectionHeader("advanced_filtering", topPadding = medium)
-            }
-
-            item {
-                SettingSectionCard {
-                    SettingListSwitchItem(
-                        title = "export_tagged_only",
-                        checked = taggedSelected,
-                        onCheckedChange = { taggedSelected = it },
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                    SettingListSwitchItem(
-                        title = "max_back_up_file_size",
-                        icon = IconData(MaterialSymbols.Rounded.Storage, themeExt.amberIconColor),
-                        checked = sizeFilterSelected,
-                        onCheckedChange = { sizeFilterSelected = it },
-                    )
-                    if (sizeFilterSelected) {
-                        HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                        SettingListItem(
-                            title = "max_back_up_file_size",
-                            icon = IconData(MaterialSymbols.Rounded.Storage, themeExt.amberIconColor),
-                            trailingContent = {
-                                Counter(
-                                    defaultValue = maxFileSize,
-                                    unit = "MB",
-                                    rule = { it >= 0 },
-                                ) {
-                                    maxFileSize = it
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(tiny)) {
+                SettingListActionItem(
+                    title = "export",
+                    semanticId = "control.export.115",
+                    enabled =
+                        !progressing &&
+                            !choosing &&
+                            collectSelectedTypes(
+                                textTypeSelected,
+                                urlTypeSelected,
+                                htmlTypeSelected,
+                                fileTypeSelected,
+                                imageTypeSelected,
+                                rtfTypeSelected,
+                                colorTypeSelected,
+                            ).isNotEmpty(),
+                    onClick = {
+                        choosing = true
+                        resultKey = null
+                        handleExportClick(
+                            appFileChooser = appFileChooser,
+                            types =
+                                collectSelectedTypes(
+                                    textTypeSelected,
+                                    urlTypeSelected,
+                                    htmlTypeSelected,
+                                    fileTypeSelected,
+                                    imageTypeSelected,
+                                    rtfTypeSelected,
+                                    colorTypeSelected,
+                                ),
+                            taggedSelected = taggedSelected,
+                            sizeFilterSelected = sizeFilterSelected,
+                            maxFileSize = maxFileSize,
+                            fileUtils = fileUtils,
+                            pasteExportService = pasteExportService,
+                            pasteExportParamFactory = pasteExportParamFactory,
+                            onChooserClosed = { choosing = false },
+                            onChooserFailed = { resultKey = "management_file_dialog_failed" },
+                            onProgressChange = {
+                                progress = it
+                                // 1f includes empty or partial exports; never assert success here.
+                                // < 0f means export failed
+                                if (progress == 1f || progress < 0f) {
+                                    progressing = false
+                                    resultKey = if (progress < 0f) "export_fail" else "management_transfer_finished"
+                                    progress = 0f
                                 }
                             },
+                            onExportStart = {
+                                progress = 0f
+                                progressing = true
+                            },
                         )
-                    }
-                }
+                    },
+                )
+                if (progressing) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                resultKey?.let { Text(copywriter.getText(it), Modifier.testTag("export.result")) }
             }
         }
     }
@@ -358,30 +222,42 @@ private fun handleExportClick(
     fileUtils: FileUtils,
     pasteExportService: PasteExportService,
     pasteExportParamFactory: PasteExportParamFactory<Any>,
+    onChooserClosed: () -> Unit,
+    onChooserFailed: () -> Unit,
     onProgressChange: (Float) -> Unit,
     onExportStart: () -> Unit,
 ) {
-    appFileChooser.openFileChooserToExport { path ->
-        val pasteExportParam =
-            pasteExportParamFactory.createPasteExportParam(
-                types = types,
-                onlyTagged = taggedSelected,
-                maxFileSize =
-                    if (sizeFilterSelected) {
-                        fileUtils.bytesSize(maxFileSize)
-                    } else {
-                        null
-                    },
-                exportPath = path,
-            )
+    try {
+        appFileChooser.openFileChooserToExport(cancel = onChooserClosed) { path ->
+            onChooserClosed()
+            try {
+                val pasteExportParam =
+                    pasteExportParamFactory.createPasteExportParam(
+                        types = types,
+                        onlyTagged = taggedSelected,
+                        maxFileSize =
+                            if (sizeFilterSelected) {
+                                fileUtils.bytesSize(maxFileSize)
+                            } else {
+                                null
+                            },
+                        exportPath = path,
+                    )
 
-        onExportStart()
+                onExportStart()
 
-        pasteExportService.export(pasteExportParam) { progress ->
-            mainCoroutineDispatcher.launch {
-                onProgressChange(progress)
+                pasteExportService.export(pasteExportParam) { progress ->
+                    mainCoroutineDispatcher.launch {
+                        onProgressChange(progress)
+                    }
+                }
+            } catch (_: Exception) {
+                onProgressChange(-1f)
             }
         }
+    } catch (_: Exception) {
+        onChooserClosed()
+        onChooserFailed()
     }
 }
 

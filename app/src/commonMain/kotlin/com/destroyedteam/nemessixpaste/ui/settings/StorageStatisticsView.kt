@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults.buttonColors
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +55,7 @@ import com.destroyedteam.nemessixpaste.ui.base.AnimatedSegmentedControl
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.base.measureTextWidth
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.large2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.massive
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
@@ -204,7 +204,7 @@ fun StorageStatisticsScope.StorageStatisticsContentView(target: String = "linux-
                 }
             }
 
-            HorizontalDivider()
+            SettingsDivider()
 
             pasteTypes.forEachIndexed { index, quadruple ->
                 Row(
@@ -269,11 +269,11 @@ fun StorageStatisticsScope.StorageStatisticsContentView(target: String = "linux-
                 }
 
                 if (index != pasteTypes.size - 1) {
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxLarge))
                 }
             }
 
-            HorizontalDivider()
+            SettingsDivider()
 
             SettingListItem(
                 title = "settings_clear_history",

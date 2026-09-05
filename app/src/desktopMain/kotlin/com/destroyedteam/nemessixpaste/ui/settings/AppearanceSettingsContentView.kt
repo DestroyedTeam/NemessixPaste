@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -35,6 +34,7 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.gigantic
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
@@ -88,7 +88,7 @@ fun AppearanceSettingsContentView(modifier: Modifier = Modifier) {
         item {
             SettingSectionCard {
                 ThemeSettingItem()
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 FontSettingItemView()
             }
         }

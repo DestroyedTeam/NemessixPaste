@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
@@ -32,6 +31,7 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.giant
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2XRoundedCornerShape
@@ -91,7 +91,7 @@ class DesktopStoragePathManager : StoragePathManager {
                 ) {
                     useDefaultStoragePath = !useDefaultStoragePath
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
             }
             Row(
                 modifier =

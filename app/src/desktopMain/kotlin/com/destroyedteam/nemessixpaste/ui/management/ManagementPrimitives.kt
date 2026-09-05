@@ -60,13 +60,14 @@ fun ManagementAction(
     label: String,
     primary: Boolean = false,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val palette = LocalManagementPalette.current
     val shape = RoundedCornerShape(palette.controlRadius)
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier
+        modifier
             .testTag(id)
             .onFocusChanged { focused = it.hasFocus }
             .clip(shape)

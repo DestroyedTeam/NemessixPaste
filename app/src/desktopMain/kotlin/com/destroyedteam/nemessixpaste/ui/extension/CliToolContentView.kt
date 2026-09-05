@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +22,7 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.settings.SettingListItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingSectionCard
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
@@ -119,7 +119,7 @@ fun CliToolContentView() {
                 } else {
                     shells.forEachIndexed { index, shell ->
                         if (index > 0) {
-                            HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                            SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                         }
                         ShellRow(
                             shell = shell.shell,

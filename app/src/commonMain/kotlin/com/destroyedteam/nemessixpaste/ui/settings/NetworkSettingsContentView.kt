@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +43,7 @@ import com.destroyedteam.nemessixpaste.ui.base.Counter
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.devices.SyncScopeFactory
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.mediumRoundedCornerShape
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
@@ -124,7 +124,7 @@ fun NetworkSettingsContentView(
                         )
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingCheckboxView(
                     count = networkInterfaces.size,
                     getCurrentCheckboxValue = { index ->
@@ -164,7 +164,7 @@ fun NetworkSettingsContentView(
                         )
                     },
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "port",
                     icon = IconData(MaterialSymbols.Rounded.Power, themeExt.purpleIconColor),
@@ -192,7 +192,7 @@ fun NetworkSettingsContentView(
                 ) {
                     configManager.updateConfig("enableEncryptSync", it)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_file_size_limit",
                     icon = IconData(MaterialSymbols.Rounded.Sync_alt, themeExt.indigoIconColor),
@@ -200,7 +200,7 @@ fun NetworkSettingsContentView(
                 ) { newEnabledSyncFileSizeLimit ->
                     configManager.updateConfig("enabledSyncFileSizeLimit", newEnabledSyncFileSizeLimit)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "max_sync_file_size",
                     icon = IconData(MaterialSymbols.Rounded.Docs, themeExt.redIconColor),
@@ -229,7 +229,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncText ->
                     configManager.updateConfig("enableSyncText", enableSyncText)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_url",
                     icon = themeExt.urlTypeIconData,
@@ -237,7 +237,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncUrl ->
                     configManager.updateConfig("enableSyncUrl", enableSyncUrl)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_html",
                     icon = themeExt.htmlTypeIconData,
@@ -245,7 +245,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncHtml ->
                     configManager.updateConfig("enableSyncHtml", enableSyncHtml)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_rtf",
                     icon = themeExt.rtfTypeIconData,
@@ -253,7 +253,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncRtf ->
                     configManager.updateConfig("enableSyncRtf", enableSyncRtf)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_image",
                     icon = themeExt.imageTypeIconData,
@@ -261,7 +261,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncImage ->
                     configManager.updateConfig("enableSyncImage", enableSyncImage)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_file",
                     icon = themeExt.fileTypeIconData,
@@ -269,7 +269,7 @@ fun NetworkSettingsContentView(
                 ) { enableSyncFile ->
                     configManager.updateConfig("enableSyncFile", enableSyncFile)
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "sync_color",
                     icon = themeExt.colorTypeIconData,

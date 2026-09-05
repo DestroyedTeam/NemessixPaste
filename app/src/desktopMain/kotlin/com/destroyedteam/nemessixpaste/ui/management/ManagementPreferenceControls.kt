@@ -35,6 +35,8 @@ internal fun ManagementPreferenceRow(
     enabled: Boolean = true,
     role: Role = Role.Button,
     onClick: (() -> Unit)? = null,
+    labelContent: (@Composable () -> Unit)? = null,
+    supporting: (@Composable () -> Unit)? = null,
     trailing: @Composable BoxScope.() -> Unit,
 ) {
     val palette = LocalManagementPalette.current
@@ -63,14 +65,21 @@ internal fun ManagementPreferenceRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            label,
-            Modifier.weight(1f).testTag("$id.label"),
-            color = palette.text.copy(alpha = if (enabled) 1f else 0.45f),
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (labelContent != null) {
+                Box(Modifier.testTag("$id.label")) { labelContent() }
+            } else {
+                Text(
+                    label,
+                    Modifier.testTag("$id.label"),
+                    color = palette.text.copy(alpha = if (enabled) 1f else 0.45f),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            supporting?.invoke()
+        }
         // A bounded value column preserves a usable label at compact widths and 2× text.
         Box(Modifier.widthIn(max = 172.dp), contentAlignment = Alignment.CenterEnd, content = trailing)
     }
@@ -95,6 +104,7 @@ internal fun ManagementPreferenceSwitch(
     checked: Boolean,
     enabled: Boolean = true,
     stateLabel: String,
+    supporting: (@Composable () -> Unit)? = null,
     onChange: (Boolean) -> Unit,
 ) {
     val palette = LocalManagementPalette.current
@@ -103,6 +113,7 @@ internal fun ManagementPreferenceSwitch(
         label = label,
         focusId = focusId,
         enabled = enabled,
+        supporting = supporting,
         modifier = Modifier.semantics { stateDescription = stateLabel },
         trailing = {
             Box(

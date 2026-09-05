@@ -64,6 +64,7 @@ import org.koin.compose.koinInject
 
 @Composable
 fun ManagementPairingPane(modifier: Modifier = Modifier) {
+    val navigation = koinInject<com.destroyedteam.nemessixpaste.ui.NavigationManager>()
     val controller = koinInject<PairingV3UiController>()
     val tokenApi = koinInject<AppTokenApi>()
     val qrGenerator = koinInject<QRCodeGenerator>()
@@ -83,7 +84,6 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
     var qr by remember { mutableStateOf<ImageBitmap?>(null) }
     var qrFailed by remember { mutableStateOf(false) }
     var qrAttempt by remember { mutableLongStateOf(0) }
-    var showPlan by remember { mutableStateOf(false) }
     val active = visible && !locked && until > now
 
     LaunchedEffect(visible) {
@@ -187,20 +187,8 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
             "公网自托管服务尚未实现。",
             trailingText = "了解规划 ›",
             icon = "sync",
-            onClick = { showPlan = !showPlan },
+            onClick = { navigation.navigate(com.destroyedteam.nemessixpaste.ui.ServerPlan) },
         )
-        if (showPlan) {
-            PairingGroup("pairing.server-plan") {
-                Text("公网自托管", color = palette.text, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "当前尚无公网配对服务或中继服务。这里不会发起服务器连接；现有配对继续使用局域网发现与真实设备身份验证。",
-                    color = palette.secondary,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                )
-                ManagementAction("pairing.server-plan.back", "返回配对") { showPlan = false }
-            }
-        }
         PairingGroup("pairing.settings") {
             Row(
                 Modifier.fillMaxWidth(),

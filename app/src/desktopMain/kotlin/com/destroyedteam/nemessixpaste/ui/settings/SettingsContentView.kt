@@ -749,6 +749,7 @@ internal fun SettingsCategoryDetail(
         LocalSettingsFocusReadyGeneration provides readyGeneration,
     ) {
         ManagementSettingsPage(
+            controlSurface = category.stableId,
             title =
                 copywriter.getText(
                     if (category ==

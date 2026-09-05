@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +42,7 @@ import com.destroyedteam.nemessixpaste.ui.extension.ProxyType.HTTP
 import com.destroyedteam.nemessixpaste.ui.extension.ProxyType.SOCKS
 import com.destroyedteam.nemessixpaste.ui.settings.SettingListItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingSectionCard
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2XRoundedCornerShape
@@ -96,7 +96,7 @@ fun ProxySection(
                 modifier = Modifier.padding(start = medium, end = medium, bottom = medium),
                 verticalArrangement = Arrangement.spacedBy(small2X),
             ) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingsDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),

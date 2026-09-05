@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.ui.LocalSmallSettingItemState
 import com.destroyedteam.nemessixpaste.ui.base.IconData
+import com.destroyedteam.nemessixpaste.ui.management.ManagementPreferenceRow
+import com.destroyedteam.nemessixpaste.ui.management.ManagementPreferenceSwitch
 import org.koin.compose.koinInject
 
 private val SettingsRowMinimumHeight = 52.dp
@@ -123,6 +127,18 @@ private fun DesktopSettingListItem(
     semanticId: String,
     onClick: (() -> Unit)?,
 ) {
+    if (LocalManagementPreferenceRows.current) {
+        ManagementPreferenceRow(
+            id = LocalManagementControlIds.current[semanticId] ?: semanticId,
+            focusId = semanticId,
+            label = "",
+            labelContent = headlineContent,
+            supporting = supportingContent,
+            onClick = onClick,
+            action = if (onClick == null) Modifier.focusable() else Modifier,
+        ) { trailingContent?.invoke() }
+        return
+    }
     val isSmallItem = LocalSmallSettingItemState.current
     val actionModifier =
         if (onClick != null) {
@@ -157,6 +173,29 @@ actual fun SettingListSwitchItem(
     val copywriter = koinInject<GlobalCopywriter>()
     val isSmallItem = LocalSmallSettingItemState.current
     val resolvedTitle = copywriter.getText(title)
+
+    if (LocalManagementPreferenceRows.current) {
+        val focusId = semanticId ?: "settings.row.$title"
+        ManagementPreferenceSwitch(
+            id = LocalManagementControlIds.current[focusId] ?: focusId,
+            focusId = focusId,
+            label = resolvedTitle,
+            checked = checked,
+            stateLabel = copywriter.getText(if (checked) "settings_state_on" else "settings_state_off"),
+            supporting =
+                subtitle?.let {
+                    {
+                        Text(
+                            copywriter.getText(it),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+            onChange = onCheckedChange,
+        )
+        return
+    }
 
     ListItem(
         modifier =
@@ -200,4 +239,57 @@ actual fun SettingListSwitchItem(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+}
+
+/** One checkbox focus/semantics owner; the visual checkbox never becomes a second keyboard stop. */
+@Composable
+actual fun SettingListCheckboxItem(
+    title: String,
+    icon: IconData?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val copywriter = koinInject<GlobalCopywriter>()
+    val focusId = "settings.row.$title"
+    val action = Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+    val indicator: @Composable () -> Unit = {
+        Checkbox(checked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics { })
+    }
+    if (LocalManagementPreferenceRows.current) {
+        ManagementPreferenceRow(
+            id = LocalManagementControlIds.current[focusId] ?: focusId,
+            label = copywriter.getText(title),
+            focusId = focusId,
+            action = action,
+            trailing = { indicator() },
+        )
+    } else {
+        ListItem(
+            modifier = Modifier.settingsFocusTarget(focusId).then(action),
+            headlineContent = { Text(copywriter.getText(title)) },
+            leadingContent = icon?.let { { it.IconContent(LocalSmallSettingItemState.current) } },
+            trailingContent = indicator,
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        )
+    }
+}
+
+@Composable
+actual fun SettingListActionItem(
+    title: String,
+    enabled: Boolean,
+    semanticId: String,
+    onClick: () -> Unit,
+) {
+    val text = koinInject<GlobalCopywriter>().getText(title)
+    if (LocalManagementPreferenceRows.current) {
+        ManagementPreferenceRow(
+            id = semanticId,
+            label = text,
+            enabled = enabled,
+            onClick = onClick,
+        ) { Text("›") }
+    } else {
+        Button(onClick = onClick, enabled = enabled) { Text(text) }
+    }
 }

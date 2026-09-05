@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +35,7 @@ import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.base.KeyboardView
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import org.koin.compose.koinInject
@@ -74,11 +74,11 @@ fun ShortcutKeysContentView(
         item {
             SettingSectionCard {
                 ShortcutKeyRow(PASTE_PLAIN_TEXT)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(PASTE_PRIMARY_TYPE)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(PASTE_LOCAL_LAST)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(PASTE_REMOTE_LAST)
             }
         }
@@ -90,9 +90,9 @@ fun ShortcutKeysContentView(
         item {
             SettingSectionCard {
                 ShortcutKeyRow(SHOW_MAIN)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(SHOW_SEARCH)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(HIDE_WINDOW)
             }
         }
@@ -104,7 +104,7 @@ fun ShortcutKeysContentView(
         item {
             SettingSectionCard {
                 ShortcutKeyRow(TOGGLE_PASTEBOARD_MONITORING)
-                HorizontalDivider()
+                SettingsDivider()
                 ShortcutKeyRow(TOGGLE_ENCRYPT)
             }
         }

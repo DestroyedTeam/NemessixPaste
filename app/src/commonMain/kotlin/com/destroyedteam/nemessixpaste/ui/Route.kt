@@ -7,6 +7,18 @@ interface Route {
 }
 
 @Serializable
+object Licenses : Route {
+    const val NAME: String = "licenses"
+    override val name: String = NAME
+}
+
+@Serializable
+object ServerPlan : Route {
+    const val NAME: String = "server_plan"
+    override val name: String = NAME
+}
+
+@Serializable
 object About : Route {
     const val NAME: String = "about"
     override val name: String = NAME

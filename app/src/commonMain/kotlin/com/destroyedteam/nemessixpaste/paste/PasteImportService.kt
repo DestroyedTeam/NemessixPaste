@@ -94,7 +94,8 @@ class PasteImportService(
                 } ?: run {
                     logger.error { "Error parsing paste data, index = $totalCount" }
                 }
-                updateProgress(totalCount.toFloat() / importCount.toFloat())
+                // Reserve completion for the result notification and final bookkeeping below.
+                updateProgress((totalCount.toFloat() / importCount.coerceAtLeast(1).toFloat()).coerceAtMost(0.99f))
             }
             if (successCount > 0 && successCount < totalCount) {
                 notificationManager.sendNotification(

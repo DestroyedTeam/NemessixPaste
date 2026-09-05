@@ -2,16 +2,17 @@ package com.destroyedteam.nemessixpaste.ui.extension.sourcecontrol
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.platform.testTag
 import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
@@ -29,7 +31,10 @@ import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopSourceExclusionService
 import com.destroyedteam.nemessixpaste.ui.base.AppSourceIcon
+import com.destroyedteam.nemessixpaste.ui.management.ManagementPreferenceSwitch
+import com.destroyedteam.nemessixpaste.ui.settings.LocalManagementPreferenceRows
 import com.destroyedteam.nemessixpaste.ui.settings.SettingSectionCard
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxLarge
@@ -57,15 +62,34 @@ fun SourceControlContentView() {
 
     var allSources by remember { mutableStateOf<List<String>?>(null) }
 
-    LaunchedEffect(exclusions) {
-        allSources =
-            withContext(ioDispatcher) {
-                coroutineScope {
-                    val dbDeferred = async { pasteDao.getDistinctSources() }
-                    val runningDeferred = async { appWindowManager.getRunningAppNames() }
-                    (dbDeferred.await() + runningDeferred.await() + exclusions).distinct().sorted()
+    var loadFailed by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(exclusions, retry) {
+        loadFailed = false
+        try {
+            allSources =
+                withContext(ioDispatcher) {
+                    coroutineScope {
+                        val dbDeferred = async { pasteDao.getDistinctSources() }
+                        val runningDeferred = async { appWindowManager.getRunningAppNames() }
+                        (dbDeferred.await() + runningDeferred.await() + exclusions).distinct().sorted()
+                    }
                 }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            loadFailed = true
+        }
+    }
+
+    if (loadFailed) {
+        Column(Modifier.testTag("management.sources.error")) {
+            Text(copywriter.getText("management_sources_failed"))
+            TextButton(onClick = { retry++ }, modifier = Modifier.testTag("management.sources.retry")) {
+                Text(copywriter.getText("retry"))
             }
+        }
+        return
     }
 
     when (val sources = allSources) {
@@ -79,7 +103,7 @@ fun SourceControlContentView() {
         }
         else -> {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("management.source-list"),
                 verticalArrangement = Arrangement.spacedBy(tiny),
             ) {
                 if (sources.isEmpty()) {
@@ -112,7 +136,7 @@ fun SourceControlContentView() {
                                     },
                                 )
                                 if (index < sources.lastIndex) {
-                                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                                 }
                             }
                         }
@@ -129,6 +153,17 @@ private fun SourceControlItem(
     isEnabled: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
+    if (LocalManagementPreferenceRows.current) {
+        val copywriter = koinInject<GlobalCopywriter>()
+        ManagementPreferenceSwitch(
+            id = "source-control.$source",
+            label = source,
+            checked = isEnabled,
+            stateLabel = copywriter.getText(if (isEnabled) "settings_state_on" else "settings_state_off"),
+            onChange = onToggle,
+        )
+        return
+    }
     val appInfo = koinInject<AppInfo>()
     Row(
         modifier =

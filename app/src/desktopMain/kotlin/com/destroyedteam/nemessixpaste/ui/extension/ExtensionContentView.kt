@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +25,7 @@ import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.settings.SettingListItem
 import com.destroyedteam.nemessixpaste.ui.settings.SettingSectionCard
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
@@ -67,7 +67,7 @@ fun ExtensionContentView() {
                         navigateManager.navigate(MCP)
                     },
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "ocr_settings",
                     subtitle = "language_module_settings",
@@ -80,7 +80,7 @@ fun ExtensionContentView() {
                         navigateManager.navigate(OCR)
                     },
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "source_control_settings",
                     subtitle = "source_control_settings_desc",
@@ -96,7 +96,7 @@ fun ExtensionContentView() {
                 // Terminal command page (D6 PATH integration, revised
                 // 2026-08-21): shown on every platform — the sub-page adapts
                 // (macOS install/repair, elsewhere status + availability)
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListItem(
                     title = "command_line",
                     subtitle = "install_cli_tool_desc",

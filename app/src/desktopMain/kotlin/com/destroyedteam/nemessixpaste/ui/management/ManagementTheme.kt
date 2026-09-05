@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui.management
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
@@ -104,12 +105,23 @@ fun ManagementTheme(
     content: @Composable () -> Unit,
 ) {
     val palette = managementPalette(target, MaterialTheme.colorScheme.surface.luminance() < 0.5f)
-    CompositionLocalProvider(LocalManagementPalette provides palette, LocalManagementTarget provides target) {
+    CompositionLocalProvider(
+        LocalManagementPalette provides palette,
+        LocalManagementTarget provides target,
+        // MaterialTheme does not provide LocalContentColor without a Surface. Embedded row slots must inherit it.
+        LocalContentColor provides palette.text,
+    ) {
         MaterialTheme(
             colorScheme =
                 MaterialTheme.colorScheme.copy(
                     primary = palette.action,
                     onPrimary = Color.White,
+                    primaryContainer = palette.selection,
+                    onPrimaryContainer = palette.text,
+                    secondary = palette.action,
+                    onSecondary = Color.White,
+                    secondaryContainer = palette.selection,
+                    onSecondaryContainer = palette.text,
                     surface = palette.window,
                     background = palette.window,
                     surfaceContainer = palette.card,
@@ -120,6 +132,7 @@ fun ManagementTheme(
                     onSurface = palette.text,
                     onBackground = palette.text,
                     onSurfaceVariant = palette.secondary,
+                    error = palette.danger,
                     outline = palette.controlBoundary,
                     outlineVariant = palette.border,
                 ),
@@ -137,6 +150,7 @@ fun ManagementTheme(
                         labelMedium = labelMedium.management(13, 20),
                         labelSmall = labelSmall.management(11, 16),
                         headlineMedium = headlineMedium.management(26, 40),
+                        headlineSmall = headlineSmall.management(20, 28),
                         titleMedium = titleMedium.management(17, 24),
                     )
                 },
@@ -145,6 +159,7 @@ fun ManagementTheme(
                     small = RoundedCornerShape(palette.controlRadius),
                     medium = RoundedCornerShape(palette.controlRadius),
                     large = RoundedCornerShape(palette.groupRadius),
+                    extraLarge = RoundedCornerShape(palette.groupRadius),
                 ),
             content = content,
         )

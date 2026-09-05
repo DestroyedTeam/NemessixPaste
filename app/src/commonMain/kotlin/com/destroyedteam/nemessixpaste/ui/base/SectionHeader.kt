@@ -15,7 +15,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.ui.settings.LocalManagementPreferenceRows
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3X
 import org.koin.compose.koinInject
@@ -28,6 +30,8 @@ fun SectionHeader(
     trailingContent: @Composable (() -> Unit)? = null,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
+    val management = LocalManagementPreferenceRows.current
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = backgroundColor,
@@ -42,9 +46,14 @@ fun SectionHeader(
         ) {
             Text(
                 text = copywriter.getText(text),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
+                style =
+                    if (management) {
+                        MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 20.sp)
+                    } else {
+                        MaterialTheme.typography.labelLarge
+                    },
+                color = if (management) colors.onSurfaceVariant else colors.primary,
+                fontWeight = if (management) FontWeight.Normal else FontWeight.SemiBold,
                 letterSpacing = TextUnit.Unspecified,
             )
             trailingContent?.invoke()

@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.ui.management
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -11,6 +12,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
+import com.destroyedteam.nemessixpaste.ui.settings.LocalManagementControlIds
+import com.destroyedteam.nemessixpaste.ui.settings.LocalManagementPreferenceRows
 import org.koin.compose.koinInject
 
 @Composable
@@ -38,6 +41,7 @@ internal fun ManagementSettingsPage(
     subtitle: String,
     group: String,
     groupId: String = "group.57907a69fc",
+    controlSurface: String = "",
     backLabel: String = "",
     onBack: (() -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -55,6 +59,12 @@ internal fun ManagementSettingsPage(
             lineHeight = 20.sp,
         )
         Spacer(Modifier.height(7.dp))
-        Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            CompositionLocalProvider(
+                LocalManagementPreferenceRows provides true,
+                LocalManagementControlIds provides managementControlIds(controlSurface),
+                content = content,
+            )
+        }
     }
 }

@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -51,6 +52,9 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small3X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny2X
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 @Composable
@@ -63,18 +67,32 @@ fun ChangeLogContentView() {
 
     val currentVersion by appUpdateService.currentVersion.collectAsState()
 
-    val entries = remember { changelogService.loadEntries() }
+    var entries by remember { mutableStateOf<List<ChangelogEntry>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var retry by remember { mutableStateOf(0) }
+    LaunchedEffect(changelogService, retry) {
+        loading = true
+        try {
+            entries = withContext(Dispatchers.IO) { changelogService.loadEntries() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            entries = emptyList()
+        } finally {
+            loading = false
+        }
+    }
 
     // Mark the changelog as seen when the screen is opened, clearing the menu badge.
     // Skip the write when nothing changed so reopening the page doesn't re-persist config.
     LaunchedEffect(currentVersion) {
         val current = currentVersion.toString()
         if (configManager.config.value.lastSeenChangelogVersion != current) {
-            configManager.updateConfig("lastSeenChangelogVersion", current)
+            withContext(Dispatchers.IO) { configManager.updateConfig("lastSeenChangelogVersion", current) }
         }
     }
 
-    if (entries.isEmpty()) {
+    if (loading || entries.isEmpty()) {
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(medium),
@@ -84,11 +102,20 @@ fun ChangeLogContentView() {
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = copywriter.getText("change_log_desc"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = copywriter.getText(if (loading) "management_loading" else "change_log_desc"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (loading) {
+                        LinearProgressIndicator(Modifier.testTag("changelog.loading"))
+                    } else {
+                        TextButton(onClick = { retry++ }, modifier = Modifier.testTag("changelog.reload")) {
+                            Text(copywriter.getText("retry"))
+                        }
+                    }
+                }
             }
         }
         return
@@ -119,7 +146,7 @@ fun ChangeLogContentView() {
         }
 
         if (restEntries.isNotEmpty()) {
-            TextButton(onClick = { showAll = !showAll }) {
+            TextButton(onClick = { showAll = !showAll }, modifier = Modifier.testTag("control.changelog.130")) {
                 Text(
                     text =
                         copywriter.getText(
@@ -156,7 +183,7 @@ private fun UpdateAvailableBanner(
     val versionSuffix = lastVersion?.let { " v$it" } ?: ""
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("control.changelog.134"),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.primaryContainer,
     ) {
@@ -172,7 +199,10 @@ private fun UpdateAvailableBanner(
 
             when (val state = updateState) {
                 is UpdateState.Idle -> {
-                    Button(onClick = { windowsZipUpdater.startDownload() }) {
+                    Button(
+                        onClick = { windowsZipUpdater.startDownload() },
+                        modifier = Modifier.testTag("control.changelog.131"),
+                    ) {
                         Text(copywriter.getText("update_download"))
                     }
                 }
@@ -200,6 +230,7 @@ private fun UpdateAvailableBanner(
                 is UpdateState.ReadyToApply -> {
                     UpdateStatusText(copywriter.getText("update_ready"))
                     Button(
+                        modifier = Modifier.testTag("control.changelog.132"),
                         onClick = {
                             windowsZipUpdater.applyUpdate { exitApplication(ExitMode.EXIT) }
                         },
@@ -215,7 +246,10 @@ private fun UpdateAvailableBanner(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    Button(onClick = { windowsZipUpdater.startDownload() }) {
+                    Button(
+                        onClick = { windowsZipUpdater.startDownload() },
+                        modifier = Modifier.testTag("control.changelog.133"),
+                    ) {
                         Text(copywriter.getText("update_retry"))
                     }
                 }

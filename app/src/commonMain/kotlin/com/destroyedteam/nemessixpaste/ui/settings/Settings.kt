@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -31,7 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Chevron_right
@@ -60,6 +63,19 @@ internal val LocalSettingsLazyListState = compositionLocalOf<LazyListState?> { n
 
 /** The generation whose category scroll has completed and is safe to focus. */
 internal val LocalSettingsFocusReadyGeneration = compositionLocalOf<Long?> { null }
+
+/** Opt-in embedding; never changes the clipboard shelf or callers outside management. */
+internal val LocalManagementPreferenceRows = compositionLocalOf { false }
+internal val LocalManagementControlIds = compositionLocalOf { emptyMap<String, String>() }
+
+@Composable
+fun SettingsDivider(
+    modifier: Modifier = Modifier,
+    thickness: Dp = 1.dp,
+    color: Color = MaterialTheme.colorScheme.outlineVariant,
+) {
+    if (!LocalManagementPreferenceRows.current) HorizontalDivider(modifier, thickness, color)
+}
 
 @Composable
 internal fun rememberSettingsLazyListState(): LazyListState =
@@ -102,6 +118,10 @@ fun SettingSectionCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (LocalManagementPreferenceRows.current) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        return
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(13.dp),
@@ -272,3 +292,19 @@ fun <T> SegmentedControlSettingsRow(
         }
     }
 }
+
+@Composable
+expect fun SettingListCheckboxItem(
+    title: String,
+    icon: IconData? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+)
+
+@Composable
+expect fun SettingListActionItem(
+    title: String,
+    enabled: Boolean = true,
+    semanticId: String,
+    onClick: () -> Unit,
+)

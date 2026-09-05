@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +26,7 @@ import com.destroyedteam.nemessixpaste.ui.base.Counter
 import com.destroyedteam.nemessixpaste.ui.base.FilledDropdown
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
+import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
@@ -84,7 +84,7 @@ fun StorageSettingsContentView(
                     configManager.updateConfig("enableExpirationCleanup", it)
                 }
                 if (config.enableExpirationCleanup) {
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                     SettingListItem(
                         title = "image_retention_period",
                         icon = IconData(MaterialSymbols.Rounded.Image, themeExt.greenIconColor),
@@ -106,7 +106,7 @@ fun StorageSettingsContentView(
                             )
                         },
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                     SettingListItem(
                         title = "file_retention_period",
                         icon = IconData(MaterialSymbols.Rounded.Docs, themeExt.purpleIconColor),
@@ -129,7 +129,7 @@ fun StorageSettingsContentView(
                         },
                     )
                 }
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                 SettingListSwitchItem(
                     title = "threshold_cleanup",
                     icon = IconData(MaterialSymbols.Rounded.Auto_delete, themeExt.redIconColor),
@@ -138,7 +138,7 @@ fun StorageSettingsContentView(
                     configManager.updateConfig("enableThresholdCleanup", it)
                 }
                 if (config.enableThresholdCleanup) {
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                     SettingListItem(
                         title = "maximum_storage",
                         icon = IconData(MaterialSymbols.Rounded.Storage, themeExt.blueIconColor),
@@ -148,7 +148,7 @@ fun StorageSettingsContentView(
                             }
                         },
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
+                    SettingsDivider(modifier = Modifier.padding(start = xxxxLarge))
                     SettingListItem(
                         title = "cleanup_percentage",
                         icon = IconData(MaterialSymbols.Rounded.Percent, themeExt.yellowIconColor),
