@@ -21,6 +21,9 @@ import com.destroyedteam.nemessixpaste.ui.tray.TrayView
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
 
+/** Frozen B first-install intent; opening management must not open pairing admission. */
+internal fun firstLaunchManagementRoute(): Route = ManagementSettings("general")
+
 internal fun handleFirstLaunch(
     firstLaunch: Boolean,
     firstLaunchCompleted: Boolean,
@@ -73,7 +76,7 @@ fun ApplicationScope.NemessixPasteWindows(
             firstLaunch = appLaunchState.firstLaunch,
             firstLaunchCompleted = appLaunch.firstLaunchCompleted.value,
             showMainWindow = {
-                screens.openManagement(Devices, appWindowManager, WindowTrigger.SYSTEM)
+                screens.openManagement(firstLaunchManagementRoute(), appWindowManager, WindowTrigger.SYSTEM)
             },
             markFirstLaunchCompleted = {
                 appLaunch.setFirstLaunchCompleted(true)

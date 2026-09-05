@@ -49,7 +49,7 @@ class ManagementRenderPilotTest {
         val repo =
             generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
                 .first { File(it, "app/src/desktopMain").isDirectory }
-        val output = File(repo, ".ui-os/management-extension/runtime-pilot-r3").apply { mkdirs() }
+        val output = File(repo, ".ui-os/management-extension/runtime-pilot-r4").apply { mkdirs() }
         val captures = mutableListOf<kotlinx.serialization.json.JsonObject>()
         val sourcePaths =
             listOf(

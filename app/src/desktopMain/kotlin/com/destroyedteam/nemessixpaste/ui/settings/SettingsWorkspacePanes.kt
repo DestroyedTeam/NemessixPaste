@@ -34,21 +34,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Auto_awesome
-import com.composables.icons.materialsymbols.rounded.Content_paste
-import com.composables.icons.materialsymbols.rounded.Extension
 import com.composables.icons.materialsymbols.rounded.Feedback
 import com.composables.icons.materialsymbols.rounded.Info
-import com.composables.icons.materialsymbols.rounded.Keyboard
 import com.composables.icons.materialsymbols.rounded.Language
 import com.composables.icons.materialsymbols.rounded.Mail
 import com.composables.icons.materialsymbols.rounded.Refresh
-import com.composables.icons.materialsymbols.rounded.Rocket_launch
-import com.composables.icons.materialsymbols.rounded.Settings
 import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.app.AppUpdateService
 import com.destroyedteam.nemessixpaste.app.AppUrls
 import com.destroyedteam.nemessixpaste.app.DesktopAppLaunchState
-import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.listener.GlobalListener
@@ -56,16 +50,10 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.ui.ChangeLog
-import com.destroyedteam.nemessixpaste.ui.CliTool
-import com.destroyedteam.nemessixpaste.ui.Extension
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
-import com.destroyedteam.nemessixpaste.ui.MCP
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
-import com.destroyedteam.nemessixpaste.ui.OCR
-import com.destroyedteam.nemessixpaste.ui.SourceControl
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.UISupport
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxxLarge
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
@@ -76,29 +64,8 @@ import org.koin.compose.koinInject
 
 @Composable
 internal fun GeneralSettingsPane(target: String) {
-    val configManager = koinInject<DesktopConfigManager>()
-    val themeExt = LocalThemeExtState.current
-    val config by configManager.config.collectAsState()
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("nemessix.settings.group.general.$target"),
-        state = rememberSettingsLazyListState(),
-        verticalArrangement = Arrangement.spacedBy(tiny),
-    ) {
-        item {
-            SettingSectionCard {
-                LanguageSettingItemView()
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListSwitchItem(
-                    title = "launch_at_startup",
-                    icon = IconData(MaterialSymbols.Rounded.Rocket_launch, themeExt.roseIconColor),
-                    semanticId = "settings.row.launch_at_startup",
-                    checked = config.enableAutoStartUp,
-                    onCheckedChange = { configManager.updateConfig("enableAutoStartUp", it) },
-                )
-            }
-        }
-    }
+    com.destroyedteam.nemessixpaste.ui.management
+        .ManagementGeneralPane(target)
 }
 
 @Composable
@@ -343,56 +310,8 @@ internal fun PrivacyStorageSettingsPane(target: String) {
 
 @Composable
 internal fun IntegrationsSettingsPane(target: String) {
-    val navigationManager = koinInject<NavigationManager>()
-    val themeExt = LocalThemeExtState.current
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("nemessix.settings.group.integrations.$target"),
-        state = rememberSettingsLazyListState(),
-        verticalArrangement = Arrangement.spacedBy(tiny),
-    ) {
-        item {
-            SettingSectionCard {
-                SettingListItem(
-                    title = "extension",
-                    semanticId = "settings.row.extension",
-                    icon = IconData(MaterialSymbols.Rounded.Extension, themeExt.purpleIconColor),
-                    onClick = { navigationManager.navigate(Extension) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "command_line",
-                    subtitle = "install_cli_tool_desc",
-                    semanticId = "settings.row.command_line",
-                    icon = IconData(MaterialSymbols.Rounded.Keyboard, themeExt.blueIconColor),
-                    onClick = { navigationManager.navigate(CliTool) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "mcp_settings",
-                    subtitle = "mcp_settings_desc",
-                    semanticId = "settings.row.mcp_settings",
-                    icon = IconData(MaterialSymbols.Rounded.Extension, themeExt.greenIconColor),
-                    onClick = { navigationManager.navigate(MCP) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "ocr_settings",
-                    semanticId = "settings.row.ocr_settings",
-                    icon = IconData(MaterialSymbols.Rounded.Content_paste, themeExt.amberIconColor),
-                    onClick = { navigationManager.navigate(OCR) },
-                )
-                HorizontalDivider(modifier = Modifier.padding(start = xxxxLarge))
-                SettingListItem(
-                    title = "source_control_settings",
-                    subtitle = "source_control_settings_desc",
-                    semanticId = "settings.row.source_control_settings",
-                    icon = IconData(MaterialSymbols.Rounded.Settings, themeExt.cyanIconColor),
-                    onClick = { navigationManager.navigate(SourceControl) },
-                )
-            }
-        }
-    }
+    com.destroyedteam.nemessixpaste.ui.management
+        .ManagementIntegrationsPane(target)
 }
 
 @Composable

@@ -76,6 +76,7 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalMainWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.LocalSmallSettingItemState
+import com.destroyedteam.nemessixpaste.ui.management.ManagementSettingsPage
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
 import org.koin.compose.koinInject
 
@@ -727,6 +728,7 @@ internal fun SettingsCategoryDetail(
     target: String,
     category: SettingsCategory,
 ) {
+    val copywriter = koinInject<GlobalCopywriter>()
     val focusRequest = LocalSettingsFocusRequest.current
     val listState = rememberLazyListState()
     var readyGeneration by remember(category) { mutableStateOf<Long?>(null) }
@@ -746,12 +748,47 @@ internal fun SettingsCategoryDetail(
         LocalSettingsLazyListState provides listState,
         LocalSettingsFocusReadyGeneration provides readyGeneration,
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ManagementSettingsPage(
+            title =
+                copywriter.getText(
+                    if (category ==
+                        SettingsCategory.ABOUT_UPDATE
+                    ) {
+                        "management_about"
+                    } else {
+                        category.titleKey
+                    },
+                ),
+            subtitle =
+                copywriter.getText(
+                    when (category) {
+                        SettingsCategory.INTEGRATIONS -> "management_integrations_description"
+                        SettingsCategory.PRIVACY_STORAGE -> "management_storage_description"
+                        SettingsCategory.ABOUT_UPDATE -> "management_about_description"
+                        else -> "management_settings_description"
+                    },
+                ),
+            group =
+                if (category == SettingsCategory.ABOUT_UPDATE) {
+                    "NemessixPaste"
+                } else {
+                    copywriter.getText(
+                        when (category) {
+                            SettingsCategory.INTEGRATIONS -> "management_tools_group"
+                            SettingsCategory.PRIVACY_STORAGE -> "management_storage_group"
+                            else -> "management_preferences"
+                        },
+                    )
+                },
+            groupId =
+                when (category) {
+                    SettingsCategory.INTEGRATIONS -> "group.06f694be5a"
+                    SettingsCategory.PRIVACY_STORAGE -> "group.1680b1b4c5"
+                    SettingsCategory.ABOUT_UPDATE -> "group.c9bd11296f"
+                    else -> "group.57907a69fc"
+                },
         ) {
-            SettingsCategoryHeader(category)
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 when (category) {
                     SettingsCategory.GENERAL -> GeneralSettingsPane(target)
                     SettingsCategory.APPEARANCE -> AppearanceSettingsContentView(Modifier.fillMaxSize())
@@ -768,35 +805,6 @@ internal fun SettingsCategoryDetail(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SettingsCategoryHeader(category: SettingsCategory) {
-    val copywriter = koinInject<GlobalCopywriter>()
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = copywriter.getText(category.titleKey),
-                modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = copywriter.getText(category.descriptionKey),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        Text(
-            text = copywriter.getText("settings_saved_automatically"),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelMedium,
-        )
     }
 }
 

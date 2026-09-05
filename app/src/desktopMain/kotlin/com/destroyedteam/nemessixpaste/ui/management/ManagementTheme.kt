@@ -114,9 +114,13 @@ fun ManagementTheme(
                     background = palette.window,
                     surfaceContainer = palette.card,
                     surfaceContainerLow = palette.sidebar,
+                    surfaceContainerLowest = palette.card,
+                    surfaceContainerHigh = palette.card,
+                    surfaceContainerHighest = palette.sidebar,
                     onSurface = palette.text,
                     onBackground = palette.text,
                     onSurfaceVariant = palette.secondary,
+                    outline = palette.controlBoundary,
                     outlineVariant = palette.border,
                 ),
             typography =

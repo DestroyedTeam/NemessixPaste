@@ -34,7 +34,6 @@ import com.destroyedteam.nemessixpaste.ui.devices.NearbyDeviceDetailContentView
 import com.destroyedteam.nemessixpaste.ui.devices.SyncScopeFactory
 import com.destroyedteam.nemessixpaste.ui.devices.TokenView
 import com.destroyedteam.nemessixpaste.ui.extension.CliToolContentView
-import com.destroyedteam.nemessixpaste.ui.extension.ExtensionContentView
 import com.destroyedteam.nemessixpaste.ui.extension.mcp.McpContentView
 import com.destroyedteam.nemessixpaste.ui.extension.ocr.OCRContentView
 import com.destroyedteam.nemessixpaste.ui.extension.sourcecontrol.SourceControlContentView
@@ -344,33 +343,34 @@ class DesktopScreenProvider(
 
     @Composable
     private fun ExtensionScreen() {
-        DesktopScreenLayout { ExtensionContentView() }
+        // Legacy/deep-link Extension entries resolve to the same integration pane, not a second UI.
+        SettingsCategoryDetail(target = managementTarget(), category = SettingsCategory.INTEGRATIONS)
     }
 
     @Composable
     private fun CliToolScreen() {
-        DesktopScreenLayout {
+        ManagementIntegrationChild("command_line") {
             CliToolContentView()
         }
     }
 
     @Composable
     private fun McpSettingsScreen() {
-        DesktopScreenLayout {
+        ManagementIntegrationChild("management_child_mcp") {
             McpContentView()
         }
     }
 
     @Composable
     private fun OCRSettingsScreen() {
-        DesktopScreenLayout {
+        ManagementIntegrationChild("management_child_ocr") {
             OCRContentView()
         }
     }
 
     @Composable
     private fun SourceControlSettingsScreen() {
-        DesktopScreenLayout {
+        ManagementIntegrationChild("management_child_source_control") {
             SourceControlContentView()
         }
     }

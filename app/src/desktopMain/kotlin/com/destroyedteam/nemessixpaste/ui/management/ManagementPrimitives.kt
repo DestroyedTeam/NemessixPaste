@@ -8,8 +8,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -58,12 +64,26 @@ fun ManagementAction(
 ) {
     val palette = LocalManagementPalette.current
     val shape = RoundedCornerShape(palette.controlRadius)
+    var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
             .testTag(id)
+            .onFocusChanged { focused = it.hasFocus }
+            .clip(shape)
             .background(if (primary) palette.action else palette.card, shape)
-            .border(BorderStroke(1.dp, if (primary) palette.action else palette.border), shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .border(
+                BorderStroke(
+                    if (focused) 2.dp else 1.dp,
+                    if (focused) {
+                        palette.focus
+                    } else if (primary) {
+                        palette.action
+                    } else {
+                        palette.border
+                    },
+                ),
+                shape,
+            ).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 34.dp)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
@@ -91,12 +111,15 @@ fun ManagementCardRow(
 ) {
     val palette = LocalManagementPalette.current
     val shape = RoundedCornerShape(palette.groupRadius)
+    var focused by remember { mutableStateOf(false) }
     Row(
         modifier
             .fillMaxWidth()
             .testTag(id)
+            .onFocusChanged { focused = it.hasFocus }
+            .clip(shape)
             .background(if (selected) palette.selection else palette.card, shape)
-            .border(1.dp, palette.border, shape)
+            .border(if (focused) 2.dp else 1.dp, if (focused) palette.focus else palette.border, shape)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .heightIn(min = minimumHeight.dp)
             .padding(horizontal = 18.dp, vertical = 14.dp),

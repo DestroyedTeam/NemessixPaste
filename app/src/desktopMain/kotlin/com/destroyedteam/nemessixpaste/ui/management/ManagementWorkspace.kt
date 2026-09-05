@@ -12,8 +12,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.layout
@@ -217,7 +219,7 @@ fun ManagementWorkspace(content: @Composable () -> Unit) {
                             },
                     ) {
                         CompositionLocalProvider(
-                            LocalManagementPaneVisible provides !obscureContent,
+                            LocalManagementPaneVisible provides (visible && !obscureContent),
                         ) { retainedContent() }
                     }
                     if (compact && compactNavigation && committedQuery.isBlank()) {
@@ -328,7 +330,7 @@ fun ManagementSidebar(
         if (showSearch) {
             item {
                 search()
-                Spacer(Modifier.height(if (large) 23.dp else 16.dp))
+                Spacer(Modifier.height(if (large) 14.dp else 16.dp))
             }
         }
         for (group in 0..2) {
@@ -342,12 +344,10 @@ fun ManagementSidebar(
                                 0
                             ) {
                                 0.dp
-                            } else if (large) {
-                                22.dp
                             } else {
                                 12.dp
                             },
-                        bottom = if (large) 13.dp else 10.dp,
+                        bottom = if (large) 4.dp else 10.dp,
                     ),
                     color = palette.secondary,
                     fontSize = 11.sp,
@@ -362,11 +362,13 @@ fun ManagementSidebar(
             }) { _, destination ->
                 val index = destination.ordinal
                 val isSelected = selected == destination
+                var focused by remember { mutableStateOf(false) }
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .testTag("nav.${destination.id}")
                         .focusRequester(requesters[index])
+                        .onFocusChanged { focused = it.isFocused }
                         .onPreviewKeyEvent {
                             if (it.type == KeyEventType.KeyDown &&
                                 (it.key == Key.DirectionDown || it.key == Key.DirectionUp)
@@ -387,13 +389,18 @@ fun ManagementSidebar(
                             } else {
                                 false
                             }
-                        }.background(
+                        }.clip(RoundedCornerShape(8.dp))
+                        .background(
                             if (isSelected) palette.selection else androidx.compose.ui.graphics.Color.Transparent,
+                            RoundedCornerShape(8.dp),
+                        ).border(
+                            if (focused) 2.dp else 0.dp,
+                            if (focused) palette.focus else androidx.compose.ui.graphics.Color.Transparent,
                             RoundedCornerShape(8.dp),
                         ).semantics { this.selected = isSelected }
                         .clickable(role = Role.Tab, onClick = { onSelect(destination) })
                         .heightIn(min = if (large) 44.dp else 40.dp)
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = if (large) 6.5.dp else 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -406,6 +413,7 @@ fun ManagementSidebar(
                         text(destination.titleKey),
                         color = if (isSelected) palette.link else palette.text,
                         fontSize = 13.sp,
+                        lineHeight = if (large) 15.5.sp else 20.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
@@ -423,6 +431,8 @@ internal fun ManagementSearchField(
     onKey: (KeyEvent) -> Boolean,
 ) {
     val palette = LocalManagementPalette.current
+    var focused by remember { mutableStateOf(false) }
+    val large = LocalDensity.current.fontScale >= 1.3f
     BasicTextField(
         value,
         onChange,
@@ -432,12 +442,16 @@ internal fun ManagementSearchField(
                 .fillMaxWidth()
                 .testTag("management.search")
                 .focusRequester(requester)
+                .onFocusChanged { focused = it.isFocused }
                 .onPreviewKeyEvent(onKey)
                 .semantics { contentDescription = placeholder }
                 .background(palette.card, RoundedCornerShape(palette.controlRadius))
-                .border(1.dp, palette.controlBoundary, RoundedCornerShape(palette.controlRadius))
-                .heightIn(min = if (LocalDensity.current.fontScale >= 1.3f) 48.dp else 36.dp),
-        textStyle = TextStyle(color = palette.text, fontSize = 13.sp),
+                .border(
+                    if (focused) 2.dp else 1.dp,
+                    if (focused) palette.focus else palette.controlBoundary,
+                    RoundedCornerShape(palette.controlRadius),
+                ).heightIn(min = if (large) 48.dp else 36.dp),
+        textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = if (large) 16.sp else 20.sp),
         cursorBrush = SolidColor(palette.action),
         decorationBox = { inner ->
             Row(
@@ -447,7 +461,14 @@ internal fun ManagementSearchField(
             ) {
                 ManagementIcon("search", Modifier.size(14.dp))
                 Box(Modifier.weight(1f)) {
-                    if (value.text.isEmpty()) Text(placeholder, color = palette.secondary, fontSize = 13.sp)
+                    if (value.text.isEmpty()) {
+                        Text(
+                            placeholder,
+                            color = palette.secondary,
+                            fontSize = 13.sp,
+                            lineHeight = if (large) 16.sp else 20.sp,
+                        )
+                    }
                     inner()
                 }
             }

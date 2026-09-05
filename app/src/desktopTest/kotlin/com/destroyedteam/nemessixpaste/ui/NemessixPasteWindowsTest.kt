@@ -8,6 +8,15 @@ import kotlin.test.assertTrue
 class NemessixPasteWindowsTest {
 
     @Test
+    fun firstInstallTargetsUnifiedGeneralSettingsRatherThanLegacyDevicesRoot() {
+        assertEquals(
+            com.destroyedteam.nemessixpaste.ui.management
+                .ManagementSettings("general"),
+            firstLaunchManagementRoute(),
+        )
+    }
+
+    @Test
     fun firstLaunch_showsMainWindowBeforeMarkingLaunchCompleted() {
         val actions = mutableListOf<String>()
 
