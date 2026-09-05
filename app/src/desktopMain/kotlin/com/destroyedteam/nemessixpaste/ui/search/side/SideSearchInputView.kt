@@ -20,10 +20,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +45,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.VisualTransformation
@@ -51,15 +54,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Chevron_left
-import com.composables.icons.materialsymbols.rounded.Chevron_right
 import com.composables.icons.materialsymbols.rounded.Close
 import com.composables.icons.materialsymbols.rounded.Content_paste
 import com.composables.icons.materialsymbols.rounded.Search
+import com.composables.icons.materialsymbols.rounded.Settings
+import com.destroyedteam.nemessixpaste.app.AppName
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
+import com.destroyedteam.nemessixpaste.ui.NavigationManager
+import com.destroyedteam.nemessixpaste.ui.Settings
 import com.destroyedteam.nemessixpaste.ui.base.CustomTextField
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
@@ -106,9 +112,9 @@ internal object SearchShelfCommandGeometry {
     val sortWidth: Dp = 92.dp
     val typeWidth: Dp = 78.dp
     val tagWidth: Dp = 78.dp
-    val navigationSize: Dp = 32.dp
+    val navigationSize: Dp = 38.dp
     val pasteWidth: Dp = 96.dp
-    val closeSize: Dp = 32.dp
+    val closeSize: Dp = 38.dp
     val actionsGap: Dp = 8.dp
     val hintGap: Dp = 0.dp
     val hintWidth: Dp = 0.dp
@@ -118,7 +124,7 @@ internal object SearchShelfCommandGeometry {
             sortToTypeGap +
             typeWidth +
             filterGap +
-            tagWidth
+            tagWidth + filterGap + navigationSize
 }
 
 internal fun searchShelfCommandLayout(windowWidth: Dp): SearchShelfCommandLayout =
@@ -172,8 +178,6 @@ internal fun searchShelfMinimumRequiredWidth(layout: SearchShelfCommandLayout): 
         SearchShelfCommandGeometry.searchToFiltersGap +
         SearchShelfCommandGeometry.filterAndSettingsWidth +
         SearchShelfCommandGeometry.actionsGap +
-        SearchShelfCommandGeometry.navigationSize * 2f +
-        SearchShelfCommandGeometry.actionsGap +
         SearchShelfCommandGeometry.pasteWidth +
         SearchShelfCommandGeometry.actionsGap +
         SearchShelfCommandGeometry.closeSize +
@@ -185,9 +189,9 @@ internal fun searchShelfCommandHint(
     isWindows: Boolean,
 ): String =
     when {
-        isMacos -> "↑↓ Select  ·  ↩ Paste  ·  Type to search"
-        isWindows -> "↑↓ Select  ·  Enter Paste  ·  Type to search"
-        else -> "↑↓ Select  ·  Enter Paste  ·  Type to search"
+        isMacos -> "↑↓ Select  ·  ↩ Paste  ·  ⌘F Search"
+        isWindows -> "↑↓ Select  ·  Enter Paste  ·  Ctrl+F Search"
+        else -> "↑↓ Select  ·  Enter Paste  ·  Ctrl+F Search"
     }
 
 internal fun searchFieldStatusKey(state: PasteSearchState): String? =
@@ -200,11 +204,11 @@ internal fun SideSearchInputView(
     isPreview: Boolean,
     onSearchInputPointerIntent: () -> Unit,
     onSearchInputChanged: (String) -> Unit,
-    onHistoryNavigation: (SearchNavigationDirection) -> Unit,
     onDismiss: suspend () -> Unit,
 ) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val copywriter = koinInject<GlobalCopywriter>()
+    val navigationManager = koinInject<NavigationManager>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
 
@@ -233,7 +237,7 @@ internal fun SideSearchInputView(
         if (previousRefinement != searchBaseParams) {
             previousRefinement = searchBaseParams
             pasteSelectionViewModel.initSelectIndex()
-            pasteSelectionViewModel.requestSearchInputFocus()
+            pasteSelectionViewModel.requestPasteListFocus()
         }
     }
 
@@ -288,7 +292,7 @@ internal fun SideSearchInputView(
                 }
                 Column(modifier = Modifier.padding(start = 10.dp)) {
                     Text(
-                        text = copywriter.getText("paste_to"),
+                        text = AppName,
                         style =
                             MaterialTheme.typography.labelSmall.copy(
                                 color = AppUIColors.searchSecondary,
@@ -297,7 +301,9 @@ internal fun SideSearchInputView(
                         maxLines = 1,
                     )
                     Text(
-                        text = prevAppName ?: "—",
+                        text =
+                            prevAppName?.let { "${copywriter.getText("paste_to")} $it" }
+                                ?: copywriter.getText("pasteboard"),
                         style =
                             MaterialTheme.typography.labelMedium.copy(
                                 color = AppUIColors.searchOnSurface,
@@ -419,25 +425,20 @@ internal fun SideSearchInputView(
             SearchTagsView()
         }
 
-        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.actionsGap))
-
+        Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.filterGap))
         RecallCommandIconButton(
-            contentDescription = "Previous clipboard item",
-            testTag = "uios.previous-action",
-            onClick = { onHistoryNavigation(SearchNavigationDirection.PREVIOUS) },
+            contentDescription = "$AppName ${copywriter.getText("settings")}",
+            testTag = shelfRuntimeTag("settings", runtimeTarget),
+            onClick = {
+                // Intentional navigation inside this app, not dismissal back to the paste target.
+                appWindowManager.hideSearchWindow()
+                navigationManager.navigateAndClearStack(Settings)
+                appWindowManager.showMainWindow(WindowTrigger.MENU)
+            },
             onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
         ) {
-            Icon(MaterialSymbols.Rounded.Chevron_left, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(MaterialSymbols.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
         }
-        RecallCommandIconButton(
-            contentDescription = "Next clipboard item",
-            testTag = "uios.next-action",
-            onClick = { onHistoryNavigation(SearchNavigationDirection.NEXT) },
-            onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
-        ) {
-            Icon(MaterialSymbols.Rounded.Chevron_right, contentDescription = null, modifier = Modifier.size(18.dp))
-        }
-
         Spacer(modifier = Modifier.width(SearchShelfCommandGeometry.actionsGap))
 
         val canPaste = canPasteSearchResults(searchState, pasteSearchViewModel.searchResults.value.size)
@@ -497,19 +498,21 @@ private fun RecallCommandIconButton(
     onFocus: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
-        modifier =
-            Modifier
-                .size(SearchShelfCommandGeometry.navigationSize)
-                .clip(SearchShelfShapes.commandControl)
-                .background(AppUIColors.searchFieldBackground)
-                .border(1.dp, AppUIColors.searchDivider, SearchShelfShapes.commandControl)
-                .testTag(testTag)
-                .semantics { stateDescription = contentDescription }
-                .onFocusEvent { if (it.isFocused) onFocus() },
-        content = content,
-    )
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides SearchShelfCommandGeometry.navigationSize) {
+        IconButton(
+            onClick = onClick,
+            modifier =
+                Modifier
+                    .size(SearchShelfCommandGeometry.navigationSize)
+                    .clip(SearchShelfShapes.commandControl)
+                    .background(AppUIColors.searchFieldBackground)
+                    .border(1.dp, AppUIColors.searchDivider, SearchShelfShapes.commandControl)
+                    .testTag(testTag)
+                    .semantics { this.contentDescription = contentDescription }
+                    .onFocusEvent { if (it.isFocused) onFocus() },
+            content = content,
+        )
+    }
 }
 
 internal fun shouldStartSearchInputFromPointer(isPreview: Boolean): Boolean = !isPreview

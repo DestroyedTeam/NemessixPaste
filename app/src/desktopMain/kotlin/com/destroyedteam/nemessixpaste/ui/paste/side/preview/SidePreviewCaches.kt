@@ -9,6 +9,9 @@ import com.destroyedteam.nemessixpaste.utils.FileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.github.benmanes.caffeine.cache.Cache
 import com.github.benmanes.caffeine.cache.Caffeine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okio.Path
 import java.awt.image.BufferedImage
@@ -119,6 +122,8 @@ internal fun imagePreviewMetadataCacheKey(
 
 internal object SidePreviewCaches {
 
+    private val previewWorkers = Semaphore(2)
+
     private val richTextPreviewCache: Cache<RichTextPreviewCacheKey, RichTextPreview> =
         Caffeine
             .newBuilder()
@@ -138,14 +143,28 @@ internal object SidePreviewCaches {
         pasteItem: PasteItem,
         pasteItemReader: PasteItemReader,
     ): RichTextPreview =
-        withContext(ioDispatcher) {
-            richTextPreviewCache.get(richTextPreviewCacheKey(pasteItem)) {
-                val text = pasteItemReader.getText(pasteItem)
-                RichTextPreview(
-                    charCount = text.length,
-                    previewText = text.take(RICH_PREVIEW_TEXT_LIMIT),
-                )
+        previewWorkers.withPermit {
+            withContext(ioDispatcher) {
+                richTextPreviewCache.get(richTextPreviewCacheKey(pasteItem)) {
+                    val text = pasteItemReader.getText(pasteItem)
+                    RichTextPreview(
+                        charCount = text.length,
+                        previewText = text.take(RICH_PREVIEW_TEXT_LIMIT),
+                    )
+                }
             }
+        }
+
+    suspend fun getRichTextPreviewOrUnavailable(
+        pasteItem: PasteItem,
+        pasteItemReader: PasteItemReader,
+    ): RichTextPreview =
+        try {
+            getRichTextPreview(pasteItem, pasteItemReader)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            RichTextPreview(0, "")
         }
 
     suspend fun getImageMetadata(

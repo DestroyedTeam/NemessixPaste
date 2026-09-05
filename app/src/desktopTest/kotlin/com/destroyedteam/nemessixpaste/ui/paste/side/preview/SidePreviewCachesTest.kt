@@ -115,7 +115,7 @@ class SidePreviewCachesTest {
     }
 
     @Test
-    fun `rich and media previews require stable visible idle shelf item`() {
+    fun `all visible rich and media previews render without selection even while scrolling`() {
         listOf(
             com.destroyedteam.nemessixpaste.paste.PasteType.URL_TYPE,
             com.destroyedteam.nemessixpaste.paste.PasteType.HTML_TYPE,
@@ -125,9 +125,9 @@ class SidePreviewCachesTest {
         ).forEach { type ->
             assertTrue(shouldComposeExpensiveSidePreview(type, true, false, true, true))
             assertFalse(shouldComposeExpensiveSidePreview(type, false, false, true, true))
-            assertFalse(shouldComposeExpensiveSidePreview(type, true, true, true, true))
+            assertTrue(shouldComposeExpensiveSidePreview(type, true, true, true, true))
             assertFalse(shouldComposeExpensiveSidePreview(type, true, false, false, true))
-            assertFalse(shouldComposeExpensiveSidePreview(type, true, false, true, false))
+            assertTrue(shouldComposeExpensiveSidePreview(type, true, false, true, false))
         }
 
         assertTrue(

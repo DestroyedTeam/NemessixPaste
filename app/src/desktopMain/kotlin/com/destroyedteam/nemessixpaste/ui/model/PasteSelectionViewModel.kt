@@ -27,7 +27,7 @@ class PasteSelectionViewModel(
     var searchListState: LazyListState? = null
 
     private val _focusedElement: MutableStateFlow<FocusedElement> =
-        MutableStateFlow(FocusedElement.SEARCH_INPUT)
+        MutableStateFlow(FocusedElement.PASTE_LIST)
 
     val focusedElement: StateFlow<FocusedElement> = _focusedElement
 

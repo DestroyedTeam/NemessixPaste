@@ -63,7 +63,7 @@ fun PasteDataScope.HtmlSidePreviewView() {
         value =
             RichTextPreviewResult(
                 key = previewKey,
-                preview = SidePreviewCaches.getRichTextPreview(htmlPasteItem, pasteItemReader),
+                preview = SidePreviewCaches.getRichTextPreviewOrUnavailable(htmlPasteItem, pasteItemReader),
             )
     }
 
@@ -71,21 +71,32 @@ fun PasteDataScope.HtmlSidePreviewView() {
     val charCount = richTextPreview?.charCount ?: 0
 
     SidePasteLayoutView(
-        metadata = listOf(copywriter.getText("character_count", "$charCount")),
+        metadata =
+            if (richTextPreview ==
+                null
+            ) {
+                emptyList()
+            } else {
+                listOf(copywriter.getText("character_count", "$charCount"))
+            },
     ) {
         // The recall shelf intentionally renders a plain, bounded excerpt. Building a RichTextState
         // calls the HTML parser synchronously and previously blocked the Compose thread for every
         // visible card. Full rich representations remain untouched for the actual paste payload.
-        BasicText(
-            text = AnnotatedString(richTextPreview?.previewText.orEmpty()),
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(htmlBackground)
-                    .padding(small2X),
-            style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (richTextPreview == null) {
+            PreviewLoadingLines()
+        } else {
+            BasicText(
+                text = AnnotatedString(richTextPreview.previewText.ifEmpty { copywriter.getText("unavailable") }),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(htmlBackground)
+                        .padding(small2X),
+                style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

@@ -33,8 +33,10 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.base.SmartImageDisplayStrategy
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.LocalSidePasteCardSelected
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.utils.extension
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
@@ -165,7 +167,11 @@ fun PasteDataScope.ImageSidePreviewView(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            if (imagePath.isAnimatedImage()) {
+            if (imagePath.isAnimatedImage() &&
+                LocalSidePasteCardSelected.current &&
+                !LocalSearchShelfReducedMotion.current &&
+                !isScrolling
+            ) {
                 AnimatedImageSidePreview(
                     imagePath = imagePath,
                     pasteHash = pasteData.hash,

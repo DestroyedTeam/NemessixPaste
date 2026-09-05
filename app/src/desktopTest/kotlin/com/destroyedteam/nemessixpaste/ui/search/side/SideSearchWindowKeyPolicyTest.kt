@@ -20,6 +20,30 @@ import kotlin.test.assertTrue
 class SideSearchWindowKeyPolicyTest {
 
     @Test
+    fun `explicit find shortcut enters search from real recall focus`() {
+        assertEquals(
+            SideWindowKeyAction.FOCUS_SEARCH,
+            sideWindowKeyAction(
+                KeyEventType.KeyDown,
+                Key.F,
+                true,
+                SearchShelfInteractionMode.RECALL,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+        assertEquals(
+            SideWindowKeyAction.SELECT_NEXT,
+            sideWindowKeyAction(
+                KeyEventType.KeyDown,
+                Key.DirectionDown,
+                false,
+                SearchShelfInteractionMode.RECALL,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+    }
+
+    @Test
     fun `preview session cannot allocate native mac focus ordering`() {
         val state = SearchShelfSessionState()
         var allocations = 0

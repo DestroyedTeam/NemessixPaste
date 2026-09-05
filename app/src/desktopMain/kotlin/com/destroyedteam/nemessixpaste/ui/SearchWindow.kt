@@ -212,7 +212,7 @@ fun SearchWindow(windowIcon: Painter?) {
                     // On macOS this is reached only after the owned NSWindow is showing and
                     // AppKit confirms it is key/active. Requesting Compose focus any earlier
                     // can be silently discarded during the visible=true peer transition.
-                    pasteSelectionViewModel.requestSearchInputFocus()
+                    pasteSelectionViewModel.requestPasteListFocus()
                 } else if (searchShelfSessionState.isCurrent(openSessionId)) {
                     logger.warn { "Search window focus was not confirmed; input focus was deferred" }
                 }
@@ -304,7 +304,7 @@ fun SearchWindow(windowIcon: Painter?) {
                         val focusedSessionId = searchShelfSessionState.currentSessionId()
                         macAppWindowManager?.signalSearchWindowFocused(activeMacFocusGeneration.get())
                         searchShelfSessionState.recall(focusedSessionId)
-                        pasteSelectionViewModel.requestSearchInputFocus()
+                        pasteSelectionViewModel.requestPasteListFocus()
                     }
 
                     override fun windowLostFocus(e: WindowEvent) {
@@ -516,6 +516,7 @@ private fun PasteSelectionViewModel.applyNavigation(direction: SearchNavigationD
 private fun PasteSelectionViewModel.applyReplay(replay: SearchNavigationReplay) {
     if (replay.resetToTop) resetToTop()
     replay.directions.forEach(::applyNavigation)
+    if (replay.directions.isNotEmpty()) requestPasteListFocus()
 }
 
 @Composable

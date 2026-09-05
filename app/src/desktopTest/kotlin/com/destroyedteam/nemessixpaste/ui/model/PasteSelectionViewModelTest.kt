@@ -62,9 +62,9 @@ class PasteSelectionViewModelTest {
     }
 
     @Test
-    fun `search input retains text capture while history starts with a selection anchor`() {
+    fun `recall starts with real list focus instead of requiring a first down key`() {
         val vm = createVm()
-        assertEquals(FocusedElement.SEARCH_INPUT, vm.focusedElement.value)
+        assertEquals(FocusedElement.PASTE_LIST, vm.focusedElement.value)
     }
 
     @Test

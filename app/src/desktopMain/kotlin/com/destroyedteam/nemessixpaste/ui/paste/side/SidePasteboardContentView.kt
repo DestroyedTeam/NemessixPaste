@@ -70,6 +70,7 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.model.RequestSearchInputFocus
 import com.destroyedteam.nemessixpaste.ui.paste.createPasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.preview.ShelfPreviewPrefetch
 import com.destroyedteam.nemessixpaste.ui.paste.side.preview.SidePreviewView
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
 import com.destroyedteam.nemessixpaste.ui.search.side.shelfRuntimeTag
@@ -102,6 +103,18 @@ internal fun selectedFocusPasteId(
 ): Long? = activeSelectedIndex(selectedIndexes)?.let { searchResult.getOrNull(it)?.id }
 
 internal fun activeSelectedIndex(selectedIndexes: List<Int>): Int? = selectedIndexes.lastOrNull()
+
+internal fun shelfSelectionScrollDelta(
+    itemStart: Int,
+    itemSize: Int,
+    viewportStart: Int,
+    viewportEnd: Int,
+): Float =
+    when {
+        itemStart < viewportStart -> (itemStart - viewportStart).toFloat()
+        itemStart + itemSize > viewportEnd -> (itemStart + itemSize - viewportEnd).toFloat()
+        else -> 0f
+    }
 
 /** Stable item identity, not transient LazyRow position, owns expensive preview visibility. */
 internal fun stableVisiblePasteIds(keys: List<Any?>): Set<Long> = keys.mapNotNull { it as? Long }.toSet()
@@ -173,6 +186,7 @@ fun SidePasteboardContentView(
     // the hide/show transition and cannot reliably reset scroll on reopen.
     val searchListState = remember { LazyListState() }
     pasteSelectionViewModel.searchListState = searchListState
+    ShelfPreviewPrefetch(searchResult, searchListState)
     val adapter = rememberScrollbarAdapter(scrollState = searchListState)
     var showScrollbar by remember { mutableStateOf(false) }
     var scrollJob: Job? by remember { mutableStateOf(null) }
@@ -215,54 +229,25 @@ fun SidePasteboardContentView(
         }
     }
 
-    LaunchedEffect(selectedIndexes, reducedMotion) {
-        val visibleItems = searchListState.layoutInfo.visibleItemsInfo
-        val viewportStartOffset = searchListState.layoutInfo.viewportStartOffset
-        val viewportEndOffset = searchListState.layoutInfo.viewportEndOffset
-
-        if (visibleItems.isEmpty()) return@LaunchedEffect
-
-        val itemSpacing = visibleItems[0].size
-
+    LaunchedEffect(selectedIndexes, searchResult.firstOrNull()?.id) {
         val selectedIndex = activeSelectedIndex(selectedIndexes) ?: return@LaunchedEffect
-
-        visibleItems.find { it.index == selectedIndex }?.let { selectedItem ->
-            val itemStart = selectedItem.offset
-            val itemEnd = selectedItem.offset + selectedItem.size
-
-            val isFullyVisible = itemStart >= 0 && itemEnd <= (viewportEndOffset - viewportStartOffset)
-
-            val isPartiallyVisibleAtTop = itemStart < 0 && itemEnd > 0
-            val isPartiallyVisibleAtBottom =
-                viewportEndOffset - viewportStartOffset in (itemStart + 1)..<itemEnd
-
-            when {
-                isFullyVisible -> {
-                }
-                isPartiallyVisibleAtTop -> {
-                    searchListState.scrollByWithMotion(-itemSpacing.toFloat(), reducedMotion)
-                }
-                isPartiallyVisibleAtBottom -> {
-                    searchListState.scrollByWithMotion(itemSpacing.toFloat(), reducedMotion)
-                }
-            }
-        } ?: run {
-            val lastVisibleIndex = visibleItems.lastOrNull()?.index ?: 0
-            val firstVisibleIndex = visibleItems.firstOrNull()?.index ?: 0
-
-            when {
-                selectedIndex > lastVisibleIndex -> {
-                    searchListState.scrollByWithMotion(
-                        (selectedIndex - lastVisibleIndex) * itemSpacing.toFloat(),
-                        reducedMotion,
+        if (selectedIndex !in searchResult.indices) return@LaunchedEffect
+        val layout = searchListState.layoutInfo
+        if (selectedIndex == 0) {
+            searchListState.requestScrollToItem(0, 0)
+        } else {
+            val item = layout.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+            if (item == null) {
+                searchListState.scrollToItem(selectedIndex)
+            } else {
+                val delta =
+                    shelfSelectionScrollDelta(
+                        itemStart = item.offset,
+                        itemSize = item.size,
+                        viewportStart = layout.viewportStartOffset + layout.beforeContentPadding,
+                        viewportEnd = layout.viewportEndOffset - layout.afterContentPadding,
                     )
-                }
-                selectedIndex < firstVisibleIndex -> {
-                    searchListState.scrollByWithMotion(
-                        (selectedIndex - firstVisibleIndex) * itemSpacing.toFloat(),
-                        reducedMotion,
-                    )
-                }
+                if (delta != 0f) searchListState.scrollBy(delta)
             }
         }
     }

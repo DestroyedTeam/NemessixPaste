@@ -52,23 +52,23 @@ class SearchShelfCommandGeometryTest {
         assertTransitionDoesNotOverflow(959.dp, 960.dp)
         assertTransitionDoesNotOverflow(1439.dp, 1440.dp)
 
-        assertEquals(678.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(680.dp)))
-        assertEquals(826.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(960.dp)))
-        assertEquals(1140.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(1440.dp)))
+        assertEquals(656.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(680.dp)))
+        assertEquals(804.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(960.dp)))
+        assertEquals(1118.dp, searchShelfMinimumRequiredWidth(searchShelfCommandLayout(1440.dp)))
     }
 
     @Test
     fun `command hints describe recall first keyboard interaction using platform enter vocabulary`() {
         assertEquals(
-            "↑↓ Select  ·  ↩ Paste  ·  Type to search",
+            "↑↓ Select  ·  ↩ Paste  ·  ⌘F Search",
             searchShelfCommandHint(isMacos = true, isWindows = false),
         )
         assertEquals(
-            "↑↓ Select  ·  Enter Paste  ·  Type to search",
+            "↑↓ Select  ·  Enter Paste  ·  Ctrl+F Search",
             searchShelfCommandHint(isMacos = false, isWindows = true),
         )
         assertEquals(
-            "↑↓ Select  ·  Enter Paste  ·  Type to search",
+            "↑↓ Select  ·  Enter Paste  ·  Ctrl+F Search",
             searchShelfCommandHint(isMacos = false, isWindows = false),
         )
     }

@@ -63,7 +63,7 @@ fun PasteDataScope.RtfSidePreviewView() {
         value =
             RichTextPreviewResult(
                 key = previewKey,
-                preview = SidePreviewCaches.getRichTextPreview(rtfPasteItem, pasteItemReader),
+                preview = SidePreviewCaches.getRichTextPreviewOrUnavailable(rtfPasteItem, pasteItemReader),
             )
     }
 
@@ -71,18 +71,29 @@ fun PasteDataScope.RtfSidePreviewView() {
     val charCount = richTextPreview?.charCount ?: 0
 
     SidePasteLayoutView(
-        metadata = listOf(copywriter.getText("character_count", "$charCount")),
+        metadata =
+            if (richTextPreview ==
+                null
+            ) {
+                emptyList()
+            } else {
+                listOf(copywriter.getText("character_count", "$charCount"))
+            },
     ) {
-        BasicText(
-            text = AnnotatedString(richTextPreview?.previewText.orEmpty()),
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(rtfBackground)
-                    .padding(small2X),
-            style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (richTextPreview == null) {
+            PreviewLoadingLines()
+        } else {
+            BasicText(
+                text = AnnotatedString(richTextPreview.previewText.ifEmpty { copywriter.getText("unavailable") }),
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(rtfBackground)
+                        .padding(small2X),
+                style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

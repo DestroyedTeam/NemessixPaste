@@ -27,6 +27,7 @@ private val EXPENSIVE_SIDE_PREVIEW_TYPES =
         PasteType.FILE_TYPE,
     )
 
+@Suppress("UNUSED_PARAMETER")
 internal fun shouldComposeExpensiveSidePreview(
     pasteType: PasteType,
     isSearchWindowVisible: Boolean,
@@ -35,7 +36,7 @@ internal fun shouldComposeExpensiveSidePreview(
     isSelected: Boolean,
 ): Boolean =
     pasteType !in EXPENSIVE_SIDE_PREVIEW_TYPES ||
-        (isSearchWindowVisible && !isScrolling && isCurrentItemVisible && isSelected)
+        (isSearchWindowVisible && isCurrentItemVisible)
 
 @Composable
 fun PasteDataScope.SidePreviewView(

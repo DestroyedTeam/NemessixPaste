@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui.search.side
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -33,6 +36,7 @@ import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
+import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.paste.side.SidePasteboardContentView
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import kotlinx.coroutines.launch
@@ -76,6 +80,16 @@ internal fun SideSearchWindowContent(
     var isPrimaryModifierPressed by remember { mutableStateOf(false) }
     var isShiftPressed by remember { mutableStateOf(false) }
     val windowInfo = LocalWindowInfo.current
+    val recallFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(openSessionId) {
+        viewModel.uiEvent.collect { event ->
+            if (event == RequestPasteListFocus) {
+                sessionState.recall(openSessionId)
+                recallFocusRequester.requestFocus()
+            }
+        }
+    }
 
     LaunchedEffect(searchWindowInfo.show) {
         if (searchWindowInfo.show) {
@@ -146,7 +160,8 @@ internal fun SideSearchWindowContent(
                             )
                         },
                         onDismiss = onDismiss,
-                    ),
+                    ).focusRequester(recallFocusRequester)
+                    .focusable(),
         ) {
             CompositionLocalProvider(LocalShelfRuntimeTarget provides runtimeTarget) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -172,7 +187,6 @@ internal fun SideSearchWindowContent(
                                 searchViewModel.updateInputSearch(input)
                             }
                         },
-                        onHistoryNavigation = onHistoryNavigation,
                         onDismiss = onDismiss,
                     )
                     SidePasteboardContentView(
@@ -223,6 +237,7 @@ internal fun canPasteSearchResults(
 
 internal enum class SideWindowKeyAction {
     DISMISS,
+    FOCUS_SEARCH,
     PASTE_SELECTION,
     SELECT_PREVIOUS,
     SELECT_NEXT,
@@ -367,9 +382,8 @@ internal fun shouldAcceptSearchInputChange(
 /**
  * Resolves the shelf's keyboard-first commands without consuming ordinary text input.
  *
- * The search field intentionally retains the real Compose focus so typing and IME input continue
- * to work immediately. Arrow keys are intercepted at the shelf root, however, so the already
- * selected first history item can be pasted with Enter or changed with the very first arrow press.
+ * Recall owns real Compose focus. Command/Ctrl+F or a pointer click explicitly enters the
+ * search field, where native text/IME editing remains intact. The first arrow moves selection.
  */
 internal fun sideWindowKeyAction(
     eventType: KeyEventType,
@@ -387,6 +401,7 @@ internal fun sideWindowKeyAction(
     }
 
     return when {
+        isPrimaryModifierPressed && key == Key.F -> SideWindowKeyAction.FOCUS_SEARCH
         key == Key.Escape -> SideWindowKeyAction.DISMISS
         key == Key.Enter -> SideWindowKeyAction.PASTE_SELECTION
         key == Key.DirectionUp -> SideWindowKeyAction.SELECT_PREVIOUS
@@ -471,6 +486,11 @@ private fun Modifier.handleSideWindowKeys(
         ) {
             SideWindowKeyAction.DISMISS -> {
                 scope.launch { onDismiss() }
+                true
+            }
+            SideWindowKeyAction.FOCUS_SEARCH -> {
+                onSearchInputIntent()
+                viewModel.requestSearchInputFocus()
                 true
             }
             SideWindowKeyAction.PASTE_SELECTION -> {
