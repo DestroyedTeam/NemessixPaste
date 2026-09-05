@@ -9,6 +9,7 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.ExitMode
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -27,54 +28,46 @@ fun FrameWindowScope.DesktopMenuBar() {
         Menu(copywriter.getText("sync")) {
             Item(copywriter.getText("devices")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(Devices)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(Devices, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("pairing_code")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(PairingCode)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(PairingCode, appWindowManager, WindowTrigger.MENU)
                 }
             }
         }
         Menu(copywriter.getText("action")) {
             Item(copywriter.getText("settings")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(Settings)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(Settings, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("extension")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(Extension)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(Extension, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("import")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(Import)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(Import, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("export")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(Export)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(Export, appWindowManager, WindowTrigger.MENU)
                 }
             }
         }
         Menu(copywriter.getText("help")) {
             Item(copywriter.getText("shortcut_keys")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(ShortcutKeys)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(ShortcutKeys, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("about")) {
                 scope.launch {
-                    navigateManage.navigateAndClearStack(About)
-                    appWindowManager.showMainWindow(WindowTrigger.MENU)
+                    navigateManage.openManagement(About, appWindowManager, WindowTrigger.MENU)
                 }
             }
             Item(copywriter.getText("check_for_updates")) {

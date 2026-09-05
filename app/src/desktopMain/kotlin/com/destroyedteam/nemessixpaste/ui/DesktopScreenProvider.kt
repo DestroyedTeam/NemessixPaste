@@ -1,9 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui
 
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -30,12 +28,9 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.ui.base.ShareContentView
-import com.destroyedteam.nemessixpaste.ui.devices.DesktopPromoteGuide
 import com.destroyedteam.nemessixpaste.ui.devices.DeviceDetailContentView
 import com.destroyedteam.nemessixpaste.ui.devices.DeviceScopeFactory
-import com.destroyedteam.nemessixpaste.ui.devices.DevicesContentView
 import com.destroyedteam.nemessixpaste.ui.devices.NearbyDeviceDetailContentView
-import com.destroyedteam.nemessixpaste.ui.devices.PairingCodeContentView
 import com.destroyedteam.nemessixpaste.ui.devices.SyncScopeFactory
 import com.destroyedteam.nemessixpaste.ui.devices.TokenView
 import com.destroyedteam.nemessixpaste.ui.extension.CliToolContentView
@@ -43,14 +38,19 @@ import com.destroyedteam.nemessixpaste.ui.extension.ExtensionContentView
 import com.destroyedteam.nemessixpaste.ui.extension.mcp.McpContentView
 import com.destroyedteam.nemessixpaste.ui.extension.ocr.OCRContentView
 import com.destroyedteam.nemessixpaste.ui.extension.sourcecontrol.SourceControlContentView
+import com.destroyedteam.nemessixpaste.ui.management.*
 import com.destroyedteam.nemessixpaste.ui.paste.PasteExportContentView
 import com.destroyedteam.nemessixpaste.ui.paste.PasteImportContentView
-import com.destroyedteam.nemessixpaste.ui.settings.SettingsContentView
+import com.destroyedteam.nemessixpaste.ui.settings.*
 import com.destroyedteam.nemessixpaste.ui.settings.StoragePathManager
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.zero
-import kotlinx.coroutines.channels.Channel
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 class DesktopScreenProvider(
     private val platform: Platform,
@@ -61,32 +61,31 @@ class DesktopScreenProvider(
     private val nearbyDeviceManager: NearbyDeviceManager,
 ) : ScreenProvider {
 
-    companion object {
-        fun AnimatedContentTransitionScope<NavBackStackEntry>.slideOutRight(): ExitTransition =
-            slideOutOfContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.Right,
-                animationSpec = tween(300),
-            )
+    private val navigationEvents = ManagementNavigationQueue()
+    private val _navigationEpoch = MutableStateFlow(0L)
+    val navigationEpoch = _navigationEpoch.asStateFlow()
 
-        fun AnimatedContentTransitionScope<NavBackStackEntry>.slideInLeft(): EnterTransition =
-            slideIntoContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.Left,
-                animationSpec = tween(300),
-            )
+    fun openManagement(
+        route: Route,
+        reveal: () -> Unit,
+    ) {
+        navigationEvents.enqueue(NavigateAndClearStack(route), reveal)
     }
 
-    private val navigationEvents = Channel<NavigationEvent>(Channel.UNLIMITED)
+    fun reopenManagement(reveal: () -> Unit) {
+        navigationEvents.enqueue(null, reveal)
+    }
 
     override fun navigate(route: Route) {
-        navigationEvents.trySend(Navigate(route))
+        navigationEvents.enqueue(Navigate(route))
     }
 
     override fun navigateAndClearStack(route: Route) {
-        navigationEvents.trySend(NavigateAndClearStack(route))
+        navigationEvents.enqueue(NavigateAndClearStack(route))
     }
 
     override fun navigateUp() {
-        navigationEvents.trySend(NavigateUp)
+        navigationEvents.enqueue(NavigateUp)
     }
 
     override fun navigateAction(
@@ -100,16 +99,17 @@ class DesktopScreenProvider(
             is NavigateAndClearStack -> {
                 navController.navigate(event.route) {
                     popUpTo(0) {
-                        saveState = true
+                        saveState = false
                     }
                     launchSingleTop = true
-                    restoreState = true
+                    restoreState = false
                 }
             }
             is NavigateUp -> {
                 navController.navigateUp()
             }
         }
+        _navigationEpoch.update { it + 1L }
     }
 
     @Composable
@@ -117,8 +117,31 @@ class DesktopScreenProvider(
         val navController = LocalNavHostController.current
 
         LaunchedEffect(Unit) {
-            for (event in navigationEvents) {
-                navigateAction(event, navController)
+            while (true) {
+                try {
+                    navigationEvents.dispatchNext(
+                        safeRoute = {
+                            val entry = navController.currentBackStackEntry
+                            val name = entry?.destination?.let(::getRouteName)
+                            val category =
+                                if (name ==
+                                    "management_settings"
+                                ) {
+                                    entry?.toRoute<ManagementSettings>()?.categoryId
+                                } else {
+                                    null
+                                }
+                            ManagementDestination.forRoute(name, category).route()
+                        },
+                        apply = { navigateAction(it, navController) },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    KotlinLogging.logger {}.error(
+                        failure,
+                    ) { "Management navigation failed; window request not revealed" }
+                }
             }
         }
 
@@ -130,6 +153,30 @@ class DesktopScreenProvider(
             popEnterTransition = { EnterTransition.None },
             popExitTransition = { ExitTransition.None },
         ) {
+            composable<ManagementSettings> { entry ->
+                val destination = entry.toRoute<ManagementSettings>()
+                val category =
+                    SettingsCategory.entries.firstOrNull { it.stableId == destination.categoryId }
+                        ?: SettingsCategory.GENERAL
+                val row =
+                    SettingsRegistry.entries.firstOrNull {
+                        it.category == category &&
+                            it.focusTarget == destination.focusTarget
+                    }
+                CompositionLocalProvider(
+                    LocalSettingsFocusRequest provides
+                        row?.let {
+                            SettingsFocusRequest(
+                                category.stableId,
+                                it.focusTarget,
+                                entry.id.hashCode().toLong(),
+                                it.contentItemIndex,
+                            )
+                        },
+                ) {
+                    SettingsCategoryDetail(target = managementTarget(), category = category)
+                }
+            }
             composable<About> { AboutScreen() }
             composable<ChangeLog> { ChangeLogScreen() }
 
@@ -138,14 +185,14 @@ class DesktopScreenProvider(
                     DevicesScreen()
                 }
                 composable<DeviceDetail>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) { backStackEntry ->
                     backStackEntry.DeviceDetailScreen()
                 }
                 composable<NearbyDeviceDetail>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) { backStackEntry ->
                     backStackEntry.NearbyDeviceDetailScreen()
                 }
@@ -154,26 +201,26 @@ class DesktopScreenProvider(
             navigation<ExtensionGraph>(startDestination = Extension) {
                 composable<Extension> { ExtensionScreen() }
                 composable<CliTool>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     CliToolScreen()
                 }
                 composable<MCP>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     McpSettingsScreen()
                 }
                 composable<OCR>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     OCRSettingsScreen()
                 }
                 composable<SourceControl>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     SourceControlSettingsScreen()
                 }
@@ -184,26 +231,26 @@ class DesktopScreenProvider(
             navigation<SettingsGraph>(startDestination = Settings) {
                 composable<Settings> { SettingsScreen() }
                 composable<AppearanceSettings>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     AppearanceSettingsScreen()
                 }
                 composable<PasteboardSettings>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     PasteboardSettingsScreen()
                 }
                 composable<NetworkSettings>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     NetworkSettingsScreen()
                 }
                 composable<StorageSettings>(
-                    exitTransition = { slideOutRight() },
-                    enterTransition = { slideInLeft() },
+                    exitTransition = { ExitTransition.None },
+                    enterTransition = { EnterTransition.None },
                 ) {
                     StorageSettingsScreen()
                 }
@@ -283,9 +330,7 @@ class DesktopScreenProvider(
 
     @Composable
     private fun DevicesScreen() {
-        DevicesContentView(
-            guideContent = { DesktopPromoteGuide() },
-        )
+        ManagementDevicePane()
     }
 
     @Composable
@@ -299,9 +344,7 @@ class DesktopScreenProvider(
 
     @Composable
     private fun ExtensionScreen() {
-        DesktopScreenLayout {
-            ExtensionContentView()
-        }
+        DesktopScreenLayout { ExtensionContentView() }
     }
 
     @Composable
@@ -369,39 +412,56 @@ class DesktopScreenProvider(
 
     @Composable
     private fun PairingCodeScreen() {
-        DesktopScreenLayout {
-            PairingCodeContentView()
-        }
+        ManagementPairingPane()
     }
+
+    private fun managementTarget(): String =
+        when {
+            platform.isMacos() -> "macos"
+            platform.isWindows() -> "windows"
+            else -> "linux-generic"
+        }
 
     @Composable
     private fun ShortcutKeysScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(ShortcutKeys.NAME)!!)
+        SettingsCategoryDetail(target = managementTarget(), category = settingsWorkspaceCategory(ShortcutKeys.NAME)!!)
     }
 
     @Composable
     private fun SettingsScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(Settings.NAME)!!)
+        SettingsCategoryDetail(target = managementTarget(), category = settingsWorkspaceCategory(Settings.NAME)!!)
     }
 
     @Composable
     private fun AppearanceSettingsScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(AppearanceSettings.NAME)!!)
+        SettingsCategoryDetail(
+            target = managementTarget(),
+            category = settingsWorkspaceCategory(AppearanceSettings.NAME)!!,
+        )
     }
 
     @Composable
     private fun PasteboardSettingsScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(PasteboardSettings.NAME)!!)
+        SettingsCategoryDetail(
+            target = managementTarget(),
+            category = settingsWorkspaceCategory(PasteboardSettings.NAME)!!,
+        )
     }
 
     @Composable
     private fun NetworkSettingsScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(NetworkSettings.NAME)!!)
+        SettingsCategoryDetail(
+            target = managementTarget(),
+            category = settingsWorkspaceCategory(NetworkSettings.NAME)!!,
+        )
     }
 
     @Composable
     private fun StorageSettingsScreen() {
-        SettingsContentView(initialCategory = settingsWorkspaceCategory(StorageSettings.NAME)!!)
+        SettingsCategoryDetail(
+            target = managementTarget(),
+            category = settingsWorkspaceCategory(StorageSettings.NAME)!!,
+        )
     }
 
     @Composable

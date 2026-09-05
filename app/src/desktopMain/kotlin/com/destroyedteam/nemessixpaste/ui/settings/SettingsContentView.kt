@@ -723,7 +723,7 @@ private fun SettingsSearchResultRow(
 }
 
 @Composable
-private fun SettingsCategoryDetail(
+internal fun SettingsCategoryDetail(
     target: String,
     category: SettingsCategory,
 ) {

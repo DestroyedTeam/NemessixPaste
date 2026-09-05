@@ -15,6 +15,8 @@ import com.destroyedteam.nemessixpaste.app.generated.resources.Res
 import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste
 import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste_mac
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
+import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.ui.tray.TrayView
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
@@ -38,7 +40,10 @@ internal fun shouldShowAccessibilityRecoveryOnStartup(
 ): Boolean = isMacos && !firstLaunch && !accessibilityPermissions
 
 @Composable
-fun ApplicationScope.NemessixPasteWindows(exiting: Boolean) {
+fun ApplicationScope.NemessixPasteWindows(
+    exiting: Boolean,
+    launchMinimized: Boolean = false,
+) {
     val platform = koinInject<Platform>()
     val isMacos = remember { platform.isMacos() }
     val isWindows = remember { platform.isWindows() }
@@ -60,13 +65,15 @@ fun ApplicationScope.NemessixPasteWindows(exiting: Boolean) {
     val appLaunch = koinInject<DesktopAppLaunch>()
     val appLaunchState = koinInject<DesktopAppLaunchState>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
+    val screens = koinInject<DesktopScreenProvider>()
 
     LaunchedEffect(Unit) {
+        if (launchMinimized) return@LaunchedEffect
         handleFirstLaunch(
             firstLaunch = appLaunchState.firstLaunch,
             firstLaunchCompleted = appLaunch.firstLaunchCompleted.value,
             showMainWindow = {
-                appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+                screens.openManagement(Devices, appWindowManager, WindowTrigger.SYSTEM)
             },
             markFirstLaunchCompleted = {
                 appLaunch.setFirstLaunchCompleted(true)
@@ -83,7 +90,13 @@ fun ApplicationScope.NemessixPasteWindows(exiting: Boolean) {
             )
         ) {
             appWindowManager.saveCurrentActiveAppInfo()
-            appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+            screens.openManagement(
+                ManagementSettings("clipboard", "settings.recovery.accessibility"),
+                appWindowManager,
+                WindowTrigger.SYSTEM,
+            )
+        } else if (!appLaunchState.firstLaunch) {
+            screens.reopenManagement { appWindowManager.showMainWindow(WindowTrigger.SYSTEM) }
         }
     }
 

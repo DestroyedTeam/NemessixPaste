@@ -22,7 +22,6 @@ import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
-import com.destroyedteam.nemessixpaste.pairing.v3.WindowOpenSource
 import com.destroyedteam.nemessixpaste.paste.CacheManager
 import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
@@ -126,7 +125,7 @@ open class DefaultServerModule(
                     ::releasePendingKeyExchange,
                     pairingVersionCoordinator,
                     pairingProtocolV3Service::hasActiveSession,
-                    { pairingProtocolV3Service.acceptanceWindow.open(WindowOpenSource.REMOTE) },
+                    { !pairingProtocolV3Service.acceptanceWindow.isLocked() },
                 )
                 pairingV3Routing(
                     pairingProtocolV3Service,

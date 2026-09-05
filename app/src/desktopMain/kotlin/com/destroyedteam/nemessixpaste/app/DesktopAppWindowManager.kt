@@ -184,11 +184,16 @@ abstract class DesktopAppWindowManager(
             )
     }
 
+    var managementReopenHandler: ((WindowTrigger) -> Unit)? = null
+
+    fun requestManagementWindow(windowTrigger: WindowTrigger) {
+        val reopen = managementReopenHandler
+        if (reopen == null) showMainWindow(windowTrigger) else reopen(windowTrigger)
+    }
+
     fun showMainWindow(windowTrigger: WindowTrigger) {
-        // Route-aware sizing is applied by MainWindow. Incrementing the presentation identity on
-        // every request makes that effect run even when the window was already visible and its
-        // route did not change. Do not write the legacy main-window size here: doing so briefly
-        // collapses (and can leave) the resizable Settings workspace at 600 x 700.
+        // Navigation has been applied by the management actor for named/reopen requests.
+        // Presentation never resets geometry or restores a legacy route-specific window size.
         _mainWindowInfo.update { current ->
             current.copy(
                 show = true,

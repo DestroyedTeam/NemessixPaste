@@ -1,0 +1,162 @@
+package com.destroyedteam.nemessixpaste.cli
+
+import com.destroyedteam.nemessixpaste.app.AppInfo
+import com.destroyedteam.nemessixpaste.config.CommonConfigManager
+import com.destroyedteam.nemessixpaste.config.DesktopAppConfig
+import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
+import com.destroyedteam.nemessixpaste.db.paste.PasteDao
+import com.destroyedteam.nemessixpaste.db.paste.PasteTagDao
+import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfoDao
+import com.destroyedteam.nemessixpaste.paste.PasteContentEditor
+import com.destroyedteam.nemessixpaste.paste.PasteDataHelper
+import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
+import com.destroyedteam.nemessixpaste.paste.PasteboardService
+import com.destroyedteam.nemessixpaste.paste.SearchContentService
+import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
+import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import okio.Path.Companion.toOkioPath
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Real local UDS transport; success only proves the GUI callback was queued. */
+class CliReopenClientTest {
+    private fun createServer(
+        userDataDir: Path,
+        socketBaseDir: Path,
+    ): Pair<CliServer, CliEndpointFile> {
+        val configManager = mockk<DesktopConfigManager>()
+        every { configManager.getCurrentConfig() } returns DesktopAppConfig(language = "en")
+        val pathConfigManager = mockk<CommonConfigManager>()
+        every { pathConfigManager.getCurrentConfig() } returns DesktopAppConfig(language = "en")
+        val platformProvider =
+            object : PlatformUserDataPathProvider {
+                override fun getUserDefaultStoragePath() = userDataDir.toFile().toOkioPath()
+            }
+        val userDataPathProvider = UserDataPathProvider(pathConfigManager, platformProvider)
+        val endpointFile = CliEndpointFile(userDataPathProvider)
+
+        val pasteDao = mockk<PasteDao>()
+        coEvery { pasteDao.getActiveCount() } returns 3L
+        val syncRuntimeInfoDao = mockk<SyncRuntimeInfoDao>()
+        coEvery { syncRuntimeInfoDao.getAllSyncRuntimeInfos() } returns listOf()
+
+        val server =
+            CliServer(
+                appInfo =
+                    AppInfo(
+                        appInstanceId = "test-instance",
+                        appVersion = "2.1.7.9999",
+                        appRevision = "Unknown",
+                        userName = "tester",
+                    ),
+                cliPairingService = mockk<CliPairingService>(),
+                configManager = configManager,
+                cliEndpointFile = endpointFile,
+                supportsPasteCopy = true,
+                pasteboardService = mockk<PasteboardService>(),
+                pasteDao = pasteDao,
+                pasteDataHelper = PasteDataHelper(DefaultPasteItemReader()),
+                pasteItemReader = DefaultPasteItemReader(),
+                pasteReleaseService = mockk<PasteReleaseService>(),
+                pasteTagDao = mockk<PasteTagDao>(),
+                searchContentService = mockk<SearchContentService>(),
+                syncRuntimeInfoDao = syncRuntimeInfoDao,
+                pasteContentEditor = mockk<PasteContentEditor>(),
+                taskSubmitter = mockk<TaskSubmitter>(),
+                userDataPathProvider = userDataPathProvider,
+                socketBaseDir = socketBaseDir,
+            )
+        return server to endpointFile
+    }
+
+    @Test
+    fun `existing socket rejects missing GUI and mismatched instance then queues reopen`() =
+        runBlocking {
+            val data = Files.createTempDirectory("reopen-data")
+            val sockets = Path.of(System.getProperty("java.io.tmpdir"), "ro-${(100000..999999).random()}")
+            Files.createDirectories(sockets)
+            val (server, file) = createServer(data, sockets)
+            val pidPath = data.resolve("owner.pid")
+            Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+            val client = CliReopenClient(timeoutMillis = 650)
+            var queued = 0
+            try {
+                server.start()
+                // The server exists but no interactive window manager is registered.
+                assertFalse(client.request(file.getPath(), pidPath))
+                server.registerUiReopenHandler { queued++ }
+                assertTrue(client.request(file.getPath(), pidPath))
+                assertEquals(1, queued)
+                Files.writeString(pidPath, Long.MAX_VALUE.toString())
+                assertFalse(client.request(file.getPath(), pidPath))
+                assertEquals(1, queued, "another app-lock owner must not be activated")
+                Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+                val endpoint = Json.decodeFromString<CliEndpoint>(Files.readString(file.getPath()))
+                file.write(endpoint.copy(appInstanceId = "wrong-instance"))
+                assertFalse(client.request(file.getPath(), pidPath))
+                assertEquals(1, queued, "wrong instance must not invoke the GUI callback")
+                file.write(endpoint)
+                assertTrue(client.request(file.getPath(), pidPath))
+                assertEquals(2, queued)
+            } finally {
+                server.stop()
+                data.toFile().deleteRecursively()
+                sockets.toFile().deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `stale endpoint and unsafe permissions never send a reopen`() =
+        runBlocking {
+            val data = Files.createTempDirectory("reopen-data")
+            val sockets = Path.of(System.getProperty("java.io.tmpdir"), "ro-${(100000..999999).random()}")
+            Files.createDirectories(sockets)
+            val (server, file) = createServer(data, sockets)
+            val pidPath = data.resolve("owner.pid")
+            Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+            val client = CliReopenClient(timeoutMillis = 300)
+            try {
+                server.start()
+                val endpoint = Json.decodeFromString<CliEndpoint>(Files.readString(file.getPath()))
+                assertTrue(client.readTrustedEndpoint(file.getPath()) != null)
+                file.write(endpoint.copy(pid = Long.MAX_VALUE))
+                assertEquals(null, client.readTrustedEndpoint(file.getPath()))
+                file.write(endpoint.copy(apiVersion = CLI_API_VERSION + 1))
+                assertEquals(null, client.readTrustedEndpoint(file.getPath()))
+                file.write(endpoint)
+                if (file
+                        .getPath()
+                        .fileSystem
+                        .supportedFileAttributeViews()
+                        .contains("posix")
+                ) {
+                    Files.setPosixFilePermissions(
+                        file.getPath(),
+                        setOf(
+                            PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_WRITE,
+                            PosixFilePermission.OTHERS_READ,
+                        ),
+                    )
+                    assertEquals(null, client.readTrustedEndpoint(file.getPath()))
+                }
+            } finally {
+                server.stop()
+                assertFalse(client.request(file.getPath(), pidPath))
+                data.toFile().deleteRecursively()
+                sockets.toFile().deleteRecursively()
+            }
+        }
+}

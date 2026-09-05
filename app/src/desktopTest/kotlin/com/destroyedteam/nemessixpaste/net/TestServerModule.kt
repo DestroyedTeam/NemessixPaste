@@ -11,7 +11,6 @@ import com.destroyedteam.nemessixpaste.net.routing.pairingV3Routing
 import com.destroyedteam.nemessixpaste.net.routing.syncRouting
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
-import com.destroyedteam.nemessixpaste.pairing.v3.WindowOpenSource
 import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
 import com.destroyedteam.nemessixpaste.secure.SecureStore
 import com.destroyedteam.nemessixpaste.sync.MarketingNearbyDeviceManager
@@ -72,7 +71,7 @@ class TestServerModule(
                     { appInstanceId ->
                         pairingProtocolV3Service?.hasActiveSession(appInstanceId) ?: false
                     },
-                    { pairingProtocolV3Service?.acceptanceWindow?.open(WindowOpenSource.REMOTE) ?: true },
+                    { pairingProtocolV3Service?.acceptanceWindow?.isLocked() != true },
                 )
                 pairingProtocolV3Service?.let { service ->
                     pairingV3Routing(

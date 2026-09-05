@@ -83,7 +83,7 @@ class DesktopShortKeysAction(
             actionLogMessage = "Open main window",
         ) {
             appWindowManager.saveCurrentActiveAppInfo()
-            appWindowManager.showMainWindow(WindowTrigger.SHORTCUT)
+            appWindowManager.requestManagementWindow(WindowTrigger.SHORTCUT)
         }
     }
 

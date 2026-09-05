@@ -67,6 +67,7 @@ import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.Settings
 import com.destroyedteam.nemessixpaste.ui.base.CustomTextField
+import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -432,8 +433,7 @@ internal fun SideSearchInputView(
             onClick = {
                 // Intentional navigation inside this app, not dismissal back to the paste target.
                 appWindowManager.hideSearchWindow()
-                navigationManager.navigateAndClearStack(Settings)
-                appWindowManager.showMainWindow(WindowTrigger.MENU)
+                navigationManager.openManagement(Settings, appWindowManager, WindowTrigger.MENU)
             },
             onFocus = { pasteSelectionViewModel.setFocusedElement(FocusedElement.COMMAND) },
         ) {

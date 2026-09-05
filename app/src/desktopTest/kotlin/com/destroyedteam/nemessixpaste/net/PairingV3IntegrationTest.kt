@@ -754,6 +754,41 @@ class PairingV3IntegrationTest {
         }
 
     @Test
+    fun testRemoteShowPairingCodeDoesNotOpenClosedAdmission() =
+        runBlocking {
+            val receiver = createInstance("remote-show-closed-a")
+            val requester = createInstance("remote-show-closed-b")
+            receiver.start()
+            requester.start()
+            assertFalse(receiver.pairingAcceptanceWindow.isOpen())
+            val before = receiver.pairingAcceptanceWindow.openUntil.value
+
+            assertIs<SuccessResult>(requester.syncClientApi.showPairingCode(urlFor(receiver)))
+
+            assertEquals(before, receiver.pairingAcceptanceWindow.openUntil.value)
+            assertFalse(receiver.pairingAcceptanceWindow.isOpen())
+            assertFalse(receiver.pairingAcceptanceWindow.locked.value)
+        }
+
+    @Test
+    fun testRemoteShowPairingCodeDoesNotExtendLocalDeadline() =
+        runBlocking {
+            val receiver = createInstance("remote-show-open-a")
+            val requester = createInstance("remote-show-open-b")
+            receiver.start()
+            requester.start()
+            receiver.pairingAcceptanceWindow.open(WindowOpenSource.LOCAL, 30.seconds)
+            val deadline = receiver.pairingAcceptanceWindow.openUntil.value
+
+            repeat(3) {
+                assertIs<SuccessResult>(requester.syncClientApi.showPairingCode(urlFor(receiver)))
+                assertEquals(deadline, receiver.pairingAcceptanceWindow.openUntil.value)
+            }
+            assertTrue(receiver.pairingAcceptanceWindow.isOpen())
+            assertFalse(receiver.pairingAcceptanceWindow.locked.value)
+        }
+
+    @Test
     fun testCumulativeProofFailuresLockTheAcceptanceWindow() =
         runBlocking {
             // A tiny budget so one wrong PIN spends it: proves handleProof's failure

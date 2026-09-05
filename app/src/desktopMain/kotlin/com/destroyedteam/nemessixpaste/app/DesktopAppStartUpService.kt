@@ -33,7 +33,7 @@ internal fun resolveMacLauncherPath(appPath: Path): Path {
     return contentsPath.resolve("MacOS").resolve(AppName)
 }
 
-internal fun windowsRunRegistryValue(executablePath: Path): String = "\"$executablePath\""
+internal fun windowsRunRegistryValue(executablePath: Path): String = "\"$executablePath\" --minimize"
 
 internal fun windowsRunRegistryValueNamesToRemove(): List<String> =
     listOf(LEGACY_APP_NAME, AppName).distinctBy { it.lowercase(Locale.ROOT) }

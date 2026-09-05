@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
-import com.destroyedteam.nemessixpaste.pairing.v3.PairingAcceptanceWindow
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingSessionState
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingSessionUiState
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingV3
@@ -26,21 +25,8 @@ import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun PairingV3AcceptanceWindowEffect(controller: PairingV3UiController = koinInject()) {
-    // Keep the acceptance window open for the whole time this screen is visible.
-    // open() only arms it for PairingAcceptanceWindow.DEFAULT_WINDOW_DURATION, so it
-    // is renewed well before expiry; otherwise incoming intents would be silently
-    // refused after the window lapsed while the screen was still on screen.
-    LaunchedEffect(controller) {
-        // First arm is a genuine local gesture (screen entered): it resets the
-        // proof-failure budget and clears any lock. Subsequent arms only renew the
-        // window; renewing must NOT reset the budget, or keeping this screen open
-        // would let an attacker's guess budget refill every half-window.
-        controller.openAcceptanceWindow()
-        while (true) {
-            delay(PairingAcceptanceWindow.DEFAULT_WINDOW_DURATION / 2)
-            controller.renewAcceptanceWindow()
-        }
-    }
+    // Rendering a legacy/remote token is not a LOCAL authorization gesture.
+    // The management pane opens admission explicitly; no composition keep-alive.
     DisposableEffect(controller) {
         onDispose {
             controller.closeAcceptanceWindow()

@@ -2,10 +2,12 @@ package com.destroyedteam.nemessixpaste.ui
 
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
+import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
 import com.destroyedteam.nemessixpaste.ui.settings.SettingsCategory
 
 fun getRouteName(dest: NavDestination): String? =
     when {
+        dest.hasRoute<ManagementSettings>() -> "management_settings"
         dest.hasRoute<About>() -> About.NAME
         dest.hasRoute<ChangeLog>() -> ChangeLog.NAME
         dest.hasRoute<DeviceDetail>() -> DeviceDetail.NAME
@@ -32,6 +34,7 @@ fun getRouteName(dest: NavDestination): String? =
 
 fun getRootRouteName(dest: NavDestination): String? =
     when {
+        dest.hasRoute<ManagementSettings>() -> "management_settings"
         dest.hasRoute<About>() -> About.NAME
         dest.hasRoute<ChangeLog>() -> ChangeLog.NAME
         dest.hasRoute<DeviceDetail>() -> Devices.NAME
@@ -56,11 +59,10 @@ fun getRootRouteName(dest: NavDestination): String? =
         else -> null
     }
 
-internal fun isSettingsWorkspaceRoute(rootRouteName: String?): Boolean = rootRouteName == Settings.NAME
-
 internal fun settingsWorkspaceCategory(routeName: String?): SettingsCategory? =
     when (routeName) {
-        Settings.NAME, PasteboardSettings.NAME -> SettingsCategory.CLIPBOARD
+        Settings.NAME -> SettingsCategory.GENERAL
+        PasteboardSettings.NAME -> SettingsCategory.CLIPBOARD
         AppearanceSettings.NAME -> SettingsCategory.APPEARANCE
         NetworkSettings.NAME -> SettingsCategory.SYNC_NETWORK
         StorageSettings.NAME -> SettingsCategory.PRIVACY_STORAGE

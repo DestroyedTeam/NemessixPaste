@@ -84,7 +84,7 @@ class DesktopAppSize(
         val SETTINGS_WINDOW_SIZE = DpSize(width = 1100.dp, height = 760.dp)
         private val WINDOWS_SETTINGS_WINDOW_SIZE = DpSize(width = 1160.dp, height = 760.dp)
         private val LINUX_SETTINGS_WINDOW_SIZE = DpSize(width = 1080.dp, height = 760.dp)
-        val SETTINGS_MIN_WINDOW_SIZE = DpSize(width = 680.dp, height = 560.dp)
+        val SETTINGS_MIN_WINDOW_SIZE = DpSize(width = 620.dp, height = 560.dp)
         val SETTINGS_TITLE_BAR_HEIGHT: Dp = 52.dp
 
         /**
@@ -298,7 +298,7 @@ class DesktopAppSize(
     override fun getMainWindowState(): WindowState =
         WindowState(
             isMinimized = false,
-            size = getClampedMainWindowSize(),
+            size = getClampedSettingsWindowSize(),
             position = WindowPosition(Alignment.Center),
         )
 

@@ -110,6 +110,14 @@ class CliServer(
 
     private var socketPath: Path? = null
 
+    // Registered only after the lock-owning GUI initialized its window manager.
+    // A headless daemon deliberately leaves this absent and refuses UI requests.
+    @Volatile private var uiReopenHandler: (() -> Unit)? = null
+
+    fun registerUiReopenHandler(handler: () -> Unit) {
+        uiReopenHandler = handler
+    }
+
     /**
      * Starts the CLI server. On failure the partially created resources are
      * cleaned up and the failure is rethrown: callers decide whether a missing
@@ -171,6 +179,7 @@ class CliServer(
     }
 
     private fun cleanup() {
+        uiReopenHandler = null
         cliEndpointFile.delete()
         runCatching { server?.stop() }
         server = null
@@ -198,6 +207,22 @@ class CliServer(
             }
         }
         routing {
+            post("/cli/ui/reopen") {
+                if (call.request.headers[CLI_REOPEN_INSTANCE_HEADER] != appInfo.appInstanceId ||
+                    call.request.headers[CLI_REOPEN_PID_HEADER] != ProcessHandle.current().pid().toString()
+                ) {
+                    call.respond(HttpStatusCode.Conflict, CliMessageDto("Instance does not match."))
+                    return@post
+                }
+                val handler = uiReopenHandler
+                if (handler == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("Interactive UI is unavailable."))
+                    return@post
+                }
+                handler()
+                // This acknowledges queueing, not native window focus or paint completion.
+                call.respond(HttpStatusCode.Accepted, CliReopenResponse(appInfo.appInstanceId))
+            }
             cliRouting(
                 appInfo = appInfo,
                 cliPairingService = cliPairingService,

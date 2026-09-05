@@ -10,7 +10,7 @@ class WindowsAppStartUpServiceTest {
     @Test
     fun `quotes the executable path stored in the Run registry key`() {
         assertEquals(
-            "\"C:\\Program Files\\NemessixPaste\\bin\\NemessixPaste.exe\"",
+            "\"C:\\Program Files\\NemessixPaste\\bin\\NemessixPaste.exe\" --minimize",
             windowsRunRegistryValue(
                 "C:\\Program Files\\NemessixPaste\\bin\\NemessixPaste.exe".toPath(),
             ),

@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.Route
 import com.destroyedteam.nemessixpaste.ui.Settings
 import com.destroyedteam.nemessixpaste.ui.ShortcutKeys
+import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.launch
@@ -37,8 +38,7 @@ class MenuHelper(
     fun triggerPortableUpdate() {
         windowsZipUpdater.startDownload()
         mainCoroutineDispatcher.launch(CoroutineName("Open changelog for update")) {
-            navigationManager.navigateAndClearStack(ChangeLog)
-            appWindowManager.showMainWindow(WindowTrigger.MENU)
+            navigationManager.openManagement(ChangeLog, appWindowManager, WindowTrigger.MENU)
         }
     }
 
@@ -142,8 +142,7 @@ class MenuHelper(
         )
 
     private fun trayMenuAction(route: Route) {
-        navigationManager.navigateAndClearStack(route)
-        appWindowManager.showMainWindow(WindowTrigger.MENU)
+        navigationManager.openManagement(route, appWindowManager, WindowTrigger.MENU)
     }
 }
 

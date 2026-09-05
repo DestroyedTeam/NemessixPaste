@@ -22,6 +22,7 @@ import com.destroyedteam.nemessixpaste.module.ModuleDownloadState
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.OCR
+import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
@@ -185,15 +186,13 @@ class DesktopOCRModule(
             val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
             val ocrLanguageList = splitOcrLanguages(ocrLanguage)
             if (ocrLanguageList.isEmpty()) {
-                navigateManager.navigate(OCR)
-                appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+                navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
                 return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
             } else {
                 val existLanguages = existLanguages(ocrLanguageList)
                 if (existLanguages.isEmpty()) {
                     updateOrCreateApi("")
-                    navigateManager.navigate(OCR)
-                    appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+                    navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
                     return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
                 } else if (existLanguages.size != ocrLanguageList.size || api == null) {
                     val newOcrLanguages = existLanguages.joinToString("+")

@@ -1,97 +1,33 @@
 package com.destroyedteam.nemessixpaste.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.ui.devices.DeviceScopeFactory
 import com.destroyedteam.nemessixpaste.ui.devices.NetworkWarningDialogHost
-import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.management.ManagementWorkspace
 import org.koin.compose.koinInject
 
 @Composable
-fun NemessixPasteMainWindowContent(isSettingsWorkspace: Boolean) {
-    val screenProvider = koinInject<DesktopScreenProvider>()
-
-    val appSizeValue = LocalDesktopAppSizeValueState.current
-
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Box(
-            modifier =
-                Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (isSettingsWorkspace) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .background(AppUIColors.appBackground),
-                ) {
-                    screenProvider.screen()
-                }
-            } else {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxSize(),
-                ) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .width(appSizeValue.mainMenuSize.width)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.surfaceContainer),
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.TopCenter,
-                        ) {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(appSizeValue.windowDecorationHeight)
-                                        .offset(y = -appSizeValue.windowDecorationHeight)
-                                        .background(MaterialTheme.colorScheme.surfaceContainer),
-                            ) {}
-
-                            MainMenuView()
-                        }
-                    }
-                    Box(
-                        modifier =
-                            Modifier
-                                .width(appSizeValue.mainContentSize.width)
-                                .fillMaxHeight()
-                                .background(AppUIColors.appBackground),
-                    ) {
-                        WindowDecoration()
-                        screenProvider.screen()
-                    }
-                }
-            }
+fun NemessixPasteMainWindowContent() {
+    val screens = koinInject<DesktopScreenProvider>()
+    val sync = koinInject<SyncManager>()
+    val scopes = koinInject<DeviceScopeFactory>()
+    val unverified by sync.unverifiedSyncRuntimeInfo.collectAsState()
+    val visible = LocalMainWindowInfoState.current.show
+    Box(Modifier.fillMaxSize()) {
+        ManagementWorkspace { screens.screen() }
+        // One host covers every route. Legacy/V3 verification keeps the existing explicit
+        // invocation and real protocol; it is never duplicated inside a device row.
+        if (visible) {
+            unverified?.let { runtime -> remember(runtime) { scopes.createDeviceScope(runtime) }.TrustDeviceView() }
+            NotificationHost()
+            screens.TokenView()
+            screens.DragTargetView()
+            NetworkWarningDialogHost()
+            UpdateDialogHost()
         }
-
-        NotificationHost()
-
-        screenProvider.TokenView()
-
-        screenProvider.DragTargetView()
-
-        NetworkWarningDialogHost()
-
-        UpdateDialogHost()
     }
 }

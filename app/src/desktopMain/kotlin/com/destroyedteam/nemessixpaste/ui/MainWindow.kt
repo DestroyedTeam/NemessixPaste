@@ -1,56 +1,27 @@
 package com.destroyedteam.nemessixpaste.ui
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
-import androidx.compose.material3.TooltipAnchorPosition
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults.rememberTooltipPositionProvider
-import androidx.compose.material3.rememberTooltipState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPosition
-import androidx.navigation.compose.currentBackStackEntryAsState
-import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Close
-import com.composables.icons.materialsymbols.rounded.Push_pin
-import com.composables.icons.materialsymbols.roundedfilled.Push_pin
+import androidx.compose.ui.window.WindowPlacement
 import com.destroyedteam.nemessixpaste.app.DesktopAppLaunchState
 import com.destroyedteam.nemessixpaste.app.DesktopAppSize
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.cli.CliSymlinkService
 import com.destroyedteam.nemessixpaste.cli.CliSymlinkState
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
@@ -58,281 +29,160 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.windows.api.Dwmapi
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.MainWindowContext
-import com.destroyedteam.nemessixpaste.ui.base.GeneralIconButton
+import com.destroyedteam.nemessixpaste.ui.management.*
 import com.destroyedteam.nemessixpaste.ui.settings.GrantAccessibilityDialog
 import com.destroyedteam.nemessixpaste.ui.settings.InstallCliDialog
-import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.large2X
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny2XRoundedCornerShape
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.WinDef
 import org.koin.compose.koinInject
+import java.awt.Desktop
 import java.awt.Dimension
+import java.awt.desktop.AppReopenedListener
 import kotlin.math.roundToInt
 
-// Horizontal space reserved on macOS for the system traffic light buttons.
-private val MAC_TRAFFIC_LIGHT_INSET = 78.dp
-
-// Width of the custom close button hot zone on Windows/Linux.
-private val CLOSE_BUTTON_WIDTH = 48.dp
-
+/** A single resizable management window, independent of route and reveal count. */
 @Composable
 fun MainWindow(windowIcon: Painter?) {
-    val appLaunchState = koinInject<DesktopAppLaunchState>()
+    val launch = koinInject<DesktopAppLaunchState>()
     val appSize = koinInject<DesktopAppSize>()
-    val appWindowManager = koinInject<DesktopAppWindowManager>()
-    val configManager = koinInject<DesktopConfigManager>()
-    val copywriter = koinInject<GlobalCopywriter>()
+    val windows = koinInject<DesktopAppWindowManager>()
+    val screens = koinInject<DesktopScreenProvider>()
+    val configs = koinInject<DesktopConfigManager>()
+    val text = koinInject<GlobalCopywriter>()
     val platform = koinInject<Platform>()
-
-    val navController = LocalNavHostController.current
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val rootRouteName = backStackEntry?.destination?.let(::getRootRouteName)
-    val isSettingsWorkspace = isSettingsWorkspaceRoute(rootRouteName)
-
-    val alwaysOnTop by appWindowManager.alwaysOnTopMainWindow.collectAsState()
-    val mainWindowInfo by appWindowManager.mainWindowInfo.collectAsState()
-
-    val pushpinPadding by remember {
-        mutableStateOf(appSize.getPinPushEndPadding())
-    }
-
-    val appSizeValue = LocalDesktopAppSizeValueState.current
-
-    val config by configManager.config.collectAsState()
-
-    val isMacos = remember { platform.isMacos() }
-    val isWindows = remember { platform.isWindows() }
-    var accessibilityPromptDismissed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isSettingsWorkspace, mainWindowInfo.show, mainWindowInfo.presentationId) {
-        if (mainWindowInfo.show) {
-            mainWindowInfo.state.size =
-                if (isSettingsWorkspace) {
-                    appSize.getClampedSettingsWindowSize()
-                } else {
-                    appSize.getClampedMainWindowSize()
-                }
-            mainWindowInfo.state.position = WindowPosition(Alignment.Center)
+    val info by windows.mainWindowInfo.collectAsState()
+    val alwaysOnTop by windows.alwaysOnTopMainWindow.collectAsState()
+    val config by configs.config.collectAsState()
+    val isMac = platform.isMacos()
+    val target =
+        when {
+            isMac -> "macos"
+            platform.isWindows() -> "windows"
+            else -> "linux-generic"
         }
-    }
-
+    var permissionDismissed by remember { mutableStateOf(false) }
+    // Initial geometry is allocated once by DesktopAppSize. Routes, hotkeys and reopening
+    // must never resize/recenter an existing window or undo its maximized placement.
     Window(
-        onCloseRequest = {
-            appWindowManager.hideMainWindow()
-        },
-        visible = mainWindowInfo.show,
-        state = mainWindowInfo.state,
-        title = appWindowManager.mainWindowTitle,
+        onCloseRequest = windows::hideMainWindow,
+        visible = info.show,
+        state = info.state,
+        title = windows.mainWindowTitle,
         icon = windowIcon,
         alwaysOnTop = alwaysOnTop,
-        resizable = isSettingsWorkspace,
-        // Keep native decoration on macOS so the system can draw the traffic lights;
-        // Windows/Linux paint the whole title bar themselves.
-        undecorated = !isMacos,
+        resizable = true,
+        undecorated = !isMac,
     ) {
-        DisposableEffect(Unit) {
-            // Set window reference for manager
-            appWindowManager.mainComposeWindow = window
-
-            when {
-                isMacos -> {
-                    // JBR / Apple JDK client properties:
-                    // - fullWindowContent: extend Compose content into the title bar
-                    // - transparentTitleBar: make the system title bar background transparent
-                    // - windowTitleVisible: hide the system-drawn title text
-                    window.rootPane.apply {
-                        putClientProperty("apple.awt.fullWindowContent", true)
-                        putClientProperty("apple.awt.transparentTitleBar", true)
-                        putClientProperty("apple.awt.windowTitleVisible", false)
-                    }
+        DisposableEffect(window) {
+            windows.mainComposeWindow = window
+            windows.managementReopenHandler =
+                { trigger -> screens.reopenManagement { windows.showMainWindow(trigger) } }
+            if (isMac) {
+                window.rootPane.apply {
+                    putClientProperty("apple.awt.fullWindowContent", true)
+                    putClientProperty("apple.awt.transparentTitleBar", true)
+                    putClientProperty("apple.awt.windowTitleVisible", false)
                 }
-                isWindows -> {
-                    // Apply rounded corners on Windows (Win11 Build 22000+, silently ignored on older versions)
-                    applyWindowsRoundedCorners(window)
-                }
+            } else if (platform.isWindows()) {
+                applyWindowsRoundedCorners(window)
             }
-
-            onDispose {
-                appWindowManager.mainComposeWindow = null
-            }
-        }
-
-        val settingsWindowSize =
-            remember(isSettingsWorkspace, mainWindowInfo.show) {
-                appSize.getClampedSettingsWindowSize()
-            }
-        DisposableEffect(window, isSettingsWorkspace, settingsWindowSize) {
+            val clamped = appSize.getClampedSettingsWindowSize()
             window.minimumSize =
-                if (isSettingsWorkspace) {
-                    Dimension(
-                        minOf(
-                            DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.width,
-                            settingsWindowSize.width,
-                        ).value.roundToInt(),
-                        minOf(
-                            DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.height,
-                            settingsWindowSize.height,
-                        ).value.roundToInt(),
-                    )
-                } else {
-                    Dimension(0, 0)
-                }
-            onDispose {}
+                Dimension(
+                    minOf(DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.width, clamped.width).value.roundToInt(),
+                    minOf(DesktopAppSize.SETTINGS_MIN_WINDOW_SIZE.height, clamped.height).value.roundToInt(),
+                )
+            val desktop = if (isMac && Desktop.isDesktopSupported()) Desktop.getDesktop() else null
+            val reopened =
+                AppReopenedListener { screens.reopenManagement { windows.showMainWindow(WindowTrigger.SYSTEM) } }
+            val observesReopen = desktop?.isSupported(Desktop.Action.APP_EVENT_REOPENED) == true
+            if (observesReopen) desktop?.addAppEventListener(reopened)
+            onDispose {
+                if (observesReopen) desktop?.removeAppEventListener(reopened)
+                windows.managementReopenHandler = null
+                windows.mainComposeWindow = null
+            }
         }
-
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val titleBarHeight =
-                if (isSettingsWorkspace) {
-                    DesktopAppSize.SETTINGS_TITLE_BAR_HEIGHT
-                } else {
-                    appSizeValue.windowDecorationHeight
-                }
-            val titleBarOuterModifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(titleBarHeight)
-                    .background(AppUIColors.appBackground)
-
-            // Single Row layout for all platforms.
-            //   - macOS: pin only; padding(start) reserves space for the traffic lights.
-            //   - Windows/Linux: pin followed by a full-height close button on the right.
-            val titleBarContent: @Composable () -> Unit = {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (isSettingsWorkspace) {
-                        if (isMacos) {
-                            Text(
-                                text =
-                                    "${appWindowManager.mainWindowTitle} " +
-                                        copywriter.getText(Settings.NAME),
-                                modifier = Modifier.align(Alignment.Center),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        } else {
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .align(Alignment.CenterStart)
-                                        .padding(start = medium),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(medium),
-                            ) {
-                                windowIcon?.let { icon ->
-                                    Icon(
-                                        painter = icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(xxLarge),
-                                        tint = Color.Unspecified,
-                                    )
+        ManagementTheme(target) {
+            val palette = LocalManagementPalette.current
+            Column(Modifier.fillMaxSize().background(palette.window).testTag("management.window")) {
+                val title: @Composable () -> Unit = {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(if (isMac) 52.dp else 46.dp)
+                            .testTag("management.titlebar"),
+                    ) {
+                        Text(
+                            windows.mainWindowTitle,
+                            Modifier
+                                .align(if (isMac) Alignment.Center else Alignment.CenterStart)
+                                .padding(start = if (isMac) 0.dp else 16.dp),
+                            color = palette.text,
+                            fontSize = 13.sp,
+                        )
+                        if (!isMac) {
+                            Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
+                                ManagementWindowButton(
+                                    "minimize-management",
+                                    "minimize",
+                                    text.getText("management_minimize"),
+                                ) {
+                                    info.state.isMinimized =
+                                        true
                                 }
-                                Text(
-                                    text =
-                                        "${appWindowManager.mainWindowTitle} " +
-                                            copywriter.getText(Settings.NAME),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.labelLarge,
+                                ManagementWindowButton(
+                                    "zoom-management",
+                                    "maximize",
+                                    text.getText("management_maximize"),
+                                ) {
+                                    info.state.placement =
+                                        if (info.state.placement ==
+                                            WindowPlacement.Maximized
+                                        ) {
+                                            WindowPlacement.Floating
+                                        } else {
+                                            WindowPlacement.Maximized
+                                        }
+                                }
+                                ManagementWindowButton(
+                                    "hide-management",
+                                    "close",
+                                    text.getText("hide_window"),
+                                    windows::hideMainWindow,
                                 )
                             }
                         }
-
-                        HorizontalDivider(
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                        )
-                    }
-
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(start = if (isMacos) MAC_TRAFFIC_LIGHT_INSET else 0.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        if (!isSettingsWorkspace) {
-                            GeneralIconButton(
-                                modifier =
-                                    Modifier.padding(
-                                        top = medium,
-                                        end = pushpinPadding,
-                                    ),
-                                imageVector =
-                                    if (alwaysOnTop) {
-                                        MaterialSymbols.RoundedFilled.Push_pin
-                                    } else {
-                                        MaterialSymbols.Rounded.Push_pin
-                                    },
-                                desc = "always_on_top",
-                                colors =
-                                    IconButtonDefaults.iconButtonColors(
-                                        containerColor = Color.Transparent,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                buttonSize = xxLarge,
-                                iconSize = large2X,
-                                shape = tiny2XRoundedCornerShape,
-                                onClick = {
-                                    appWindowManager.switchAlwaysOnTopMainWindow()
-                                },
-                            )
-                        }
-
-                        if (!isMacos) {
-                            // Close is handled by the system traffic lights on macOS;
-                            // Windows/Linux paint their own close button at the top-right.
-                            TitleBarCloseButton(
-                                modifier =
-                                    Modifier
-                                        .width(CLOSE_BUTTON_WIDTH)
-                                        .fillMaxHeight(),
-                                onClick = { appWindowManager.hideMainWindow() },
-                            )
-                        }
+                        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = palette.border)
                     }
                 }
-            }
-
-            if (isMacos) {
-                // macOS already provides title bar dragging via the system frame.
-                Box(modifier = titleBarOuterModifier) { titleBarContent() }
-            } else {
-                // Windows/Linux: undecorated window, drag handled by Compose.
-                WindowDraggableArea {
-                    Box(modifier = titleBarOuterModifier) { titleBarContent() }
+                if (isMac) {
+                    title()
+                    DesktopMenuBar()
+                } else {
+                    WindowDraggableArea { title() }
                 }
-            }
-
-            if (isMacos) {
-                DesktopMenuBar()
-            }
-
-            MainWindowContext(mainWindowInfo) {
-                NemessixPasteMainWindowContent(isSettingsWorkspace)
-                val accessibilityDialogShowing =
-                    isMacos &&
-                        !isSettingsWorkspace &&
-                        config.showGrantAccessibility &&
-                        !appLaunchState.accessibilityPermissions &&
-                        !accessibilityPromptDismissed
-                if (accessibilityDialogShowing) {
-                    GrantAccessibilityDialog {
-                        accessibilityPromptDismissed = true
-                        configManager.updateConfig("showGrantAccessibility", false)
-                    }
-                } else if (isMacos && config.showInstallCliPrompt) {
-                    // One-time offer to install the `nemessixpaste` terminal
-                    // command (D6 PATH integration; symlink state probed once
-                    // at app startup). Deferred while the accessibility
-                    // dialog is up so prompts never stack.
-                    val cliSymlinkService = koinInject<CliSymlinkService>()
-                    val cliSymlinkState by cliSymlinkService.state.collectAsState()
-                    if (cliSymlinkState == CliSymlinkState.NOT_INSTALLED) {
-                        InstallCliDialog {
-                            configManager.updateConfig("showInstallCliPrompt", false)
+                MainWindowContext(info) {
+                    NemessixPasteMainWindowContent()
+                    val permission =
+                        info.show &&
+                            isMac &&
+                            config.showGrantAccessibility &&
+                            !launch.accessibilityPermissions &&
+                            !permissionDismissed
+                    if (permission) {
+                        GrantAccessibilityDialog {
+                            permissionDismissed = true
+                            configs.updateConfig("showGrantAccessibility", false)
+                        }
+                    } else if (info.show && isMac && config.showInstallCliPrompt) {
+                        val cli = koinInject<CliSymlinkService>()
+                        val state by cli.state.collectAsState()
+                        if (state ==
+                            CliSymlinkState.NOT_INSTALLED
+                        ) {
+                            InstallCliDialog { configs.updateConfig("showInstallCliPrompt", false) }
                         }
                     }
                 }
@@ -341,72 +191,23 @@ fun MainWindow(windowIcon: Painter?) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TitleBarCloseButton(
-    modifier: Modifier,
+private fun ManagementWindowButton(
+    id: String,
+    icon: String,
+    label: String,
     onClick: () -> Unit,
 ) {
-    val copywriter = koinInject<GlobalCopywriter>()
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-
-    val containerColor by animateColorAsState(
-        targetValue =
-            if (isHovered) {
-                MaterialTheme.colorScheme.error
-            } else {
-                Color.Transparent
-            },
-        label = "closeButtonBackground",
-    )
-    val iconColor by animateColorAsState(
-        targetValue =
-            if (isHovered) {
-                MaterialTheme.colorScheme.onError
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-        label = "closeButtonTint",
-    )
-
-    val tooltipState = rememberTooltipState()
-    val positionProvider = rememberTooltipPositionProvider(TooltipAnchorPosition.Below)
-
-    // Layout modifiers (align/width/fillMaxHeight) must be on TooltipBox itself
-    // — TooltipBox is the actual child of the parent BoxScope, so ParentData
-    // like Alignment.TopEnd has to attach there to take effect. The inner Box
-    // then fills the slot TooltipBox lays out and owns hover/click visuals.
-    TooltipBox(
-        positionProvider = positionProvider,
-        tooltip = {
-            PlainTooltip {
-                Text(copywriter.getText("hide_window"))
-            }
-        },
-        state = tooltipState,
-        modifier = modifier,
+    Box(
+        Modifier
+            .width(44.dp)
+            .fillMaxHeight()
+            .testTag("window.$id")
+            .semantics { contentDescription = label }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .background(containerColor)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick,
-                    ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = MaterialSymbols.Rounded.Close,
-                contentDescription = copywriter.getText("hide_window"),
-                modifier = Modifier.size(large2X),
-                tint = iconColor,
-            )
-        }
+        ManagementIcon(icon, Modifier.size(16.dp), LocalManagementPalette.current.text)
     }
 }
 

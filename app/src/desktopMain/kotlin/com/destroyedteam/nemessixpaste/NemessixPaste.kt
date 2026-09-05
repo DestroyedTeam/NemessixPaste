@@ -23,8 +23,11 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.DesktopPidFileService
 import com.destroyedteam.nemessixpaste.app.ExitMode
 import com.destroyedteam.nemessixpaste.app.NativeMessagingHostService
+import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.bootstrap.DesktopBootstrap
 import com.destroyedteam.nemessixpaste.clean.CleanScheduler
+import com.destroyedteam.nemessixpaste.cli.CLI_ENDPOINT_FILE_NAME
+import com.destroyedteam.nemessixpaste.cli.CliReopenClient
 import com.destroyedteam.nemessixpaste.cli.CliServer
 import com.destroyedteam.nemessixpaste.cli.CliSymlinkService
 import com.destroyedteam.nemessixpaste.config.AppMetadataRepository
@@ -48,6 +51,7 @@ import com.destroyedteam.nemessixpaste.sync.PastePullService
 import com.destroyedteam.nemessixpaste.sync.QRCodeGenerator
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.task.TaskExecutor
+import com.destroyedteam.nemessixpaste.ui.DesktopScreenProvider
 import com.destroyedteam.nemessixpaste.ui.LocalAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalExitApplication
@@ -124,6 +128,8 @@ class NemessixPaste {
         private val logger: KLogger = KotlinLogging.logger {}
 
         var headless: Boolean = false
+
+        private var launchMinimized: Boolean = false
             private set
 
         private lateinit var module: DesktopModule
@@ -268,6 +274,11 @@ class NemessixPaste {
                         ioCoroutineDispatcher.launch { koin.get<CliSymlinkService>().refresh() }
 
                         appWindowManager.startWindowService()
+                        koin.get<CliServer>().registerUiReopenHandler {
+                            koin.get<DesktopScreenProvider>().reopenManagement {
+                                appWindowManager.showMainWindow(WindowTrigger.SYSTEM)
+                            }
+                        }
                         FileKit.init(appId = AppName)
                     }
 
@@ -285,9 +296,9 @@ class NemessixPaste {
                         jobs.awaitAll()
                     }
                 } else {
-                    // The GUI second instance keeps its historic silent exit(0); a
-                    // headless daemon must fail loudly with a non-zero code so that
-                    // service managers (systemd) and scripts can detect the conflict.
+                    // The lock loser never starts services. A GUI invocation asks the
+                    // owner's existing local-only CLI socket to queue a safe reopen.
+                    // Headless conflicts remain nonzero for service managers.
                     if (headless) {
                         val runningPid = readRunningPid()?.let { " (pid $it)" }.orEmpty()
                         System.err.println(
@@ -296,7 +307,28 @@ class NemessixPaste {
                         )
                         exitProcess(1)
                     }
-                    exitProcess(0)
+                    if (launchMinimized) exitProcess(0)
+                    val config = configManager.getCurrentConfig()
+                    val dataRoot =
+                        if (config.useDefaultStoragePath) {
+                            appPathProvider.pasteUserPath.toNioPath()
+                        } else {
+                            java.nio.file.Path
+                                .of(config.storagePath)
+                                .toAbsolutePath()
+                                .normalize()
+                        }
+                    val queued =
+                        CliReopenClient().request(
+                            dataRoot.resolve(CLI_ENDPOINT_FILE_NAME),
+                            appPathProvider.pasteUserPath.resolve(DesktopPidFileService.PID_FILE_NAME).toNioPath(),
+                        )
+                    if (!queued) {
+                        logger.warn {
+                            "Running instance could not queue a GUI reopen; no second services were started."
+                        }
+                    }
+                    exitProcess(if (queued) 0 else 1)
                 }
             }.onFailure { e ->
                 logger.error(e) { "Cannot start NemessixPaste" }
@@ -590,6 +622,7 @@ class NemessixPaste {
         @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
         @JvmStatic
         fun main(args: Array<String>) {
+            launchMinimized = args.contains("--minimize")
             headless = args.contains("--headless") || java.awt.GraphicsEnvironment.isHeadless()
             runCatching {
                 DesktopBootstrap.preClassLoad(
@@ -650,7 +683,7 @@ class NemessixPaste {
                         LocalNavHostController provides navController,
                     ) {
                         DesktopTheme {
-                            NemessixPasteWindows(exiting)
+                            NemessixPasteWindows(exiting, launchMinimized)
                         }
                     }
                 }
