@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 release_files=(
+    .github/workflows/build-preview.yml
+    scripts/preview-package.py
     .github/workflows/build-release.yml
     .github/workflows/publish-release.yml
     .github/workflows/msstore-publish.yml

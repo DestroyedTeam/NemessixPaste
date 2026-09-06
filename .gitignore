@@ -45,3 +45,6 @@ skills-lock.json
 
 # CLI release binaries staged for packaging (P3)
 /cli/dist/
+
+# Python packaging helper caches
+__pycache__/

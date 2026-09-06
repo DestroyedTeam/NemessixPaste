@@ -375,16 +375,22 @@ val stagePackagedResources =
 
 // jpackage copies resource files without preserving their POSIX execute bit,
 // even though both the CLI dist and Compose's staging directory retain 0755.
-// Restore it in the app image before DMG packaging or local signing consumes it.
+// Restore it in the app image before archiving, installer packaging or signing.
 tasks.matching { it.name in setOf("createDistributable", "createReleaseDistributable") }.configureEach {
     doLast {
-        if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+        val os = DefaultNativePlatform.getCurrentOperatingSystem()
+        if (os.isMacOsX || os.isLinux) {
             val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
+            val resourcePath =
+                if (os.isMacOsX) {
+                    "NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli"
+                } else {
+                    "NemessixPaste/lib/app/resources/bin/nemessixpaste-cli"
+                }
             val binary =
                 layout.buildDirectory
-                    .file(
-                        "compose/binaries/$buildType/app/NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli",
-                    ).get()
+                    .file("compose/binaries/$buildType/app/$resourcePath")
+                    .get()
                     .asFile
             check(binary.isFile && binary.setExecutable(true, false)) { "Cannot make packaged CLI executable: $binary" }
         }
@@ -983,49 +989,39 @@ fun currentOpenSslTarget(): String? {
     }
 }
 
-// Compose's macOS `createDistributable` consumes the jlink image under
-// build/compose/tmp/main/runtime. Conveyor already stages the same pinned
-// binary for release inputs, but the local Compose packaging path used by the
-// NemessixPaste installer does not. Add the library to the runtime image before
-// jpackage signs/copies it into Contents/runtime/Contents/Home/lib. Keeping this
-// as a final action of createRuntimeImage makes the library part of that task's
-// output snapshot rather than mutating another task's output afterward.
-if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
-    val packagedMacOpenSslLib =
-        layout.buildDirectory.file("compose/tmp/main/runtime/lib/libcrypto.3.dylib")
-    val packagedOpenSslLicense =
-        layout.buildDirectory.file("compose/tmp/main/runtime/legal/openssl/LICENSE.txt")
-    val openSslLicense = layout.projectDirectory.file("third-party/licenses/openssl/LICENSE.txt")
-    val currentMacOpenSslLib =
+// Native Compose packages must include the same pinned OpenSSL as Conveyor.
+// Mutate the runtime as the last action of its own task so the library/license
+// are snapshotted and jpackage subsequently copies them into the app image.
+tasks.matching { it.name in setOf("createRuntimeImage", "createReleaseRuntimeImage") }.configureEach {
+    val buildType = if (name == "createReleaseRuntimeImage") "main-release" else "main"
+    val libDirectory = if (DefaultNativePlatform.getCurrentOperatingSystem().isWindows) "bin" else "lib"
+    val currentOpenSslLib =
         providers.provider {
             devOpenSslLibFile
-                ?: throw GradleException(
-                    "openssl.yaml has no libcrypto binary for this macOS architecture " +
-                        "(os.arch=${System.getProperty("os.arch")})",
-                )
+                ?: throw GradleException("openssl.yaml has no libcrypto binary for this host architecture")
         }
+    val packagedOpenSslLib =
+        layout.buildDirectory.file(currentOpenSslLib.map { "compose/tmp/$buildType/runtime/$libDirectory/${it.name}" })
+    val openSslLicense = layout.projectDirectory.file("third-party/licenses/openssl/LICENSE.txt")
+    val packagedOpenSslLicense = layout.buildDirectory.file("compose/tmp/$buildType/runtime/legal/openssl/LICENSE.txt")
 
-    tasks.matching { it.name == "createRuntimeImage" }.configureEach {
-        dependsOn(prepareDevOpenSslLib)
-        inputs.file(currentMacOpenSslLib)
-        inputs.file(openSslLicense)
-        outputs.file(packagedMacOpenSslLib)
-        outputs.file(packagedOpenSslLicense)
+    dependsOn(prepareDevOpenSslLib)
+    inputs.file(currentOpenSslLib)
+    inputs.file(openSslLicense)
+    outputs.file(packagedOpenSslLib)
+    outputs.file(packagedOpenSslLicense)
 
-        doLast {
-            val sourceLib = currentMacOpenSslLib.get()
-            val destinationLib = packagedMacOpenSslLib.get().asFile
-            val destinationLicense = packagedOpenSslLicense.get().asFile
-
-            destinationLib.parentFile.mkdirs()
-            sourceLib.copyTo(destinationLib, overwrite = true)
-            if (sha256Hex(sourceLib) != sha256Hex(destinationLib)) {
-                throw GradleException("Packaged macOS libcrypto does not match its pinned staged input")
-            }
-
-            destinationLicense.parentFile.mkdirs()
-            openSslLicense.asFile.copyTo(destinationLicense, overwrite = true)
+    doLast {
+        val sourceLib = currentOpenSslLib.get()
+        val destinationLib = packagedOpenSslLib.get().asFile
+        val destinationLicense = packagedOpenSslLicense.get().asFile
+        destinationLib.parentFile.mkdirs()
+        sourceLib.copyTo(destinationLib, overwrite = true)
+        check(sha256Hex(sourceLib) == sha256Hex(destinationLib)) {
+            "Packaged libcrypto does not match its pinned staged input"
         }
+        destinationLicense.parentFile.mkdirs()
+        openSslLicense.asFile.copyTo(destinationLicense, overwrite = true)
     }
 }
 

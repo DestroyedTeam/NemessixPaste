@@ -1,0 +1,118 @@
+name: Private native preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_tag:
+        description: Versioned private preview tag (no automatic publication)
+        required: true
+        default: v2.2.0-preview.1
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-preview.yml'
+      - 'scripts/preview-package.py'
+      - 'scripts/tests/test_preview_package.py'
+      - 'app/build.gradle.kts'
+      - 'app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/**'
+      - 'app/jbr.yaml'
+      - 'app/openssl.yaml'
+
+# Packages stay in this private repository. No upstream bucket/store, signing
+# secret, rolling tag deletion or automatic update-channel publication.
+permissions:
+  contents: read
+
+concurrency:
+  group: private-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            os: windows-2022
+          - target: linux-x64
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v2.2.0-preview.1' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare packaging tools
+        run: python -m pip install PyYAML==6.0.3
+      - name: Verify packaging contracts
+        run: |
+          python scripts/check-product-identity.py
+          bash .github/scripts/check-fork-release-isolation.sh
+          python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
+      - name: Cache pinned JBR archive
+        uses: actions/cache@v5
+        with:
+          path: app/jbr/*.tar.gz
+          key: preview-jbr-${{ matrix.target }}-${{ hashFiles('app/jbr.yaml') }}
+      - name: Verify and select pinned JetBrains Runtime
+        run: python scripts/preview-package.py prepare --target '${{ matrix.target }}' --tag "$PREVIEW_INPUT"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Cache native toolchains
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: preview-konan-${{ matrix.target }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: preview-konan-${{ matrix.target }}-
+      - name: Linux runtime and build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth
+      - name: Format before build
+        run: |
+          ./gradlew ktlintFormat --no-daemon
+          git diff --exit-code -- '*.kt' '*.kts'
+      - name: Native host tests including integration tier
+        run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --no-daemon --max-workers=2
+      - name: Build unsigned portable application
+        run: ./gradlew :app:createDistributable -PappEnv=BETA "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+      - name: Validate native payload and headless lifecycle
+        run: python scripts/preview-package.py smoke --target '${{ matrix.target }}'
+      - name: Linux graphical startup smoke (X11 virtual display, not full desktop acceptance)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
+      - name: Windows graphical startup smoke (not interactive acceptance)
+        if: runner.os == 'Windows'
+        run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
+      - name: Archive verified application and SHA-256 manifest
+        run: python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG"
+      - name: Upload private preview packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            build/preview/NemessixPaste-*
+            build/preview/*-smoke.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload test reports and synthetic smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-diagnostics-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            **/build/reports/tests/
+            build/preview/*-process.log
+            build/preview/*-smoke.json
+            build/preview/*-home/**/logs/*.log
+            app/build/compose/logs/
+          retention-days: 7

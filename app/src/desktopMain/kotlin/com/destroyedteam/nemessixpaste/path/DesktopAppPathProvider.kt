@@ -190,7 +190,7 @@ class WindowsAppPathProvider : AppPathProvider {
         throw IllegalStateException("Could not find app path")
     }
 
-    private fun getAppExePath(): Path = getAppJarPath().noOptionParent.resolve("bin").normalized()
+    private fun getAppExePath(): Path = resolveWindowsRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path =
         resolveNemessixPasteUserDataDirectory(
@@ -271,6 +271,12 @@ internal fun resolveMacosRuntimeLibraryPath(javaHome: String): Path =
         .resolve("lib")
         .normalized()
 
+// Compose and Conveyor place resources differently. Native dependencies belong
+// to the running JVM, not to a path guessed from the resource directory.
+internal fun resolveWindowsRuntimeLibraryPath(javaHome: String): Path = javaHome.toPath().resolve("bin").normalized()
+
+internal fun resolveLinuxRuntimeLibraryPath(javaHome: String): Path = javaHome.toPath().resolve("lib").normalized()
+
 class LinuxAppPathProvider : AppPathProvider {
 
     companion object {
@@ -303,12 +309,7 @@ class LinuxAppPathProvider : AppPathProvider {
         throw IllegalStateException("Could not find app path")
     }
 
-    private fun getAppExePath(): Path =
-        getAppJarPath()
-            .noOptionParent
-            .resolve("runtime")
-            .resolve("lib")
-            .normalized()
+    private fun getAppExePath(): Path = resolveLinuxRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path =
         resolveNemessixPasteUserDataDirectory(
