@@ -7,7 +7,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOW = json.loads((ROOT / "scripts/identity-compatibility-allowlist.json").read_text())
+ALLOW = json.loads((ROOT / "scripts/identity-compatibility-allowlist.json").read_text(encoding="utf-8"))
 errors = []
 sources = ("app/src/", "core/src/", "shared/src/", "shared-ui/src/", "cli/src/", "e2e/src/", "web/src/")
 files = subprocess.check_output(
@@ -21,7 +21,7 @@ for name in sorted(set(files)):
         errors.append(f"upstream source/resource path: {name}")
     if path.suffix not in (".kt", ".swift", ".ts", ".tsx", ".properties"):
         continue
-    for number, line in enumerate(path.read_text().splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if re.match(r"\s*(package|import)\s+com\.crosspaste\b", line):
             errors.append(f"upstream namespace: {name}:{number}")
         if re.search("crosspaste", line, re.I) and line.strip() not in ALLOW.get(name, []):
@@ -34,7 +34,7 @@ checks = {
     "UPSTREAM_NOTICES.md": "Copyright © 2024 Compile Future",
 }
 for name, required in checks.items():
-    if required not in (ROOT / name).read_text():
+    if required not in (ROOT / name).read_text(encoding="utf-8"):
         errors.append(f"missing identity/license invariant: {name}: {required}")
 for directory in ("app/src/desktopMain/resources/legal", "web/public/legal"):
     if (ROOT / directory / "LICENSE.txt").read_bytes() != (ROOT / "LICENSE").read_bytes():

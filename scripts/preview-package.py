@@ -25,7 +25,7 @@ def digest(path, algorithm="sha256"):
 
 
 def validate_tag(tag):
-    version = re.search(r"^version=(.+)$", (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text(), re.M)[1]
+    version = re.search(r"^version=(.+)$", (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text(encoding="utf-8"), re.M)[1]
     if not re.fullmatch(rf"v{re.escape(version)}-preview\.[1-9][0-9]*", tag):
         raise ValueError(f"Expected v{version}-preview.N, got {tag!r}")
     return version
@@ -33,7 +33,7 @@ def validate_tag(tag):
 
 def prepare(target, tag):
     version = validate_tag(tag)
-    entry = yaml.safe_load((ROOT / "app/jbr.yaml").read_text())["jbr"][TARGETS[target][0]]
+    entry = yaml.safe_load((ROOT / "app/jbr.yaml").read_text(encoding="utf-8"))["jbr"][TARGETS[target][0]]
     cache = ROOT / "app/jbr"
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / entry["url"].rsplit("/", 1)[1]
@@ -69,7 +69,7 @@ def layout(image, target):
     windows = target.startswith("windows-")
     resources = image / ("app/resources" if windows else "lib/app/resources")
     runtime = image / ("runtime" if windows else "lib/runtime")
-    entry = yaml.safe_load((ROOT / "app/openssl.yaml").read_text())["openssl"]["targets"][target]
+    entry = yaml.safe_load((ROOT / "app/openssl.yaml").read_text(encoding="utf-8"))["openssl"]["targets"][target]
     return {
         "launcher": image / ("NemessixPaste.exe" if windows else "bin/NemessixPaste"),
         "cli": resources / "bin" / ("nemessixpaste-cli.exe" if windows else "nemessixpaste-cli"),
@@ -84,7 +84,7 @@ def verify(image, target):
     for name, path in paths.items():
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Missing packaged {name}: {path}")
-    pin = yaml.safe_load((ROOT / "app/openssl.yaml").read_text())["openssl"]["targets"][target]
+    pin = yaml.safe_load((ROOT / "app/openssl.yaml").read_text(encoding="utf-8"))["openssl"]["targets"][target]
     if digest(paths["crypto"]) != pin["sha256"]:
         raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
@@ -144,7 +144,7 @@ def smoke(image, target, output, gui=False):
                 raise RuntimeError("Packaged app exited after startup")
             app_logs = list(data.glob("logs/*.log"))
             for path in app_logs:
-                content = path.read_text(errors="replace")
+                content = path.read_text(encoding="utf-8", errors="replace")
                 if re.search(r"UnsatisfiedLinkError|NoClassDefFoundError|Could not initialize class|OpenSSL libcrypto unavailable|Failed to create.*OpenSSL", content):
                     raise RuntimeError(f"Native/runtime dependency failure in {path.name}")
             report["passed"] = True

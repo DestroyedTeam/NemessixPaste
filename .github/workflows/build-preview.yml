@@ -43,6 +43,7 @@ jobs:
       run:
         shell: bash
     env:
+      PYTHONUTF8: "1"
       PREVIEW_INPUT: ${{ inputs.preview_tag || 'v2.2.0-preview.1' }}
     steps:
       - uses: actions/checkout@v6
