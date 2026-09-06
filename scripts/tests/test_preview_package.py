@@ -11,6 +11,27 @@ SPEC.loader.exec_module(preview)
 
 
 class PreviewPackageTest(unittest.TestCase):
+    def test_smoke_keeps_macos_keychain_home_but_isolates_application_data(self):
+        with patch.dict(preview.os.environ, {"HOME": "/runner-home"}, clear=True):
+            for target in preview.TARGETS:
+                env = preview.smoke_environment(target, Path("isolated home"), Path("isolated data"))
+                self.assertEqual('-Duser.home="isolated home"', env["JAVA_TOOL_OPTIONS"])
+                self.assertEqual("isolated data", env["NEMESSIXPASTE_USER_DATA_DIR"])
+                self.assertEqual("/runner-home" if target.startswith("macos-") else "isolated home", env["HOME"])
+            self.assertEqual({"HOME": "/runner-home"}, dict(preview.os.environ))
+
+    def test_macos_smoke_refuses_personal_and_self_hosted_keychains(self):
+        for env in ({}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+            with patch.dict(preview.os.environ, env, clear=True), patch.object(preview.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "personal Keychain"):
+                    preview.require_disposable_macos_runner()
+                run.assert_not_called()
+
+    def test_disposable_macos_keychain_preflight_is_read_only(self):
+        with patch.dict(preview.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), patch.object(preview.subprocess, "run") as run:
+            preview.require_disposable_macos_runner()
+        run.assert_called_once_with(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
+
     def test_versioned_preview_tag_only(self):
         self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.1"))
         self.assertEqual("v0.0.1-preview.1", preview.default_tag())

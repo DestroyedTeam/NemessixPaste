@@ -16,8 +16,9 @@
 - 增加 macOS arm64 原生预览包，继续使用证书免费的 ad-hoc 签名，不引入 Developer ID 或付费签名流程。
 - macOS CI 明确选择镜像内的 Xcode 26.3，避免默认 Xcode 16.4 的旧 SDK 无法编译 `NSGlassEffectView`；保留旧系统的 `NSVisualEffectView` 运行时回退，不改界面效果。
 - macOS 的构建清单放在签名 `.app` 外，避免破坏资源封印；打包后还原 SHA-256 已验证、已有 linker ad-hoc 签名的 OpenSSL，仅签署最外层包并递归验证。安装器也保留内嵌组件字节，不做依赖 OS 版本的去签名归一化；三端均要求库与固定输入的 SHA-256 完全一致。
+- macOS 冒烟仅允许一次性的 GitHub-hosted runner；Java 与 CLI 仍使用隔离数据根，但保留 runner 的 OS `HOME`，避免 Security.framework 因虚假 HOME 找不到默认钥匙串而等待不可见的系统对话框。只读检查默认钥匙串，不创建、解锁、修改钥匙串或其授权；本机不运行这套会产生测试凭据的冒烟程序。
 
 ## 验证边界
-- 定向桌面测试 59 项通过，打包契约测试 8 项通过；完整原生流水线结果以对应提交的 GitHub Actions 为准。
+- 定向桌面测试 59 项通过，打包契约测试 11 项、macOS 版本/签名契约测试 5 项通过；完整原生流水线结果以对应提交的 GitHub Actions 为准。
 - 真实生产组件通过同场景 en → zh → en 切换和配对锁定保持测试；场景图在 `app/build/reports/management-scenes/connections-*.png`，这些是隔离组件诊断，不是原生 OS 全平台交互验收。
 - Windows ARM64 Parallels 的待验收问题仍由 issue #6 跟踪；Linux Wayland/其他发行版以及公网配对/中继不属于本次已验证范围。

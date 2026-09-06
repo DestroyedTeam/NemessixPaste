@@ -138,21 +138,40 @@ def verify(image, target):
     return paths
 
 
+def smoke_environment(target, home, data):
+    env = dict(os.environ)
+    env["JAVA_TOOL_OPTIONS"] = f'-Duser.home="{home}"'
+    env["NEMESSIXPASTE_USER_DATA_DIR"] = str(data)
+    # macOS Security resolves its default Keychain through the OS HOME. A fake
+    # HOME has no default Keychain and SecItemAdd can wait for an invisible UI.
+    # Keep only the runner's OS HOME; Java and CLI data roots stay isolated.
+    if not target.startswith("macos-"):
+        env["HOME"] = str(home)
+    env["NO_COLOR"] = "1"
+    return env
+
+
+def require_disposable_macos_runner():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("macOS smoke requires a disposable GitHub-hosted runner; it must not create test credentials in a personal Keychain")
+    # Read-only preflight. Do not create/unlock a Keychain or alter its search
+    # list, ACL, default or certificates to make this gate pass.
+    subprocess.run(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
+
+
 def smoke(image, target, output, gui=False):
     """Run only with a fresh test home. GUI smoke != interactive UX acceptance."""
+    if target.startswith("macos-"):
+        require_disposable_macos_runner()
     paths = verify(image, target)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     home = output / ("gui-home" if gui else "headless-home")
     home.mkdir(exist_ok=False)
     data = home / ("Library/Application Support/NemessixPaste" if target.startswith("macos-") else ".nemessixpaste" if target.startswith("windows-") else ".local/share/.nemessixpaste")
-    env = dict(os.environ)
     # Both app path providers use user.home. CLI gets an explicit matching root;
     # it must never auto-start or accidentally hit another installed instance.
-    env["JAVA_TOOL_OPTIONS"] = f'-Duser.home="{home}"'
-    env["NEMESSIXPASTE_USER_DATA_DIR"] = str(data)
-    env["HOME"] = str(home)
-    env["NO_COLOR"] = "1"
+    env = smoke_environment(target, home, data)
     expected_version = release_version()
     cli_result = subprocess.run([str(paths["cli"]), "--json", "version"], env=env, capture_output=True, check=True, timeout=15)
     cli_version = json.loads(cli_result.stdout)["cliVersion"]
@@ -180,6 +199,8 @@ def smoke(image, target, output, gui=False):
                         break
                 time.sleep(1)
             else:
+                report["lastStatusExitCode"] = result.returncode
+                report["lastStatusStderr"] = result.stderr.decode("utf-8", errors="replace")[-2000:]
                 raise RuntimeError("Packaged app did not become ready within 120 seconds")
             fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'
             fixtures = {
