@@ -400,14 +400,11 @@ class ManagementRemainingPagesTest {
     @Test
     fun capturesProductionAboutAndDeviceDetailInBothThemesAndDoubleText() {
         Harness().use { h ->
-            val root =
-                generateSequence(File(System.getProperty("user.dir"))) {
-                    it.parentFile
-                }.first { File(it, ".ui-os").isDirectory }
+            val root = File(requireNotNull(System.getProperty("project.root")))
             val output =
                 File(
                     root,
-                    ".ui-os/management-extension/runtime-remaining-batch3-${System.currentTimeMillis()}",
+                    "app/build/reports/management-scenes/runtime-remaining-batch3-${System.currentTimeMillis()}",
                 ).apply {
                     mkdirs()
                 }
