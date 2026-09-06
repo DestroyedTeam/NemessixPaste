@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun ManagementPairingPane(modifier: Modifier = Modifier) {
@@ -89,7 +90,7 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
     LaunchedEffect(visible) {
         while (visible) {
             now = System.currentTimeMillis()
-            delay(250)
+            delay(250.milliseconds)
         }
     }
     LaunchedEffect(visible, until, locked, now) { lifecycle.synchronize(visible, now) }
@@ -118,17 +119,43 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        ManagementPageHeader("配对", "手动开启临时接受窗口，通过真实 PIN 验证建立设备信任。") {
-            if (until > now || locked) ManagementAction("pairing.stop", "结束接受") { lifecycle.close() }
+        ManagementPageHeader(
+            copywriter.getText("management_pairing"),
+            copywriter.getText("management_pairing_description"),
+        ) {
+            if (until > now ||
+                locked
+            ) {
+                ManagementAction(
+                    "pairing.stop",
+                    copywriter.getText("management_pairing_stop"),
+                ) { lifecycle.close() }
+            }
         }
         if (locked) {
-            ManagementCardRow("pairing.locked", "配对接受已锁定", "失败验证次数过多。只有本机明确重新开启才能清除锁定。", icon = "privacy")
-            ManagementAction("pairing.locked.action", "重新开启配对", enabled = visible) { lifecycle.reopen(visible) }
+            ManagementCardRow(
+                "pairing.locked",
+                copywriter.getText("management_pairing_locked"),
+                copywriter.getText("management_pairing_locked_description"),
+                icon = "privacy",
+            )
+            ManagementAction(
+                "pairing.locked.action",
+                copywriter.getText("management_pairing_reopen"),
+                enabled = visible,
+            ) {
+                lifecycle.reopen(visible)
+            }
         }
         if (sessions.isEmpty() && !locked) {
             if (active) {
                 PairingGroup("pairing.acceptance") {
-                    Text("临时接受窗口已开启", color = palette.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        copywriter.getText("management_pairing_accepting"),
+                        color = palette.text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val narrow = maxWidth < 540.dp
                         if (narrow) {
@@ -156,22 +183,34 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
                     ) {
                         ManagementIcon("pairing", Modifier.size(36.dp), palette.action)
                         Text(
-                            if (locked) "配对接受已锁定" else "准备连接另一台设备",
+                            if (locked) {
+                                copywriter.getText(
+                                    "management_pairing_locked",
+                                )
+                            } else {
+                                copywriter.getText("management_pairing_ready")
+                            },
                             color = palette.text,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             if (locked) {
-                                "失败次数过多，新的配对请求已暂停。现有会话可单独处理。"
+                                copywriter.getText("management_pairing_paused_description")
                             } else {
-                                "开始后仅在此窗口开启临时配对接受。重新打开页面不会自动开启。"
+                                copywriter.getText("management_pairing_idle_description")
                             },
                             color = palette.secondary,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
                         )
-                        ManagementAction("pairing.start", "开始配对", primary = true, enabled = visible && !locked) {
+                        ManagementAction(
+                            "pairing.start",
+                            copywriter.getText("management_pairing_start"),
+                            primary = true,
+                            enabled =
+                                visible && !locked,
+                        ) {
                             lifecycle.start(visible)
                         }
                     }
@@ -183,9 +222,9 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
         }
         ManagementCardRow(
             "pairing.scope",
-            "当前：局域网配对",
-            "公网自托管服务尚未实现。",
-            trailingText = "了解规划 ›",
+            copywriter.getText("management_pairing_scope"),
+            copywriter.getText("management_pairing_scope_description"),
+            trailingText = copywriter.getText("management_pairing_plan"),
             icon = "sync",
             onClick = { navigation.navigate(com.destroyedteam.nemessixpaste.ui.ServerPlan) },
         )
@@ -198,7 +237,7 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(copywriter.getText("allow_remote_show_pairing_code"), color = palette.text, fontSize = 14.sp)
                     Text(
-                        "允许请求显示配对页面；不会自动开启新的配对接受窗口。",
+                        copywriter.getText("management_pairing_remote_description"),
                         color = palette.secondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -220,7 +259,7 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
             }
         }
         Text(
-            "接受窗口有效期为 5 分钟。离开或隐藏时关闭接受；结束接受不会取消其他会话。",
+            copywriter.getText("management_pairing_lifecycle"),
             Modifier.testTag("pairing.lifecycle"),
             color = palette.secondary,
             fontSize = 12.sp,
@@ -256,12 +295,13 @@ private fun PairingQr(
     retry: () -> Unit,
 ) {
     val palette = LocalManagementPalette.current
+    val copywriter = koinInject<GlobalCopywriter>()
     Column(Modifier.size(176.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             qr != null ->
                 Image(
                     qr,
-                    "此设备的实时连接二维码",
+                    copywriter.getText("management_pairing_qr_accessibility"),
                     Modifier
                         .size(176.dp)
                         .background(Color.White)
@@ -269,10 +309,15 @@ private fun PairingQr(
                         .testTag("pairing.qr"),
                 )
             failed -> {
-                Text("二维码生成失败", color = palette.danger)
-                ManagementAction("pairing.qr.retry", "重试") { retry() }
+                Text(copywriter.getText("management_pairing_qr_failed"), color = palette.danger)
+                ManagementAction("pairing.qr.retry", copywriter.getText("retry")) { retry() }
             }
-            else -> Text("正在生成二维码…", Modifier.testTag("pairing.qr.loading"), color = palette.secondary)
+            else ->
+                Text(
+                    copywriter.getText("management_pairing_qr_loading"),
+                    Modifier.testTag("pairing.qr.loading"),
+                    color = palette.secondary,
+                )
         }
     }
 }
@@ -284,20 +329,21 @@ private fun PairingQrCopy(
     now: Long,
 ) {
     val palette = LocalManagementPalette.current
+    val copywriter = koinInject<GlobalCopywriter>()
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        Text("在另一台设备扫描二维码", color = palette.text, fontWeight = FontWeight.SemiBold)
+        Text(copywriter.getText("management_pairing_scan"), color = palette.text, fontWeight = FontWeight.SemiBold)
         Text(
-            "旧版连接令牌每 30 秒自动更新。新版配对使用每个会话独立的 PIN 和有效期。",
+            copywriter.getText("management_pairing_token_description"),
             color = palette.secondary,
             fontSize = 13.sp,
             lineHeight = 20.sp,
         )
         Text(
-            "接受剩余 ${(
-                (until - now).coerceAtLeast(
-                    0,
-                ) + 999
-            ) / 1000} 秒 · 令牌刷新 ${((1f - progress).coerceIn(0f, 1f) * 30).toInt()} 秒",
+            copywriter.getText(
+                "management_pairing_countdown",
+                ((until - now).coerceAtLeast(0) + 999) / 1000,
+                ((1f - progress).coerceIn(0f, 1f) * 30).toInt(),
+            ),
             color = palette.secondary,
             fontSize = 12.sp,
         )
@@ -338,14 +384,17 @@ private fun ManagementPairingSession(
     ManagementCardRow(
         "$prefix.peer",
         session.peerDisplayName,
-        "设备身份指纹 · ${session.peerKeyFingerprintDisplay}",
+        copywriter.getText("management_pairing_fingerprint", session.peerKeyFingerprintDisplay),
         icon = "devices",
     )
     PairingGroup(prefix) {
         Text(
             when {
-                pinAvailable && !initiator -> "等待另一台设备输入 PIN"
-                session.state == PairingSessionState.PIN_AVAILABLE && !pinAvailable -> "PIN 已过期，请刷新配对请求"
+                pinAvailable && !initiator -> copywriter.getText("management_pairing_waiting_peer")
+                session.state == PairingSessionState.PIN_AVAILABLE && !pinAvailable ->
+                    copywriter.getText(
+                        "management_pairing_pin_expired",
+                    )
                 else -> copywriter.getText(session.state.copyKey())
             },
             Modifier.testTag("$prefix.state"),
@@ -363,7 +412,10 @@ private fun ManagementPairingSession(
         }
         if (pinAvailable) {
             Text(
-                "此 PIN 还剩 ${((session.pinExpiresAt - now).coerceAtLeast(0) + 999) / 1000} 秒 · 按会话有效期更新",
+                copywriter.getText(
+                    "management_pairing_pin_countdown",
+                    ((session.pinExpiresAt - now).coerceAtLeast(0) + 999) / 1000,
+                ),
                 color = palette.secondary,
                 fontSize = 12.sp,
             )
@@ -376,11 +428,17 @@ private fun ManagementPairingSession(
                 },
                 modifier = Modifier.fillMaxWidth().testTag("$prefix.pin-input"),
                 singleLine = true,
-                label = { Text("另一台设备显示的六位 PIN") },
+                label = { Text(copywriter.getText("management_pairing_pin_label")) },
                 enabled = !busy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
-            ManagementAction("$prefix.submit", "验证 PIN", primary = true, enabled = !busy && pin.length == 6) {
+            ManagementAction(
+                "$prefix.submit",
+                copywriter.getText("management_pairing_verify"),
+                primary = true,
+                enabled =
+                    !busy && pin.length == 6,
+            ) {
                 val submitted = pin
                 pin = ""
                 scope.launch { operation { controller.submitPin(session.sessionId, V3Pin(submitted)) } }
@@ -401,9 +459,9 @@ private fun ManagementPairingSession(
                     if (session.state ==
                         PairingSessionState.COMMITTING
                     ) {
-                        "重试提交"
+                        copywriter.getText("management_pairing_retry_commit")
                     } else {
-                        "刷新 PIN"
+                        copywriter.getText("management_pairing_refresh_pin")
                     },
                     enabled =
                         !busy &&
@@ -416,9 +474,9 @@ private fun ManagementPairingSession(
             ManagementAction(
                 "$prefix.close",
                 when {
-                    session.state.isTerminal -> "关闭"
-                    initiator -> "取消配对"
-                    else -> "拒绝请求"
+                    session.state.isTerminal -> copywriter.getText("close")
+                    initiator -> copywriter.getText("management_pairing_cancel")
+                    else -> copywriter.getText("management_pairing_reject")
                 },
                 enabled = !busy,
             ) {

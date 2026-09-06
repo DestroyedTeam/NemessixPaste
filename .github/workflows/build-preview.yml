@@ -6,7 +6,7 @@ on:
       preview_tag:
         description: Versioned private preview tag (no automatic publication)
         required: true
-        default: v2.2.0-preview.1
+        default: v0.0.1-preview.1
   pull_request:
     branches: [main]
     paths:
@@ -15,6 +15,10 @@ on:
       - 'scripts/tests/test_preview_package.py'
       - 'app/build.gradle.kts'
       - 'app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/**'
+      - 'app/src/**/ui/management/**'
+      - 'app/src/desktopMain/resources/i18n/**'
+      - 'app/src/desktopMain/resources/nemessixpaste-version.properties'
+      - 'cli/build.gradle.kts'
       - 'app/jbr.yaml'
       - 'app/openssl.yaml'
 
@@ -37,6 +41,8 @@ jobs:
             os: windows-2022
           - target: linux-x64
             os: ubuntu-24.04
+          - target: macos-arm64
+            os: macos-15
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -44,7 +50,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: "1"
-      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v2.2.0-preview.1' }}
+      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v0.0.1-preview.1' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -97,6 +103,9 @@ jobs:
         run: xvfb-run -a python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
       - name: Windows graphical startup smoke (not interactive acceptance)
         if: runner.os == 'Windows'
+        run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
+      - name: macOS graphical startup smoke (not interactive acceptance)
+        if: runner.os == 'macOS'
         run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
       - name: Archive verified application and SHA-256 manifest
         run: python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG"

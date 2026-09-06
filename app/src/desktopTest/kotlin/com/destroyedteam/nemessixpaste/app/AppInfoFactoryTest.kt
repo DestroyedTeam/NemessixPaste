@@ -9,6 +9,23 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class AppInfoFactoryTest {
+    @Test
+    fun explicitPreviewVersionIsIdenticalInBetaAndProduction() {
+        val properties =
+            Properties().apply {
+                setProperty("version", "0.0.1")
+                setProperty("prerelease", "preview.1")
+                setProperty("revision", "24f9ca85")
+            }
+        for (env in listOf(AppEnv.PRODUCTION, AppEnv.BETA)) {
+            assertEquals("0.0.1-preview.1", DesktopAppInfoFactory.getVersion(env, properties))
+        }
+        assertEquals("0.0.1-preview.1-dev", DesktopAppInfoFactory.getVersion(AppEnv.DEVELOPMENT, properties))
+        assertEquals("0.0.1-preview.1-test", DesktopAppInfoFactory.getVersion(AppEnv.TEST, properties))
+        properties.remove("prerelease")
+        assertEquals("0.0.1", DesktopAppInfoFactory.getVersion(AppEnv.PRODUCTION, properties))
+        assertEquals("0.0.1-beta", DesktopAppInfoFactory.getVersion(AppEnv.BETA, properties))
+    }
 
     @Test
     fun createAppInfo_usesRuntimePairingCapability() {
