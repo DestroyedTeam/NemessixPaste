@@ -16,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
+import kotlin.time.Duration.Companion.milliseconds
 
 internal const val CLI_REOPEN_INSTANCE_HEADER = "X-NemessixPaste-Instance"
 internal const val CLI_REOPEN_PID_HEADER = "X-NemessixPaste-Pid"
@@ -49,7 +50,7 @@ internal class CliReopenClient(
                     ) {
                         return@withTimeoutOrNull true
                     }
-                    delay(150)
+                    delay(150.milliseconds)
                 }
                 false
             } finally {
@@ -116,6 +117,11 @@ internal class CliReopenClient(
         requirePrivate: Boolean,
     ): Boolean {
         if (Files.isSymbolicLink(path)) return false
+        if (path.fileSystem.supportedFileAttributeViews().contains("acl")) {
+            return trustedWindowsCliPath(path, requirePrivate).also {
+                if (!it) trustDiagnostic("Untrusted Windows ACL for ${path.fileName}")
+            }
+        }
         val currentOwner = Files.getOwner(Path.of(System.getProperty("user.home")))
         val actualOwner = Files.getOwner(path, NOFOLLOW_LINKS)
         if (actualOwner != currentOwner) {
@@ -123,8 +129,7 @@ internal class CliReopenClient(
             return false
         }
         if (!path.fileSystem.supportedFileAttributeViews().contains("posix")) {
-            // Windows uses the existing per-user profile / socket ACL boundary; no TCP fallback.
-            return true
+            return false
         }
         val forbidden =
             setOf(
