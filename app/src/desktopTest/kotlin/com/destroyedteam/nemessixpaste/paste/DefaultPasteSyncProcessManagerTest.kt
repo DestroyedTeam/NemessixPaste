@@ -237,25 +237,34 @@ class DefaultPasteSyncProcessManagerTest {
         runBlocking {
             val manager = DefaultPasteSyncProcessManager()
             val pasteDataId = 123L
-            val executionOrder = ConcurrentHashMap<Int, Long>()
+            val startedTasks = ConcurrentHashMap.newKeySet<Int>()
+            val allStarted = CompletableDeferred<Unit>()
 
             val tasks =
                 (0..4).map { index ->
                     suspend {
-                        val startTime = System.currentTimeMillis()
-                        delay(50.milliseconds) // Simulate work
-                        executionOrder[index] = startTime
+                        startedTasks.add(index)
+                        if (startedTasks.size == 5) {
+                            allStarted.complete(Unit)
+                        }
+                        // Every task must enter before any task can finish.
+                        // This proves overlap without benchmarking a shared CI host.
+                        allStarted.await()
                         Pair(index, SuccessResult("Task $index"))
                     }
                 }
 
-            val startTime = System.currentTimeMillis()
-            val results = manager.runTask(pasteDataId, tasks)
-            val endTime = System.currentTimeMillis()
+            val results =
+                try {
+                    withTimeout(10.seconds) { manager.runTask(pasteDataId, tasks) }
+                } finally {
+                    // A sequential implementation times out; release its IO task.
+                    allStarted.cancel()
+                }
 
             assertEquals(5, results.size, "All tasks should complete")
-            assertTrue(endTime - startTime < 200, "Tasks should run concurrently (total time < 5 * 50ms)")
-            assertEquals(5, executionOrder.size, "All tasks should have recorded execution times")
+            assertEquals((0..4).toSet(), startedTasks, "All tasks should overlap before completion")
+            assertEquals((0..4).toList(), results.map { it.first }.sorted(), "Every task should return its result")
         }
 
     @Test
@@ -271,7 +280,7 @@ class DefaultPasteSyncProcessManagerTest {
                 (0..14).map { index ->
                     suspend {
                         val current = concurrentTasks.incrementAndGet()
-                        maxConcurrency.set(maxOf(maxConcurrency.get(), current))
+                        maxConcurrency.updateAndGet { maxOf(it, current) }
                         delay(100.milliseconds) // Simulate work
                         concurrentTasks.decrementAndGet()
                         Pair(index, SuccessResult("Task $index"))
