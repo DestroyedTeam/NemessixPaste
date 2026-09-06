@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Pinned native preview tooling; no signing, updating or publication side effects."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import time
+import urllib.request
+import zipfile
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = {"windows-x64": ("windows-x64", "bin", ".exe"), "linux-x64": ("linux-x64", "lib", "")}
+
+
+def digest(path, algorithm="sha256"):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, algorithm).hexdigest()
+
+
+def validate_tag(tag):
+    version = re.search(r"^version=(.+)$", (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text(encoding="utf-8"), re.M)[1]
+    if not re.fullmatch(rf"v{re.escape(version)}-preview\.[1-9][0-9]*", tag):
+        raise ValueError(f"Expected v{version}-preview.N, got {tag!r}")
+    return version
+
+
+def prepare(target, tag):
+    version = validate_tag(tag)
+    entry = yaml.safe_load((ROOT / "app/jbr.yaml").read_text(encoding="utf-8"))["jbr"][TARGETS[target][0]]
+    cache = ROOT / "app/jbr"
+    cache.mkdir(parents=True, exist_ok=True)
+    archive = cache / entry["url"].rsplit("/", 1)[1]
+    if not archive.is_file() or digest(archive, "sha512") != entry["sha512"]:
+        temporary = archive.with_suffix(".download")
+        urllib.request.urlretrieve(entry["url"], temporary)
+        if digest(temporary, "sha512") != entry["sha512"]:
+            temporary.unlink()
+            raise ValueError("JBR SHA-512 mismatch")
+        temporary.replace(archive)
+    destination = cache / "preview-runtime"
+    if destination.exists():
+        shutil.rmtree(destination)
+    with tarfile.open(archive) as tar:
+        tar.extractall(destination, filter="data")
+    java = list(destination.glob("*/bin/java" + TARGETS[target][2]))
+    if len(java) != 1:
+        raise ValueError(f"Expected one JBR SDK, found {java}")
+    java_home = java[0].parent.parent.resolve()
+    properties = ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties"
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    properties.write_text(f"version={version}\nrevision={revision}\nprerelease={tag.split('-preview.')[1]}\n")
+    if "GITHUB_ENV" in os.environ:
+        with open(os.environ["GITHUB_ENV"], "a") as stream:
+            stream.write(f"JAVA_HOME={java_home}\nPREVIEW_TAG={tag}\n")
+        with open(os.environ["GITHUB_PATH"], "a") as stream:
+            stream.write(f"{java_home / 'bin'}\n")
+    print(f"Verified JBR: {java_home}; source: {revision}")
+
+
+def layout(image, target):
+    image = Path(image).resolve()
+    windows = target.startswith("windows-")
+    resources = image / ("app/resources" if windows else "lib/app/resources")
+    runtime = image / ("runtime" if windows else "lib/runtime")
+    entry = yaml.safe_load((ROOT / "app/openssl.yaml").read_text(encoding="utf-8"))["openssl"]["targets"][target]
+    return {
+        "launcher": image / ("NemessixPaste.exe" if windows else "bin/NemessixPaste"),
+        "cli": resources / "bin" / ("nemessixpaste-cli.exe" if windows else "nemessixpaste-cli"),
+        "jvm": runtime / ("bin/server/jvm.dll" if windows else "lib/server/libjvm.so"),
+        "restartHelper": resources / "bin" / ("start.bat" if windows else "start.sh"),
+        "crypto": runtime / TARGETS[target][1] / entry["libName"],
+        "license": runtime / "legal/openssl/LICENSE.txt",
+    }
+
+
+def verify(image, target):
+    paths = layout(image, target)
+    for name, path in paths.items():
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing packaged {name}: {path}")
+    pin = yaml.safe_load((ROOT / "app/openssl.yaml").read_text(encoding="utf-8"))["openssl"]["targets"][target]
+    if digest(paths["crypto"]) != pin["sha256"]:
+        raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
+    if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
+        raise ValueError("Packaged OpenSSL license differs")
+    if target.startswith("linux-"):
+        for name in ("launcher", "cli"):
+            if not os.access(paths[name], os.X_OK):
+                raise ValueError(f"Packaged {name} is not executable")
+    return paths
+
+
+def smoke(image, target, output, gui=False):
+    """Run only with a fresh test home. GUI smoke != interactive UX acceptance."""
+    paths = verify(image, target)
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    home = output / ("gui-home" if gui else "headless-home")
+    home.mkdir(exist_ok=False)
+    data = home / (".nemessixpaste" if target.startswith("windows-") else ".local/share/.nemessixpaste")
+    env = dict(os.environ)
+    # Both app path providers use user.home. CLI gets an explicit matching root;
+    # it must never auto-start or accidentally hit another installed instance.
+    env["JAVA_TOOL_OPTIONS"] = f'-Duser.home="{home}"'
+    env["NEMESSIXPASTE_USER_DATA_DIR"] = str(data)
+    env["HOME"] = str(home)
+    env["NO_COLOR"] = "1"
+    mode = "gui" if gui else "headless"
+    report = {"target": target, "mode": mode, "interactiveAcceptance": False, "passed": False}
+    log_path = output / f"{mode}-process.log"
+    command = [str(paths["launcher"])] + ([] if gui else ["--headless"])
+    with log_path.open("wb") as log:
+        process = subprocess.Popen(command, cwd=image, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            started = time.monotonic()
+            while time.monotonic() - started < 120:
+                if process.poll() is not None:
+                    raise RuntimeError(f"Packaged app exited: {process.returncode}")
+                result = subprocess.run([str(paths["cli"]), "--json", "--no-start", "status"], env=env, capture_output=True, timeout=15)
+                if result.returncode == 0:
+                    status = json.loads(result.stdout)
+                    if status.get("running") is True:
+                        report["readySeconds"] = round(time.monotonic() - started, 3)
+                        report["appVersion"] = status["appVersion"]
+                        break
+                time.sleep(1)
+            else:
+                raise RuntimeError("Packaged app did not become ready within 120 seconds")
+            fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'
+            fixtures = {
+                "lf": fixture.encode("utf-8"),
+                "crlf": fixture.replace("\n", "\r\n").encode("utf-8"),
+                "mixed": b"  first\r\n\tsecond  \n\rthird\x1aend\n",
+            }
+            report["rawTextCases"] = []
+            for label, payload in fixtures.items():
+                copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=payload, env=env, capture_output=True, timeout=20, check=True)
+                paste_id = json.loads(copied.stdout)["id"]
+                pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=20, check=True)
+                if pasted.stdout != payload:
+                    raise ValueError(f"Raw CLI byte round-trip failed ({label}): {pasted.stdout!r}")
+                report["rawTextCases"].append(label)
+            report["rawTextRoundTrip"] = True
+            time.sleep(15 if gui else 2)
+            if process.poll() is not None:
+                raise RuntimeError("Packaged app exited after startup")
+            app_logs = list(data.glob("logs/*.log"))
+            for path in app_logs:
+                content = path.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"UnsatisfiedLinkError|NoClassDefFoundError|Could not initialize class|OpenSSL libcrypto unavailable|Failed to create.*OpenSSL", content):
+                    raise RuntimeError(f"Native/runtime dependency failure in {path.name}")
+            report["passed"] = True
+        finally:
+            # Own only this launched process, never process-name-wide cleanup.
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            (output / f"{mode}-smoke.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report))
+
+
+def package(image, target, tag, output):
+    validate_tag(tag)
+    paths = verify(image, target)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    image = Path(image).resolve()
+    stem = f"NemessixPaste-{tag}-{target}"
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    manifest = {"product": "NemessixPaste", "tag": tag, "sourceCommit": source, "target": target, "signing": "unsigned", "files": {key: {"path": str(path.relative_to(image)), "sha256": digest(path)} for key, path in paths.items()}}
+    (image / "BUILD-INFO.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    # Portable archives include the full app runtime, not just a launcher.
+    archive = Path(shutil.make_archive(str(output / stem), "zip" if target.startswith("windows-") else "gztar", image.parent, image.name))
+    (output / f"{stem}.sha256").write_text(f"{digest(archive)}  {archive.name}\n")
+    (output / f"{stem}.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    # Verify extraction too: tar must preserve CLI execution permissions.
+    extracted = output / "verify-extracted"
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(extracted)
+    else:
+        with tarfile.open(archive) as t:
+            t.extractall(extracted, filter="data")
+    verify(extracted / image.name, target)
+    shutil.rmtree(extracted)
+    print(f"Packaged and verified: {archive}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("prepare", "verify", "smoke", "package"))
+    parser.add_argument("--target", required=True, choices=TARGETS)
+    parser.add_argument("--tag", default="v2.2.0-preview.1")
+    parser.add_argument("--image", type=Path, default=ROOT / "app/build/compose/binaries/main/app/NemessixPaste")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/preview")
+    parser.add_argument("--gui", action="store_true")
+    args = parser.parse_args()
+    if args.command == "prepare":
+        prepare(args.target, args.tag)
+    elif args.command == "verify":
+        verify(args.image, args.target)
+    elif args.command == "smoke":
+        smoke(args.image, args.target, args.output, args.gui)
+    else:
+        package(args.image, args.target, args.tag, args.output)

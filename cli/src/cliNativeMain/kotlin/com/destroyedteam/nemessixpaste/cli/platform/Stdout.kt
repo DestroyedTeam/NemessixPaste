@@ -14,6 +14,20 @@ class StdoutWriteException(
     message: String,
 ) : Exception(message)
 
+/** Text payloads need the same binary-safe transport as images, including on Windows. */
+internal fun writeTextToStdout(
+    text: String,
+    appendNewline: Boolean,
+    prepareBinary: () -> Unit = ::prepareStdoutForBinary,
+    write: (ByteArray) -> Unit = { writeBytesToStdout(it) },
+    flush: () -> Unit = ::flushStdout,
+) {
+    prepareBinary()
+    write(text.encodeToByteArray())
+    if (appendNewline) write(byteArrayOf(10))
+    flush()
+}
+
 /**
  * Writes raw bytes to stdout, bypassing any text-mode translation. Callers
  * must invoke [prepareStdoutForBinary] once first (on Windows the C runtime

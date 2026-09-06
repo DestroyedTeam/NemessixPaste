@@ -232,7 +232,7 @@ class CliSymlinkService(
         if (!platform.isMacos()) {
             return CliSymlinkState.EXTERNALLY_MANAGED
         }
-        if (binary.toString().contains("/AppTranslocation/")) {
+        if (binary.segments.contains("AppTranslocation")) {
             return CliSymlinkState.TRANSLOCATED
         }
         val nioLink = linkPath.toNioPath()

@@ -38,10 +38,15 @@ internal fun windowsRunRegistryValue(executablePath: Path): String = "\"$executa
 internal fun windowsRunRegistryValueNamesToRemove(): List<String> =
     listOf(LEGACY_APP_NAME, AppName).distinctBy { it.lowercase(Locale.ROOT) }
 
-internal fun linuxLauncherPath(appPath: Path): Path =
-    appPath
-        .resolve("bin")
-        .resolve(LINUX_LAUNCHER_NAME)
+internal fun windowsLauncherPath(appPath: Path): Path {
+    val composeLauncher = appPath.resolve("$AppName.exe")
+    return if (composeLauncher.toFile().isFile) composeLauncher else appPath.resolve("bin").resolve("$AppName.exe")
+}
+
+internal fun linuxLauncherPath(appPath: Path): Path {
+    val composeLauncher = appPath.resolve("bin").resolve(AppName)
+    return if (composeLauncher.toFile().isFile) composeLauncher else appPath.resolve("bin").resolve(LINUX_LAUNCHER_NAME)
+}
 
 /**
  * Resolves the stable executable that a Linux desktop entry may retain.
@@ -369,10 +374,7 @@ class WindowsAppStartUpService(
 
     private val isMicrosoftStore = appLaunchState.installFrom == MICROSOFT_STORE
 
-    private val appExePath =
-        appPathProvider.pasteAppPath
-            .resolve("bin")
-            .resolve("$AppName.exe")
+    private val appExePath = windowsLauncherPath(appPathProvider.pasteAppPath)
 
     // This private fork has no Microsoft Store identity. Reusing NemessixPaste's PFN
     // would register a command that launches a different product, so Store startup

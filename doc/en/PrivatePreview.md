@@ -1,0 +1,55 @@
+# Private native previews
+
+The tested macOS installation is the behavioral baseline. A successful compilation
+of shared Kotlin code is **not** proof of equivalent platform behavior.
+
+## Build and publication boundaries
+
+- `.github/workflows/build-preview.yml` builds on Windows Server 2022 x64 and
+  Ubuntu 24.04 x64, using the SHA-512-pinned JBR SDK from `app/jbr.yaml`.
+- The native CLI and SHA-256-pinned OpenSSL are included in each complete app
+  image. Archive extraction, executable permissions and licenses are checked.
+- Both hosts run the desktop/CLI tests (including the desktop integration tier),
+  isolated headless startup and raw CLI text round-trip. Graphical startup smoke
+  is additional evidence, not interactive UX or cross-device sync acceptance.
+- The workflow has a read-only repository token and uploads private Actions
+  artifacts only. It does not publish a release, change an update channel,
+  sign with a paid identity, delete tags or send files to upstream infrastructure.
+- A maintainer publishes a versioned **pre-release** only after inspecting the
+  exact source commit, test results, package manifest and checksums. Never move
+  an existing preview tag to different code. `BUILD-INFO.json` records the source
+  SHA and the packaged launcher, runtime, CLI and OpenSSL digests.
+
+## Portable packages
+
+Windows: extract the entire ZIP to a normal user-writable directory, then open
+`NemessixPaste/NemessixPaste.exe`. Do not run the executable inside the ZIP.
+The bundled CLI is `NemessixPaste/app/resources/bin/nemessixpaste-cli.exe`.
+Unsigned previews have no publisher trust signature; no paid certificate is
+required to create or use the portable archive. Keep OS security protections on.
+
+Linux: extract the tar.gz preserving permissions, then run
+`NemessixPaste/bin/NemessixPaste`. The bundled CLI is
+`NemessixPaste/lib/app/resources/bin/nemessixpaste-cli`. This is a portable image,
+not a DEB installer: system PATH entries and desktop/menu integration are not
+installed automatically.
+
+Ubuntu 24.04 runtime dependencies include GTK 3, Ayatana AppIndicator,
+libxkbcommon-x11, libXtst, libXi and OpenGL. Other distributions may use different
+package names or desktop/tray implementations. They are not automatically
+covered by the Ubuntu smoke test.
+
+## First interactive acceptance matrix
+
+1. Windows 11 in Parallels: opening/settings, shortcut show/hide, arrow-first
+   selection, double-click non-first Link paste, return focus, rich text/code
+   whitespace, images/files, tray, restart and idle wake.
+2. The available Apple Silicon guest is Windows ARM64: x64 software runs through
+   Windows emulation. Record that separately from native x64 execution/performance.
+3. Ubuntu 24.04: initially X11. Wayland/compositor permissions, global shortcuts
+   and tray extensions require a separate actual-desktop acceptance pass.
+4. Mac/Windows LAN sync: disable Parallels shared clipboard before the test so it
+   cannot produce a false positive. Use synthetic fixtures and verify both
+   directions, byte preservation and reconnect behavior.
+5. Do not call public-network sync complete until a separately designed and
+   deployed self-hosted pairing/relay service has passed its own acceptance.

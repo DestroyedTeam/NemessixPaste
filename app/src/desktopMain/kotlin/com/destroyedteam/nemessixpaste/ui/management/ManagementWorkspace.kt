@@ -433,6 +433,7 @@ internal fun ManagementSearchField(
     val palette = LocalManagementPalette.current
     var focused by remember { mutableStateOf(false) }
     val large = LocalDensity.current.fontScale >= 1.3f
+    val inputLineHeight = with(LocalDensity.current) { 20.sp.toDp() }
     BasicTextField(
         value,
         onChange,
@@ -451,7 +452,7 @@ internal fun ManagementSearchField(
                     if (focused) palette.focus else palette.controlBoundary,
                     RoundedCornerShape(palette.controlRadius),
                 ).heightIn(min = if (large) 48.dp else 36.dp),
-        textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = if (large) 16.sp else 20.sp),
+        textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(palette.action),
         decorationBox = { inner ->
             Row(
@@ -460,13 +461,15 @@ internal fun ManagementSearchField(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ManagementIcon("search", Modifier.size(14.dp))
-                Box(Modifier.weight(1f)) {
+                // A single-line field can otherwise size itself from Latin font
+                // metrics and clip the taller Windows CJK fallback glyphs.
+                Box(Modifier.weight(1f).heightIn(min = inputLineHeight), propagateMinConstraints = true) {
                     if (value.text.isEmpty()) {
                         Text(
                             placeholder,
                             color = palette.secondary,
                             fontSize = 13.sp,
-                            lineHeight = if (large) 16.sp else 20.sp,
+                            lineHeight = 20.sp,
                         )
                     }
                     inner()

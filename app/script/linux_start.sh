@@ -1,10 +1,10 @@
 #!/bin/bash
 
 # Define the application path relative to this script
-app_path="$(dirname "$0")/nemessixpaste"
+app_path="${2:-$(dirname "$0")/nemessixpaste}"
 
 # Check if a PID is provided and if it is a number
-if [ $# -eq 1 ]; then
+if [ $# -ge 1 ]; then
     pid=$1
     if [[ $pid =~ ^[0-9]+$ ]]; then
         # Check if the process exists and wait for it to stop

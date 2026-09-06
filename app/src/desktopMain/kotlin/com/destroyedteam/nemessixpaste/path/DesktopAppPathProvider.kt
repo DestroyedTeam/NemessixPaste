@@ -170,7 +170,7 @@ class WindowsAppPathProvider : AppPathProvider {
 
     override val userHome: Path = Paths.get(systemProperty.get("user.home")).toOkioPath()
 
-    override val pasteAppPath: Path = getAppJarPath().noOptionParent.normalized()
+    override val pasteAppPath: Path = resolveWindowsPackagedAppRoot(getAppJarPath())
 
     override val pasteAppJarPath: Path = getAppJarPath()
 
@@ -190,7 +190,7 @@ class WindowsAppPathProvider : AppPathProvider {
         throw IllegalStateException("Could not find app path")
     }
 
-    private fun getAppExePath(): Path = getAppJarPath().noOptionParent.resolve("bin").normalized()
+    private fun getAppExePath(): Path = resolveWindowsRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path =
         resolveNemessixPasteUserDataDirectory(
@@ -271,6 +271,27 @@ internal fun resolveMacosRuntimeLibraryPath(javaHome: String): Path =
         .resolve("lib")
         .normalized()
 
+// Compose and Conveyor place resources differently. Native dependencies belong
+// to the running JVM, not to a path guessed from the resource directory.
+internal fun resolveWindowsRuntimeLibraryPath(javaHome: String): Path = javaHome.toPath().resolve("bin").normalized()
+
+internal fun resolveLinuxRuntimeLibraryPath(javaHome: String): Path = javaHome.toPath().resolve("lib").normalized()
+
+internal fun resolveWindowsPackagedAppRoot(resources: Path): Path =
+    if (resources.name == "resources" && resources.parent?.name == "app") {
+        resources.noOptionParent.noOptionParent.normalized()
+    } else {
+        resources.noOptionParent.normalized()
+    }
+
+internal fun resolveLinuxPackagedAppRoot(resources: Path): Path =
+    if (resources.name == "resources" && resources.parent?.name == "app" && resources.parent?.parent?.name == "lib") {
+        resources.noOptionParent.noOptionParent.noOptionParent
+            .normalized()
+    } else {
+        resources.noOptionParent.noOptionParent.normalized()
+    }
+
 class LinuxAppPathProvider : AppPathProvider {
 
     companion object {
@@ -283,7 +304,7 @@ class LinuxAppPathProvider : AppPathProvider {
 
     override val userHome: Path = Paths.get(systemProperty.get("user.home")).toOkioPath()
 
-    override val pasteAppPath: Path = getAppJarPath().noOptionParent.noOptionParent.normalized()
+    override val pasteAppPath: Path = resolveLinuxPackagedAppRoot(getAppJarPath())
 
     override val pasteAppJarPath: Path = getAppJarPath()
 
@@ -303,12 +324,7 @@ class LinuxAppPathProvider : AppPathProvider {
         throw IllegalStateException("Could not find app path")
     }
 
-    private fun getAppExePath(): Path =
-        getAppJarPath()
-            .noOptionParent
-            .resolve("runtime")
-            .resolve("lib")
-            .normalized()
+    private fun getAppExePath(): Path = resolveLinuxRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path =
         resolveNemessixPasteUserDataDirectory(

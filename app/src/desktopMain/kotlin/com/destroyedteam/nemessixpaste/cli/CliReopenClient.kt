@@ -16,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
+import kotlin.time.Duration.Companion.milliseconds
 
 internal const val CLI_REOPEN_INSTANCE_HEADER = "X-NemessixPaste-Instance"
 internal const val CLI_REOPEN_PID_HEADER = "X-NemessixPaste-Pid"
@@ -29,6 +30,7 @@ internal data class CliReopenResponse(
 /** A lock-conflict client only: never creates directories, listeners, services or endpoint files. */
 internal class CliReopenClient(
     private val timeoutMillis: Long = 2_000,
+    private val trustDiagnostic: (String) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -48,7 +50,7 @@ internal class CliReopenClient(
                     ) {
                         return@withTimeoutOrNull true
                     }
-                    delay(150)
+                    delay(150.milliseconds)
                 }
                 false
             } finally {
@@ -97,7 +99,7 @@ internal class CliReopenClient(
                 return null
             }
             endpoint
-        }.getOrNull()
+        }.onFailure { trustDiagnostic("${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
     private fun matchesLockOwner(
         path: Path,
@@ -115,11 +117,19 @@ internal class CliReopenClient(
         requirePrivate: Boolean,
     ): Boolean {
         if (Files.isSymbolicLink(path)) return false
+        if (path.fileSystem.supportedFileAttributeViews().contains("acl")) {
+            return trustedWindowsCliPath(path, requirePrivate).also {
+                if (!it) trustDiagnostic("Untrusted Windows ACL for ${path.fileName}")
+            }
+        }
         val currentOwner = Files.getOwner(Path.of(System.getProperty("user.home")))
-        if (Files.getOwner(path, NOFOLLOW_LINKS) != currentOwner) return false
+        val actualOwner = Files.getOwner(path, NOFOLLOW_LINKS)
+        if (actualOwner != currentOwner) {
+            trustDiagnostic("Owner mismatch for ${path.fileName}: expected=$currentOwner actual=$actualOwner")
+            return false
+        }
         if (!path.fileSystem.supportedFileAttributeViews().contains("posix")) {
-            // Windows uses the existing per-user profile / socket ACL boundary; no TCP fallback.
-            return true
+            return false
         }
         val forbidden =
             setOf(

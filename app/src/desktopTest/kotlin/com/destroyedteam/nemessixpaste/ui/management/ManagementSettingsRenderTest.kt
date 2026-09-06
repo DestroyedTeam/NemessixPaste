@@ -271,6 +271,14 @@ class ManagementSettingsRenderTest {
                     assertTrue(node(scene, "nav.about").boundsInRoot.bottom <= 708)
                     node(scene, "management.search").config[SemanticsActions.SetText].action!!(AnnotatedString("输入测试"))
                     settle(scene)
+                    val output =
+                        File(requireNotNull(System.getProperty("project.root")), "app/build/reports/management-scenes")
+                            .apply { mkdirs() }
+                    scene.render(50_000_000L).use { image ->
+                        image.encodeToData(EncodedImageFormat.PNG)!!.use {
+                            File(output, "search-cjk-2x.png").writeBytes(it.bytes)
+                        }
+                    }
                     assertNoClippedText(scene)
                     assertTrue(
                         nodes(scene).any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "输入测试" },
@@ -555,10 +563,21 @@ class ManagementSettingsRenderTest {
                                     it.getLineRight(line) > it.size.width + 0.5f ||
                                     it.isLineEllipsized(line)
                             }
+                        val extents =
+                            (0 until it.lineCount).map { line ->
+                                listOf(
+                                    it.getLineLeft(line),
+                                    it.getLineRight(line),
+                                    it.getLineTop(line),
+                                    it.getLineBottom(line),
+                                )
+                            }
                         assertFalse(
                             it.didOverflowHeight || clippedLine || it.multiParagraph.didExceedMaxLines,
                             "Clipped text: ${it.layoutInput.text.text}; size=${it.size}; " +
-                                "paragraph=${it.multiParagraph.width}",
+                                "paragraph=${it.multiParagraph.width}x${it.multiParagraph.height}; " +
+                                "overflowHeight=${it.didOverflowHeight}; " +
+                                "maxLines=${it.multiParagraph.didExceedMaxLines}; lines=$extents",
                         )
                     }
                 }

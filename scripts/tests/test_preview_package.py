@@ -1,0 +1,69 @@
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("preview_package", Path(__file__).resolve().parents[1] / "preview-package.py")
+preview = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(preview)
+
+
+class PreviewPackageTest(unittest.TestCase):
+    def test_versioned_preview_tag_only(self):
+        self.assertEqual("2.2.0", preview.validate_tag("v2.2.0-preview.1"))
+        for tag in ("main", "beta", "v2.2.1-preview.1", "v2.2.0-preview.0", "v2.2.0-preview.1\n", "v2.2.0-preview.1;echo x"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                preview.validate_tag(tag)
+
+    def test_windows_resources_and_runtime_have_different_roots(self):
+        paths = preview.layout(Path("image"), "windows-x64")
+        self.assertEqual(Path("image/runtime/bin/libcrypto-3-x64.dll").resolve(), paths["crypto"])
+        self.assertEqual(Path("image/app/resources/bin/nemessixpaste-cli.exe").resolve(), paths["cli"])
+        self.assertEqual(Path("image/runtime/bin/server/jvm.dll").resolve(), paths["jvm"])
+        self.assertEqual(Path("image/app/resources/bin/start.bat").resolve(), paths["restartHelper"])
+
+    def test_linux_resources_and_runtime_have_different_roots(self):
+        paths = preview.layout(Path("image"), "linux-x64")
+        self.assertEqual(Path("image/lib/runtime/lib/libcrypto.so.3").resolve(), paths["crypto"])
+        self.assertEqual(Path("image/lib/app/resources/bin/nemessixpaste-cli").resolve(), paths["cli"])
+        self.assertEqual(Path("image/lib/runtime/lib/server/libjvm.so").resolve(), paths["jvm"])
+        self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
+
+    def test_missing_payload_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "Missing packaged launcher"):
+                preview.verify(directory, "linux-x64")
+
+    def test_mismatched_crypto_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for file in preview.layout(directory, "linux-x64").values():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"not a valid pinned binary")
+            with self.assertRaisesRegex(ValueError, "OpenSSL differs"):
+                preview.verify(directory, "linux-x64")
+
+    def test_archive_carries_source_and_full_runtime(self):
+        for target in preview.TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                image = Path(directory) / "NemessixPaste"
+                paths = preview.layout(image, target)
+                for file in paths.values():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(b"synthetic test payload")
+                    file.chmod(0o755)
+                output = Path(directory) / "output"
+                with patch.object(preview, "verify", return_value=paths) as check:
+                    preview.package(image, target, "v2.2.0-preview.1", output)
+                    self.assertEqual(2, check.call_count)
+                manifest = json.loads((image / "BUILD-INFO.json").read_text())
+                self.assertEqual("unsigned", manifest["signing"])
+                self.assertEqual(40, len(manifest["sourceCommit"]))
+                self.assertEqual(set(paths), set(manifest["files"]))
+                self.assertEqual(1, len(list(output.glob("*.sha256"))))
+                self.assertFalse((output / "verify-extracted").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

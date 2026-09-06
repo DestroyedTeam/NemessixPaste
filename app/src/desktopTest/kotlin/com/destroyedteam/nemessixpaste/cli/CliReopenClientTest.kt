@@ -90,14 +90,15 @@ class CliReopenClientTest {
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
             Files.writeString(pidPath, ProcessHandle.current().pid().toString())
-            val client = CliReopenClient(timeoutMillis = 650)
+            val diagnostics = mutableListOf<String>()
+            val client = CliReopenClient(timeoutMillis = 650, trustDiagnostic = diagnostics::add)
             var queued = 0
             try {
                 server.start()
                 // The server exists but no interactive window manager is registered.
                 assertFalse(client.request(file.getPath(), pidPath))
                 server.registerUiReopenHandler { queued++ }
-                assertTrue(client.request(file.getPath(), pidPath))
+                assertTrue(client.request(file.getPath(), pidPath), diagnostics.joinToString())
                 assertEquals(1, queued)
                 Files.writeString(pidPath, Long.MAX_VALUE.toString())
                 assertFalse(client.request(file.getPath(), pidPath))
@@ -126,11 +127,12 @@ class CliReopenClientTest {
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
             Files.writeString(pidPath, ProcessHandle.current().pid().toString())
-            val client = CliReopenClient(timeoutMillis = 300)
+            val diagnostics = mutableListOf<String>()
+            val client = CliReopenClient(timeoutMillis = 300, trustDiagnostic = diagnostics::add)
             try {
                 server.start()
                 val endpoint = Json.decodeFromString<CliEndpoint>(Files.readString(file.getPath()))
-                assertTrue(client.readTrustedEndpoint(file.getPath()) != null)
+                assertTrue(client.readTrustedEndpoint(file.getPath()) != null, diagnostics.joinToString())
                 file.write(endpoint.copy(pid = Long.MAX_VALUE))
                 assertEquals(null, client.readTrustedEndpoint(file.getPath()))
                 file.write(endpoint.copy(apiVersion = CLI_API_VERSION + 1))
