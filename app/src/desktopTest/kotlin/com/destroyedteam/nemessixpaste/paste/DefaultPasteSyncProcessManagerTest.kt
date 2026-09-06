@@ -6,10 +6,15 @@ import com.destroyedteam.nemessixpaste.net.clientapi.ConnectionRefused
 import com.destroyedteam.nemessixpaste.net.clientapi.FailureResult
 import com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult
 import com.destroyedteam.nemessixpaste.net.clientapi.UnknownError
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -22,6 +27,7 @@ import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class DefaultPasteSyncProcessManagerTest {
 
@@ -345,39 +351,52 @@ class DefaultPasteSyncProcessManagerTest {
             val manager = DefaultPasteSyncProcessManager()
             val pasteDataId = 123L
             val progressValues = mutableListOf<Float>()
+            val initialObserved = CompletableDeferred<Unit>()
+            val intermediateObserved = CompletableDeferred<Unit>()
+            val finalObserved = CompletableDeferred<Unit>()
 
             val process = manager.getProcess(pasteDataId, 2)
 
-            // Collect progress updates
             val collectJob =
-                async {
+                launch(start = CoroutineStart.UNDISPATCHED) {
                     process.process.collect { progress ->
                         progressValues.add(progress)
+                        when (progress) {
+                            0.0f -> initialObserved.complete(Unit)
+                            0.5f -> intermediateObserved.complete(Unit)
+                            1.0f -> finalObserved.complete(Unit)
+                        }
                     }
                 }
 
-            delay(50.milliseconds) // Let collection start
-
-            val tasks =
-                listOf<suspend () -> Pair<Int, ClientApiResult>>(
-                    {
-                        delay(100.milliseconds)
-                        Pair(0, SuccessResult("Task 0"))
-                    },
-                    {
-                        delay(200.milliseconds)
-                        Pair(1, SuccessResult("Task 1"))
-                    },
-                )
-
-            manager.runTask(pasteDataId, tasks)
-
-            delay(50.milliseconds) // Let final progress update propagate
-            collectJob.cancel()
+            try {
+                withTimeout(10.seconds) {
+                    initialObserved.await()
+                    manager.runTask(
+                        pasteDataId,
+                        listOf(
+                            { Pair(0, SuccessResult("Task 0")) },
+                            {
+                                // StateFlow may conflate updates while the collector is
+                                // descheduled. Acknowledge 50% before allowing completion;
+                                // elapsed sleeps cannot establish that ordering on CI.
+                                intermediateObserved.await()
+                                Pair(1, SuccessResult("Task 1"))
+                            },
+                        ),
+                    )
+                    finalObserved.await()
+                }
+            } finally {
+                // Release the IO task too if a missing update times out this test.
+                intermediateObserved.cancel()
+                collectJob.cancelAndJoin()
+            }
 
             assertTrue(progressValues.contains(0.0f), "Should contain initial progress")
             assertTrue(progressValues.contains(0.5f), "Should contain intermediate progress")
             assertTrue(progressValues.contains(1.0f), "Should contain final progress")
+            assertEquals(listOf(0.0f, 0.5f, 1.0f), progressValues, "Progress should be ordered")
         }
 
     @Test
