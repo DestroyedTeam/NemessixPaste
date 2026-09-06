@@ -14,6 +14,7 @@
 - Git 源码 revision 是独立的构建身份，不拼入浏览器扩展的数字版本。
 - 旧 `v2.2.0-preview.1` Release 已撤回为草稿，保留旧标签及历史。继承项目的历史更新日志不重写成新产品的发布历史。
 - 增加 macOS arm64 原生预览包，继续使用证书免费的 ad-hoc 签名，不引入 Developer ID 或付费签名流程。
+- macOS CI 明确选择镜像内的 Xcode 26.3，避免默认 Xcode 16.4 的旧 SDK 无法编译 `NSGlassEffectView`；保留旧系统的 `NSVisualEffectView` 运行时回退，不改界面效果。
 - macOS 的构建清单放在签名 `.app` 外，避免破坏资源封印；OpenSSL 重新签名后，以移除签名的临时副本对照已校验 SHA-256 的原始输入，不放宽二进制完整性检查。
 
 ## 验证边界
