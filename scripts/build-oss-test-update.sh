@@ -49,7 +49,7 @@ case "$BASE_URL" in
         ;;
 esac
 
-VERSION_FILE="app/src/desktopMain/resources/crosspaste-version.properties"
+VERSION_FILE="app/src/desktopMain/resources/nemessixpaste-version.properties"
 OLD_VER="$(sed -n 's/^version=//p' "$VERSION_FILE" | head -1)"
 [ -n "$OLD_VER" ] || { echo "ERROR: could not read version from $VERSION_FILE" >&2; exit 1; }
 

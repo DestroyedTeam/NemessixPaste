@@ -4,7 +4,7 @@ import { toHeader } from "./ws-types";
 /**
  * WebSocket authentication for the extension, byte-compatible with desktop's
  * `WsAuthenticationCodec` / `WsAuthenticationContext`
- * (app/src/commonMain/kotlin/com/crosspaste/net/ws/WsAuthentication.kt).
+ * (app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/ws/WsAuthentication.kt).
  *
  * The desktop requires `authVersion=1` plus an AUTH_CHALLENGE → AUTH_PROOF →
  * AUTH_ACK handshake for any WebSocket that does not originate from loopback;

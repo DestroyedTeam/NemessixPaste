@@ -1,5 +1,4 @@
 <div align="center">
-   <img src="doc/en/marketing.webp" width="986px" height="518px" alt="poster" />
    <h1>NemessixPaste: Universal Pasteboard Across Devices</h1>
    <p>
       <b>Copy anything and paste it on any device, seamlessly</b>
@@ -7,7 +6,7 @@
       <br />
       <a href="https://github.com/DestroyedTeam/NemessixPaste/blob/main/README.zh-CN.md">简体中文</a>
        ·
-      <a href="https://github.com/CrossPaste/crosspaste-desktop" target="_blank">Upstream CrossPaste</a>
+      <a href="UPSTREAM_NOTICES.md">License & source notices</a>
       <br />
    </p>
 
@@ -75,7 +74,6 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-Additionally, a series of technical [blogs](https://crosspaste.com/en/blog/introduction) from the upstream CrossPaste project is being published (approximately one article per week). If you're interested in developing cross-platform applications, you're welcome to read them.
 
 ### 🌍 Building the Chrome Extension
 

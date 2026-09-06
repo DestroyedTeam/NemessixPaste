@@ -1,4 +1,4 @@
-# Boot the CrossPaste desktop app for a short time and fail if it crashes.
+# Boot the NemessixPaste desktop app for a short time and fail if it crashes.
 #
 # Local-only check — NOT wired into CI. Run it on a real Windows desktop
 # before landing dependency bumps; the headless GitHub runner produces
@@ -109,13 +109,13 @@ if (-not $proc.HasExited) {
     Get-CimInstance Win32_Process -Filter "ParentProcessId=$($proc.Id)" -ErrorAction SilentlyContinue |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
 }
-# Best-effort: kill any java.exe whose command line references CrossPaste.
+# Best-effort: kill any java.exe whose command line references NemessixPaste.
 # Narrow on `appEnv=DEVELOPMENT` so we never reach the user's locally
-# running PROD CrossPaste, which boots with `-DappEnv=PRODUCTION`.
+# running PROD NemessixPaste, which boots with `-DappEnv=PRODUCTION`.
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object {
         $_.Name -match '^(java|javaw)\.exe$' -and
-        $_.CommandLine -match 'com\.crosspaste\.CrossPaste' -and
+        $_.CommandLine -match 'com\.nemessixpaste\.NemessixPaste' -and
         $_.CommandLine -match 'appEnv=DEVELOPMENT'
     } |
     ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }
@@ -133,7 +133,7 @@ $failures = 0
 
 if (-not $started) {
     if ((Test-Path $LogFile) -and (Select-String -Path $LogFile -Pattern 'Another instance of the application is already running' -Quiet)) {
-        Write-Host '[smoke] FAIL: another CrossPaste DEV instance is already running and holds app.lock.'
+        Write-Host '[smoke] FAIL: another NemessixPaste DEV instance is already running and holds app.lock.'
         Write-Host '[smoke]       Quit it and rerun.'
     } else {
         Write-Host "[smoke] FAIL: app never logged 'NemessixPaste started' within ${BootTimeout}s"

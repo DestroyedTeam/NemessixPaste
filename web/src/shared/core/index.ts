@@ -4,23 +4,23 @@
  */
 
 import {
-  CrossPasteJson as KtJson,
-  CrossPasteHash as KtHash,
-  CrossPasteCrypto as KtCrypto,
+  NemessixPasteJson as KtJson,
+  NemessixPasteHash as KtHash,
+  NemessixPasteCrypto as KtCrypto,
   createPairingV3Initiator as ktCreatePairingV3Initiator,
   createSecureMessageProcessor as ktCreateSecureMessageProcessor,
   JsPairingV3Initiator,
   JsSecureMessageProcessor,
-} from "@crosspaste/core";
+} from "@nemessixpaste/core";
 
 /** JSON parsing utilities */
-export const CrossPasteJson = KtJson.getInstance();
+export const NemessixPasteJson = KtJson.getInstance();
 
 /** Hashing utilities (MurmurHash3, Base64) */
-export const CrossPasteHash = KtHash.getInstance();
+export const NemessixPasteHash = KtHash.getInstance();
 
 /** Crypto utilities — all async (WebCrypto backend) */
-export const CrossPasteCrypto = KtCrypto.getInstance();
+export const NemessixPasteCrypto = KtCrypto.getInstance();
 
 /**
  * Pairing v3 (SPAKE2 + PIN) initiator session. One instance per pairing

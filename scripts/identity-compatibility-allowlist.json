@@ -1,0 +1,176 @@
+{
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/app/MacAppStartUpServiceTest.kt": [
+    "assertEquals(\"com.crosspaste.mac.plist.disabled-by-nemessixpaste\", primary)",
+    "assertEquals(hashed, legacyMacLaunchAgentArchiveFileName(\"com.crosspaste.mac.plist\", identity, 1))",
+    "val hashed = legacyMacLaunchAgentArchiveFileName(\"com.crosspaste.mac.plist\", identity, 1)",
+    "val primary = disabledDirectory.resolve(\"com.crosspaste.mac.plist.disabled-by-nemessixpaste\")",
+    "val primary = legacyMacLaunchAgentArchiveFileName(\"com.crosspaste.mac.plist\", identity, 0)",
+    "val source = activeDirectory.resolve(\"com.crosspaste.mac.plist\")"
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/app/LinuxAppStartUpServiceTest.kt": [
+    "listOf(\"crosspaste.desktop\", \"nemessixpaste.desktop\"),"
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/app/WindowsAppStartUpServiceTest.kt": [
+    "listOf(\"CrossPaste\", \"NemessixPaste\"),"
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/path/DesktopUserDataMigrationTest.kt": [
+    "listOf(home.resolve(\"CrossPaste\").toOkioPath()),",
+    "val legacy = home.resolve(\"CrossPaste\")"
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/secure/MacosSecureStoreFactoryTest.kt": [
+    "(\"crosspaste-PRODUCTION-id\" to \"me\") to \"working-legacy\",",
+    "Triple(\"crosspaste-PRODUCTION-id\", \"working-legacy\", \"working-legacy\"),",
+    "assertEquals(\"legacy\", values[\"crosspaste-PRODUCTION-id\" to \"me\"])",
+    "legacyService = \"crosspaste-PRODUCTION-id\",",
+    "listOf(\"nemessixpaste-PRODUCTION-id\", \"crosspaste-PRODUCTION-id\"),",
+    "val values = mutableMapOf((\"crosspaste-PRODUCTION-id\" to \"me\") to \"legacy\")"
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/db/DesktopDriverFactoryTest.kt": [
+    ".resolve(\"crosspaste.db\")",
+    "userDataPathProvider.resolve(\"crosspaste.db\", AppFileType.DATA)"
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/SyncInfoHeaderCodec.kt": [
+    "const val HEADER: String = \"crosspaste-sync-info\""
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/utils/ResponseUtils.kt": [
+    "const val HEADER_EXCHANGE_TIMESTAMP: String = \"crosspaste-exchange-timestamp\""
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/paste/GuidePasteDataService.kt": [
+    "const val LEGACY_UPSTREAM_GUIDE = \"CrossPaste Guide\""
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/clientapi/SyncClientApi.kt": [
+    "append(\"crosspaste-host\", host)"
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/routing/PairingV3Routing.kt": [
+    "// the crosspaste-sync-info header, mirroring the v2 confirm route;"
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/routing/SyncRouting.kt": [
+    "val host = call.request.headers[\"crosspaste-host\"]"
+  ],
+  "app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/net/ws/WsAuthentication.kt": [
+    "CanonicalWriter(\"crosspaste-ws-envelope-v1\")",
+    "CanonicalWriter(\"crosspaste-ws-handshake-v1\")"
+  ],
+  "app/src/desktopMain/swift/MacosApi.swift": [
+    "let legacyIdentifier = NSUserInterfaceItemIdentifier(\"CrossPasteBackgroundLayer\")",
+    "type.rawValue == \"com.crosspaste\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/ui/AboutContentView.kt": [
+    "text = \"Based on CrossPaste · AGPL-3.0 · \\u00A9 2024 Compile Future\","
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/net/DesktopPasteBonjourService.kt": [
+    "\"crosspaste@${appInfo.appInstanceId}@${hostAddress.replace(\".\", \"_\")}\",",
+    "if (serviceName.startsWith(\"crosspaste@\")) {",
+    "private const val SERVICE_TYPE = \"_crosspasteService._tcp.local.\"",
+    "val servicePrefix = \"crosspaste@$appInstanceId@\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/app/DesktopAppStartUpService.kt": [
+    "internal const val LEGACY_APP_NAME: String = \"CrossPaste\"",
+    "internal const val LEGACY_LINUX_DESKTOP_FILE: String = \"crosspaste.desktop\"",
+    "internal const val LEGACY_MAC_BUNDLE_ID: String = \"com.crosspaste.mac\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/DesktopUserDataMigration.kt": [
+    "\"Both legacy CrossPaste and NemessixPaste user-data directories contain data; \" +",
+    "\"Legacy CrossPaste user data is a symbolic link: $legacySymlink; \" +",
+    "\"Legacy CrossPaste user data is in use; stop CrossPaste before migrating $legacy\",",
+    "* Prevents a running legacy CrossPaste process from changing its SQLite/WAL files while",
+    "private const val MIGRATION_MARKER_CONTENT = \"copied-from-crosspaste-v1\\n\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/DesktopAppPathProvider.kt": [
+    "legacyCandidates = listOf(appSupportRoot.resolve(\"CrossPaste\")),"
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/DesktopUserDataPathProvider.kt": [
+    "legacyCandidates = listOf(appSupportRoot.resolve(\"CrossPaste\")),"
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/secure/MacosSecureStoreFactory.kt": [
+    "* Resolve the NemessixPaste credential, importing the legacy CrossPaste value",
+    "internal const val LEGACY_UPSTREAM_KEYCHAIN_SERVICE_PREFIX = \"crosspaste-\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/db/DesktopDriverFactory.kt": [
+    "override val dbName: String = \"crosspaste.db\""
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/paste/MacosPasteboardService.kt": [
+    "// https://github.com/CrossPaste/crosspaste-desktop/issues/1874"
+  ],
+  "core/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/secure/PeerAuthenticator.kt": [
+    "private val AUTHENTICATION_DOMAIN = \"crosspaste-peer-auth-message-v1\".encodeToByteArray()",
+    "private val HKDF_INFO = \"crosspaste-peer-auth-key-v1\".encodeToByteArray()",
+    "private val HKDF_SALT = \"crosspaste-peer-auth-hkdf-v1\".encodeToByteArray()"
+  ],
+  "core/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/pairing/v3/Spake2P256.kt": [
+    "* info = \"CrossPaste-v3-SPAKE2-w\", L = 48)) mod n`. No memory-hard function —",
+    "const val W_INFO: String = \"CrossPaste-v3-SPAKE2-w\""
+  ],
+  "core/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/pairing/v3/PakeProvider.kt": [
+    "*    IKM = UTF-8(pin digits), info = \"CrossPaste-v3-SPAKE2-w\", L = 48)) mod p`."
+  ],
+  "core/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/pairing/v3/PairingV3.kt": [
+    "const val DOMAIN_INTENT: String = \"CrossPaste-Pairing-v3-Intent\"",
+    "const val DOMAIN_OFFER: String = \"CrossPaste-Pairing-v3-Offer\"",
+    "const val DOMAIN_PIN: String = \"CrossPaste-Pairing-v3-PIN\"",
+    "const val DOMAIN_TRANSCRIPT: String = \"CrossPaste-Pairing-v3-Transcript\"",
+    "const val LABEL_COMMIT_RECEIPT: String = \"crosspaste-v3-commit-receipt\"",
+    "const val LABEL_CONFIRM_ACCEPTOR: String = \"crosspaste-v3-confirm-acceptor\"",
+    "const val LABEL_CONFIRM_INITIATOR: String = \"crosspaste-v3-confirm-initiator\"",
+    "const val LABEL_HANDSHAKE_AEAD: String = \"crosspaste-v3-handshake-aead\""
+  ],
+  "core/src/commonTest/kotlin/com/destroyedteam/nemessixpaste/secure/SecureMessageCipherTest.kt": [
+    "\"crosspaste-secure-message-cipher-fixture-v1\","
+  ],
+  "shared/src/nativeAppMain/kotlin/com/destroyedteam/nemessixpaste/db/NativeDriverFactory.kt": [
+    "override val dbName: String = \"crosspaste.db\""
+  ],
+  "shared/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/path/PlatformUserDataPathProvider.kt": [
+    "const val LEGACY_UPSTREAM_DIR_NAME = \".crosspaste\""
+  ],
+  "cli/src/cliNativeMain/kotlin/com/destroyedteam/nemessixpaste/cli/platform/NativePlatformPathProvider.kt": [
+    "const val LEGACY_USER_DATA_DIR_ENV = \"CROSSPASTE_USER_DATA_DIR\""
+  ],
+  "e2e/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/e2e/protocol/DiscoveryDriver.kt": [
+    "const val SERVICE_TYPE: String = \"_crosspasteService._tcp.local.\"",
+    "if (parts.size == 3 && parts[0] == \"crosspaste\") {"
+  ],
+  "e2e/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/e2e/peer/BonjourAdvertiser.kt": [
+    "\"crosspaste@${appInfo.appInstanceId}@${addr.hostAddress.replace(\".\", \"_\")}\",",
+    "const val SERVICE_TYPE: String = \"_crosspasteService._tcp.local.\""
+  ],
+  "web/src/shared/storage/blob-store.ts": [
+    "const DB_NAME = \"crosspaste-blobs\";"
+  ],
+  "web/src/shared/storage/paste-store.ts": [
+    "const DB_NAME = \"crosspaste\";"
+  ],
+  "web/src/shared/api/sync.ts": [
+    "\"crosspaste-host\": config.host,",
+    "\"crosspaste-sync-info\": syncInfoHeader(clientSyncInfo),",
+    "* crosspaste-sync-info header (the extension is not mDNS-discoverable).",
+    ": { \"crosspaste-exchange-timestamp\": String(exchangeGeneration) };",
+    "const extraHeaders: Record<string, string> = { \"crosspaste-host\": config.host };",
+    "extraHeaders[\"crosspaste-sync-info\"] = syncInfoHeader(clientSyncInfo);"
+  ],
+  "web/src/shared/ws/ws-auth.ts": [
+    "const ENVELOPE_DOMAIN = \"crosspaste-ws-envelope-v1\";",
+    "const HANDSHAKE_DOMAIN = \"crosspaste-ws-handshake-v1\";"
+  ],
+  "web/src/shared/api/__tests__/sync-v2v3.test.ts": [
+    "const headerSyncInfo = JSON.parse(atob(init.headers[\"crosspaste-sync-info\"]));",
+    "expect(fetchMock.mock.calls[1][1].headers[\"crosspaste-exchange-timestamp\"])",
+    "expect(init.headers[\"crosspaste-exchange-timestamp\"]).toBe(\"1234567890\");",
+    "expect(init.headers[\"crosspaste-exchange-timestamp\"]).toBeUndefined();",
+    "expect(init.headers[\"crosspaste-host\"]).toBe(\"192.168.1.10\");",
+    "expect(init.headers[\"crosspaste-sync-info\"]).toBeTruthy();"
+  ],
+  "web/src/shared/ws/__tests__/ws-auth.test.ts": [
+    "const expected = canonical(\"crosspaste-ws-envelope-v1\", [",
+    "const expected = canonical(\"crosspaste-ws-handshake-v1\", ["
+  ],
+  "web/src/components/settings/AboutView.tsx": [
+    "<br />Based on CrossPaste · AGPL-3.0 · © 2024 Compile Future"
+  ],
+  "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/ui/management/ManagementAboutPane.kt": [
+    "\"© DestroyedTeam · Based on CrossPaste · AGPL-3.0 · © 2024 Compile Future\","
+  ],
+  "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/ui/management/ManagementRemainingPagesTest.kt": [
+    "assertTrue(expected.contains(\"CrossPaste\"))"
+  ]
+}

@@ -4,7 +4,7 @@ val versionProperties = Properties()
 project.projectDir
     .toPath()
     .parent
-    .resolve("app/src/desktopMain/resources/crosspaste-version.properties")
+    .resolve("app/src/desktopMain/resources/nemessixpaste-version.properties")
     .toFile()
     .reader()
     .use { versionProperties.load(it) }
@@ -70,8 +70,8 @@ configurations.all {
 
 tasks.register<JavaExec>("run") {
     group = "application"
-    description = "Run the CrossPaste e2e harness against a target device."
-    mainClass.set("com.crosspaste.e2e.cli.MainKt")
+    description = "Run the NemessixPaste e2e harness against a target device."
+    mainClass.set("com.destroyedteam.nemessixpaste.e2e.cli.MainKt")
     val desktopMain =
         kotlin.targets
             .getByName("desktop")

@@ -33,7 +33,7 @@ NemessixPaste's core design goal is to maximize the preservation of information 
 
 ## Priority of Paste Types
 
-The [default priority](https://github.com/DestroyedTeam/NemessixPaste/blob/main/app/src/commonMain/kotlin/com/crosspaste/db/paste/PasteType.kt) for previewing paste types is as follows:
+The [default priority](https://github.com/DestroyedTeam/NemessixPaste/blob/main/app/src/commonMain/kotlin/com/destroyedteam/nemessixpaste/db/paste/PasteType.kt) for previewing paste types is as follows:
 
 | Priority | Paste Type   |
 |----------|--------------|

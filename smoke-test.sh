@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boot the CrossPaste desktop app for a short time and fail if it crashes.
+# Boot the NemessixPaste desktop app for a short time and fail if it crashes.
 #
 # Local-only check — NOT wired into CI. Run it on a real desktop before
 # landing dependency bumps. Headless CI runners (Xvfb, no GL, missing
@@ -148,10 +148,10 @@ pkill -KILL -P "$APP_PID" 2>/dev/null || true
 kill -KILL "$APP_PID" 2>/dev/null || true
 # Best-effort: clean any orphan JVM the Gradle wrapper may have spawned.
 # Narrow on `appEnv=DEVELOPMENT` so we never reach the user's locally
-# running PROD CrossPaste, which boots with `-DappEnv=PRODUCTION`. Match the
+# running PROD NemessixPaste, which boots with `-DappEnv=PRODUCTION`. Match the
 # two substrings independently (mirrors smoke-test.ps1) so the kill survives
 # any future launcher that reorders JVM args.
-pgrep -f 'com\.crosspaste\.CrossPaste' 2>/dev/null \
+pgrep -f 'com\.nemessixpaste\.NemessixPaste' 2>/dev/null \
   | xargs -I{} sh -c 'ps -p {} -o command= 2>/dev/null | grep -q "appEnv=DEVELOPMENT" && kill -KILL {}' \
   2>/dev/null || true
 wait "$APP_PID" 2>/dev/null || true
@@ -164,8 +164,8 @@ failures=0
 
 if [ "$started" != "1" ]; then
   if grep -q "Another instance of the application is already running" "$LOG_FILE" 2>/dev/null; then
-    echo "[smoke] FAIL: another CrossPaste DEV instance is already running and holds app.lock." >&2
-    echo "[smoke]       Quit it (or 'pkill -f com.crosspaste.CrossPaste') and rerun." >&2
+    echo "[smoke] FAIL: another NemessixPaste DEV instance is already running and holds app.lock." >&2
+    echo "[smoke]       Quit it (or 'pkill -f com.destroyedteam.nemessixpaste.NemessixPaste') and rerun." >&2
   else
     echo "[smoke] FAIL: app never logged 'NemessixPaste started' within ${BOOT_TIMEOUT}s"
   fi

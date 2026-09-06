@@ -16,7 +16,7 @@ versionProperties.load(
     FileReader(
         project.projectDir
             .toPath()
-            .resolve("src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile(),
     ),
 )
@@ -337,7 +337,58 @@ tasks.withType<ComposeHotRun>().configureEach {
 // product group moves to the fork-owned identity. It is an internal source API,
 // not an installed application identifier.
 compose.resources {
-    packageOfResClass = "com.crosspaste.app.generated.resources"
+    packageOfResClass = "com.destroyedteam.nemessixpaste.app.generated.resources"
+}
+
+// Compose's local distributable path must ship the same CLI as Conveyor/CI.
+// Stage generated binaries outside source resources, and build only the host target.
+val hostCliTarget =
+    run {
+        val os = DefaultNativePlatform.getCurrentOperatingSystem()
+        val arm64 = System.getProperty("os.arch").let { it.contains("arm") || it.contains("aarch64") }
+        when {
+            os.isMacOsX -> if (arm64) "macosArm64" else "macosX64"
+            os.isWindows -> "mingwX64"
+            os.isLinux -> if (arm64) "linuxArm64" else "linuxX64"
+            else -> throw GradleException("No packaged CLI target for ${os.name}")
+        }
+    }
+val stagePackagedResources =
+    tasks.register<Sync>("stagePackagedResources") {
+        group = "distribution"
+        dependsOn(":cli:assembleDist${hostCliTarget.replaceFirstChar { it.uppercase() }}")
+        from(layout.projectDirectory.dir("resources"))
+        from(project(":cli").layout.projectDirectory.dir("dist/$hostCliTarget")) {
+            include("nemessixpaste-cli", "nemessixpaste-cli.exe")
+            into("common/bin")
+            filePermissions { unix("rwxr-xr-x") }
+        }
+        into(layout.buildDirectory.dir("generated/packagedResources"))
+        doLast {
+            val binary =
+                destinationDir.resolve(
+                    "common/bin/nemessixpaste-cli${if (hostCliTarget == "mingwX64") ".exe" else ""}",
+                )
+            check(binary.isFile && binary.length() > 0) { "Packaged CLI missing: $binary" }
+        }
+    }
+
+// jpackage copies resource files without preserving their POSIX execute bit,
+// even though both the CLI dist and Compose's staging directory retain 0755.
+// Restore it in the app image before DMG packaging or local signing consumes it.
+tasks.matching { it.name in setOf("createDistributable", "createReleaseDistributable") }.configureEach {
+    doLast {
+        if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+            val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
+            val binary =
+                layout.buildDirectory
+                    .file(
+                        "compose/binaries/$buildType/app/NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli",
+                    ).get()
+                    .asFile
+            check(binary.isFile && binary.setExecutable(true, false)) { "Cannot make packaged CLI executable: $binary" }
+        }
+    }
 }
 
 compose.desktop {
@@ -352,7 +403,7 @@ compose.desktop {
             configurationFiles.from("compose-desktop.pro")
         }
 
-        mainClass = "com.crosspaste.CrossPaste"
+        mainClass = "com.destroyedteam.nemessixpaste.NemessixPaste"
 
         if (os.isMacOsX || buildFullPlatform) {
             if (!buildFullPlatform) {
@@ -470,7 +521,7 @@ compose.desktop {
 
         nativeDistributions {
 
-            appResourcesRootDir = project.layout.projectDirectory.dir("resources")
+            appResourcesRootDir.set(layout.dir(stagePackagedResources.map { it.destinationDir }))
             packageName = "NemessixPaste"
             packageVersion = version.toString()
 
@@ -526,6 +577,7 @@ compose.desktop {
                 targetFormats(TargetFormat.Dmg)
 
                 macOS {
+                    iconFile.set(layout.projectDirectory.file("src/desktopMain/resources/branding/NemessixPaste.icns"))
                     bundleID = "com.destroyedteam.nemessixpaste"
                     appCategory = "public.app-category.utilities"
                     infoPlist {
@@ -614,7 +666,7 @@ tasks.withType<Test> {
     useJUnitPlatform {
         // Fast tier by default: suites tagged @IntegrationTest (real processes,
         // full handshakes, wall-clock timing) only run with -PintegrationTests,
-        // which release/beta CI builds pass. See com.crosspaste.test.IntegrationTest.
+        // which release/beta CI builds pass. See com.destroyedteam.nemessixpaste.test.IntegrationTest.
         if (!providers.gradleProperty("integrationTests").isPresent) {
             excludeTags("integration")
         }
@@ -717,10 +769,9 @@ data class JbrDetails(
 // Downloads the pinned libcrypto binaries (openssl.yaml) and stages each at
 // openssl/<target>/<runtime lib name>. conveyor.conf adds those files as bare
 // per-machine inputs; Conveyor moves shared libraries from inputs into the JVM
-// lib directory (= skiko.library.path) and signs them — the same directory the
-// skiko/tesseract natives land in. Packaging-only: dev/test resolve libcrypto
-// from the environment and never run this task. The checksum chain ends at the
-// downloaded file; the staging step is a local lossless copy.
+// native-library directory and signs them. Packaging-only: dev/test resolve
+// libcrypto from the environment and never run this task. The checksum chain
+// ends at the downloaded file; the staging step is a local lossless copy.
 tasks.register("prepareOpenSslLibs") {
     group = "build"
     description = "Download pinned libcrypto binaries and stage them per platform for Conveyor bundling."
@@ -769,18 +820,19 @@ tasks.register("prepareOpenSslLibs") {
 // Development-run parity with packaged builds: development runs (`app:run`,
 // `desktopRun`, every hot-reload entry point) stage the current platform's
 // pinned libcrypto first — JBR-style automatic download — and point the run
-// JVM at it through the crosspaste.libcrypto.path override, so pairing v3
-// works in development without a system OpenSSL. Only DEVELOPMENT runs are
-// wired: packaged builds and tests are unaffected, and `-PappEnv=PRODUCTION`
-// or BETA runs resolve the bundled library, which ignores overrides. An
-// explicit override — `-Dcrosspaste.libcrypto.path=...` on the Gradle
-// invocation, or CROSSPASTE_LIBCRYPTO_PATH in the environment — wins over the
-// staged library and skips the download entirely, so an offline machine with
-// its own libcrypto still starts.
+// JVM at it through the nemessixpaste.libcrypto.path override, so pairing v3
+// works in development without a system OpenSSL. The same current-platform
+// staging task is also reused below by macOS Compose native packaging. Only
+// DEVELOPMENT run tasks receive the override; `-PappEnv=PRODUCTION` or BETA
+// resolves the bundled library and ignores overrides. An explicit override —
+// `-Dnemessixpaste.libcrypto.path=...` on the Gradle invocation, or
+// NEMESSIXPASTE_LIBCRYPTO_PATH in the environment — wins for development runs and
+// skips the download entirely, so an offline machine with its own libcrypto
+// still starts.
 val devRunAppEnv: String = project.findProperty("appEnv")?.toString() ?: "DEVELOPMENT"
-val devLibcryptoPropertyOverride: String? = System.getProperty("crosspaste.libcrypto.path")
+val devLibcryptoPropertyOverride: String? = System.getProperty("nemessixpaste.libcrypto.path")
 val devLibcryptoOverridden: Boolean =
-    devLibcryptoPropertyOverride != null || System.getenv("CROSSPASTE_LIBCRYPTO_PATH") != null
+    devLibcryptoPropertyOverride != null || System.getenv("NEMESSIXPASTE_LIBCRYPTO_PATH") != null
 
 // Lazy so openssl.yaml is only parsed when a development run task is actually
 // configured, never for tests or unrelated builds; null on platforms
@@ -803,7 +855,7 @@ val prepareDevOpenSslLib =
     tasks.register("prepareDevOpenSslLib") {
         group = "build"
         description =
-            "Download and stage the pinned libcrypto for the current platform so development runs can load it."
+            "Download and stage the pinned libcrypto for current-platform runs and native packaging."
 
         val openSslYamlFile = project.projectDir.resolve("openssl.yaml")
         val openSslDir = project.projectDir.resolve("openssl")
@@ -840,19 +892,19 @@ fun JavaExec.wireDevLibcrypto() {
         // An environment variable reaches the child process on its own; a
         // Gradle -D property does not, so forward it (app-side priority stays
         // property > environment > platform candidates).
-        devLibcryptoPropertyOverride?.let { systemProperty("crosspaste.libcrypto.path", it) }
+        devLibcryptoPropertyOverride?.let { systemProperty("nemessixpaste.libcrypto.path", it) }
         return
     }
     val libFile = devOpenSslLibFile
     if (libFile == null) {
         logger.warn(
             "openssl.yaml defines no libcrypto binary for this platform; pairing v3 needs " +
-                "a system OpenSSL 3 or a crosspaste.libcrypto.path override to load.",
+                "a system OpenSSL 3 or a nemessixpaste.libcrypto.path override to load.",
         )
         return
     }
     dependsOn(prepareDevOpenSslLib)
-    systemProperty("crosspaste.libcrypto.path", libFile.absolutePath)
+    systemProperty("nemessixpaste.libcrypto.path", libFile.absolutePath)
 }
 
 tasks.withType<JavaExec>().configureEach {
@@ -928,6 +980,52 @@ fun currentOpenSslTarget(): String? {
         os.isLinux -> "linux-$arch"
         os.isWindows && arch == "x64" -> "windows-x64"
         else -> null
+    }
+}
+
+// Compose's macOS `createDistributable` consumes the jlink image under
+// build/compose/tmp/main/runtime. Conveyor already stages the same pinned
+// binary for release inputs, but the local Compose packaging path used by the
+// NemessixPaste installer does not. Add the library to the runtime image before
+// jpackage signs/copies it into Contents/runtime/Contents/Home/lib. Keeping this
+// as a final action of createRuntimeImage makes the library part of that task's
+// output snapshot rather than mutating another task's output afterward.
+if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+    val packagedMacOpenSslLib =
+        layout.buildDirectory.file("compose/tmp/main/runtime/lib/libcrypto.3.dylib")
+    val packagedOpenSslLicense =
+        layout.buildDirectory.file("compose/tmp/main/runtime/legal/openssl/LICENSE.txt")
+    val openSslLicense = layout.projectDirectory.file("third-party/licenses/openssl/LICENSE.txt")
+    val currentMacOpenSslLib =
+        providers.provider {
+            devOpenSslLibFile
+                ?: throw GradleException(
+                    "openssl.yaml has no libcrypto binary for this macOS architecture " +
+                        "(os.arch=${System.getProperty("os.arch")})",
+                )
+        }
+
+    tasks.matching { it.name == "createRuntimeImage" }.configureEach {
+        dependsOn(prepareDevOpenSslLib)
+        inputs.file(currentMacOpenSslLib)
+        inputs.file(openSslLicense)
+        outputs.file(packagedMacOpenSslLib)
+        outputs.file(packagedOpenSslLicense)
+
+        doLast {
+            val sourceLib = currentMacOpenSslLib.get()
+            val destinationLib = packagedMacOpenSslLib.get().asFile
+            val destinationLicense = packagedOpenSslLicense.get().asFile
+
+            destinationLib.parentFile.mkdirs()
+            sourceLib.copyTo(destinationLib, overwrite = true)
+            if (sha256Hex(sourceLib) != sha256Hex(destinationLib)) {
+                throw GradleException("Packaged macOS libcrypto does not match its pinned staged input")
+            }
+
+            destinationLicense.parentFile.mkdirs()
+            openSslLicense.asFile.copyTo(destinationLicense, overwrite = true)
+        }
     }
 }
 

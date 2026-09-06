@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  product-identity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify product identity, compatibility boundary and license copies
+        run: python3 scripts/check-product-identity.py
+      - name: Verify release isolation
+        run: bash .github/scripts/check-fork-release-isolation.sh
+
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -139,6 +149,17 @@ jobs:
       - name: Build common modules and desktop app
         run: ./gradlew :core:build :shared:build :app:build
 
+      - name: Preserve desktop test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-test-diagnostics
+          path: |
+            app/build/reports/tests/
+            app/build/reports/management-scenes/
+            app/build/test-results/
+          retention-days: 7
+
   # Compile gate for the CLI native binary, split from app-build so the two run
   # in parallel and app-only PRs skip the ~3 min Kotlin/Native build entirely.
   # The release links for linuxArm64 and mingwX64 guard the cross-compilation
@@ -254,7 +275,7 @@ jobs:
           exit $missing
 
   ci:
-    needs: [app-build, cli-build, web-build, openssl-verify]
+    needs: [product-identity, app-build, cli-build, web-build, openssl-verify]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -269,7 +290,9 @@ jobs:
           echo "cli-build: $cli_result"
           echo "web-build: $web_result"
           echo "openssl-verify: $openssl_result"
-          for result in "$app_result" "$cli_result" "$web_result" "$openssl_result"; do
+          identity_result="${{ needs.product-identity.result }}"
+          echo "product-identity: $identity_result"
+          for result in "$identity_result" "$app_result" "$cli_result" "$web_result" "$openssl_result"; do
             if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
               echo "CI failed"
               exit 1

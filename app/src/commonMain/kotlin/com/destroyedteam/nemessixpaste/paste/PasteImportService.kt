@@ -1,0 +1,227 @@
+package com.destroyedteam.nemessixpaste.paste
+
+import com.destroyedteam.nemessixpaste.app.AppFileType
+import com.destroyedteam.nemessixpaste.db.paste.PasteDao
+import com.destroyedteam.nemessixpaste.exception.PasteException
+import com.destroyedteam.nemessixpaste.exception.StandardErrorCode
+import com.destroyedteam.nemessixpaste.notification.MessageType
+import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
+import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
+import com.destroyedteam.nemessixpaste.paste.item.bindItem
+import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.utils.DateUtils
+import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import com.destroyedteam.nemessixpaste.utils.getCompressUtils
+import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import com.destroyedteam.nemessixpaste.utils.namedScope
+import com.destroyedteam.nemessixpaste.utils.noOptionParent
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okio.Path
+
+class PasteImportService(
+    private val notificationManager: NotificationManager,
+    private val pasteDao: PasteDao,
+    private val pasteItemReader: PasteItemReader,
+    private val searchContentService: SearchContentService,
+    private val userDataPathProvider: UserDataPathProvider,
+) {
+    private val logger = KotlinLogging.logger { }
+
+    private val codecsUtils = getCodecsUtils()
+
+    private val compressUtils = getCompressUtils()
+
+    private val fileUtils = getFileUtils()
+
+    private val ioCoroutineDispatcher = namedScope(ioDispatcher, "PasteImportService")
+
+    private val mutex = Mutex()
+
+    fun import(
+        pasteImportParam: PasteImportParam,
+        updateProgress: (Float) -> Unit,
+    ) {
+        ioCoroutineDispatcher.launch {
+            mutex.withLock {
+                doImport(pasteImportParam, updateProgress)
+            }
+        }
+    }
+
+    private suspend fun doImport(
+        pasteImportParam: PasteImportParam,
+        updateProgress: (Float) -> Unit,
+    ) {
+        var importTempPath: Path? = null
+        runCatching {
+            val tempDir = userDataPathProvider.resolve(appFileType = AppFileType.TEMP)
+            val epochMilliseconds = DateUtils.nowEpochMilliseconds()
+            val basePath = tempDir.resolve("import-$epochMilliseconds", true)
+            importTempPath = basePath
+            userDataPathProvider.autoCreateDir(basePath)
+            decompress(pasteImportParam, basePath)
+            val importCount =
+                fileUtils
+                    .listFiles(basePath) {
+                        it.name.endsWith(".count")
+                    }.first()
+                    .name
+                    .removeSuffix(".count")
+                    .toLong()
+            val pasteDataFile = basePath.resolve("paste.data")
+            if (!fileUtils.existFile(pasteDataFile)) {
+                throw PasteException(
+                    StandardErrorCode.IMPORT_FAIL.toErrorCode(),
+                    "Failed to find paste.data file",
+                )
+            }
+
+            var totalCount = 0L
+            var successCount = 0L
+
+            fileUtils.readByLines(pasteDataFile) { line ->
+                totalCount++
+                readPasteData(line)?.let { pasteData ->
+                    if (importPasteData(basePath, totalCount, pasteData)) {
+                        successCount++
+                    }
+                } ?: run {
+                    logger.error { "Error parsing paste data, index = $totalCount" }
+                }
+                // Reserve completion for the result notification and final bookkeeping below.
+                updateProgress((totalCount.toFloat() / importCount.coerceAtLeast(1).toFloat()).coerceAtMost(0.99f))
+            }
+            if (successCount > 0 && successCount < totalCount) {
+                notificationManager.sendNotification(
+                    title = { it.getText("import_partial") },
+                    messageType = MessageType.Warning,
+                )
+            } else if (successCount > 0) {
+                notificationManager.sendNotification(
+                    title = { it.getText("import_successful") },
+                    messageType = MessageType.Success,
+                )
+            } else if (totalCount > 0) {
+                notificationManager.sendNotification(
+                    title = { it.getText("import_fail") },
+                    messageType = MessageType.Error,
+                )
+            } else {
+                notificationManager.sendNotification(
+                    title = { it.getText("no_data_import") },
+                    messageType = MessageType.Warning,
+                )
+            }
+            updateProgress(1f)
+        }.onFailure { e ->
+            updateProgress(-1f)
+            logger.error(e) { "Error importing paste data" }
+            notificationManager.sendNotification(
+                title = { it.getText("import_fail") },
+                messageType = MessageType.Error,
+            )
+        }.apply {
+            importTempPath?.let { fileUtils.deleteFile(it) }
+        }
+    }
+
+    private suspend fun importPasteData(
+        basePath: Path,
+        index: Long,
+        pasteData: PasteData,
+    ): Boolean {
+        var recordId: Long? = null
+        return runCatching {
+            val id = pasteDao.createPasteData(pasteData)
+            recordId = id
+
+            val pasteCoordinate = pasteData.getPasteCoordinate(id = id)
+            val pasteAppearItem = pasteData.pasteAppearItem
+            val pasteCollection = pasteData.pasteCollection
+
+            val newPasteAppearItem = pasteAppearItem?.bindItem(pasteCoordinate)
+            val newPasteCollection = pasteCollection.bindItems(pasteCoordinate)
+
+            val importPasteData =
+                pasteData.copy(
+                    id = id,
+                    pasteAppearItem = newPasteAppearItem,
+                    pasteCollection = newPasteCollection,
+                    pasteSearchContent =
+                        searchContentService.createSearchContent(
+                            pasteData.source,
+                            newPasteAppearItem?.let { pasteItemReader.getSearchContent(it) },
+                        ),
+                )
+
+            val pasteFilesList = importPasteData.getPasteAppearItems().filterIsInstance<PasteFiles>()
+
+            if (pasteFilesList.isNotEmpty()) {
+                pasteDao.updateFilePath(importPasteData)
+            }
+            for (pasteFiles in pasteFilesList) {
+                moveResource(basePath, index, importPasteData, pasteFiles)
+            }
+
+            pasteDao.updatePasteState(id, PasteState.LOADED)
+        }.onFailure { e ->
+            logger.error(e) { "Error importing paste data, index = $index" }
+            recordId?.let { runCatching { pasteDao.updatePasteState(it, PasteState.DELETED) } }
+        }.isSuccess
+    }
+
+    private fun moveResource(
+        basePath: Path,
+        index: Long,
+        importPasteData: PasteData,
+        pasteFiles: PasteFiles,
+    ) {
+        val path =
+            basePath
+                .resolve(importPasteData.appInstanceId)
+                .resolve(index.toString())
+
+        for (filePath in pasteFiles.getFilePaths(userDataPathProvider)) {
+            val importFilePath = path.resolve(filePath.name)
+            userDataPathProvider.autoCreateDir(filePath.noOptionParent)
+            fileUtils.moveFile(importFilePath, filePath)
+        }
+    }
+
+    private fun readPasteData(line: String): PasteData? {
+        val json = codecsUtils.base64Decode(line).decodeToString()
+        return PasteData.fromStoredJson(json)
+    }
+
+    private fun decompress(
+        pasteImportParam: PasteImportParam,
+        decompressPath: Path,
+    ) {
+        pasteImportParam.importBufferedSource()?.let { bufferSource ->
+            try {
+                compressUtils
+                    .unzip(bufferSource, decompressPath)
+                    .onFailure {
+                        logger.error(it) { "Failed to decompress the file" }
+                        throw PasteException(
+                            errorCode = StandardErrorCode.IMPORT_FAIL.toErrorCode(),
+                            message = "Failed to decompress the file",
+                        )
+                    }
+            } finally {
+                runCatching { bufferSource.close() }
+            }
+        } ?: run {
+            throw PasteException(
+                errorCode = StandardErrorCode.IMPORT_FAIL.toErrorCode(),
+                message = "Failed to read the file",
+            )
+        }
+    }
+}

@@ -8,7 +8,7 @@ versionProperties.load(
         project.projectDir
             .toPath()
             .parent
-            .resolve("app/src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("app/src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile(),
     ),
 )
@@ -16,7 +16,7 @@ versionProperties.load(
 group = "com.destroyedteam.nemessixpaste"
 version =
     checkNotNull(versionProperties.getProperty("version")) {
-        "Missing 'version' in crosspaste-version.properties"
+        "Missing 'version' in nemessixpaste-version.properties"
     }
 
 fun gitRevision(): String? =
@@ -36,7 +36,7 @@ tasks.register("generateVersion") {
         project.projectDir
             .toPath()
             .parent
-            .resolve("app/src/desktopMain/resources/crosspaste-version.properties")
+            .resolve("app/src/desktopMain/resources/nemessixpaste-version.properties")
             .toFile()
     val tsOutputFile = project.file("src/shared/app/version.generated.ts")
     val manifestFile = project.file("manifest.json")
@@ -54,7 +54,7 @@ tasks.register("generateVersion") {
         tsOutputFile.parentFile.mkdirs()
         tsOutputFile.writeText(
             """
-            |// Auto-generated from app/src/desktopMain/resources/crosspaste-version.properties
+            |// Auto-generated from app/src/desktopMain/resources/nemessixpaste-version.properties
             |// Do not edit manually — run ./gradlew :web:generateVersion to regenerate
             |
             |export const APP_VERSION = "$fullVersion";

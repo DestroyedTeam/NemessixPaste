@@ -57,7 +57,7 @@ async function validateAndUpdateVersion() {
     }
 
     // Read the properties file
-    const propertiesPath = path.join(__dirname, '../../app/src/desktopMain/resources/crosspaste-version.properties');
+    const propertiesPath = path.join(__dirname, '../../app/src/desktopMain/resources/nemessixpaste-version.properties');
     console.log('Reading properties file:', propertiesPath);
     const propertiesContent = await fs.promises.readFile(propertiesPath, 'utf8');
     const propertiesVersionMatch = propertiesContent.match(/^version=([^\r\n]+)/m);
