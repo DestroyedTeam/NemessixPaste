@@ -10,6 +10,7 @@
 ## 版本规则
 - `nemessixpaste-version.properties` 为版本源：`version=0.0.1`、`prerelease=preview.1`。
 - 应用与 CLI 展示 `0.0.1-preview.1`；原生包的数字版本为 `0.0.1`，发布标签及文件名为 `v0.0.1-preview.1`。
+- JDK 21 的 macOS 打包器拒绝零开头的输入版本；仅打包中间过程使用 `1.0.0`，成品的 `CFBundleShortVersionString` 和 `.jpackage.xml` 恢复为 `0.0.1` 后再 ad-hoc 签名。独立的 `CFBundleVersion` 构建计数为 `1`，不作为产品发行版本。
 - Git 源码 revision 是独立的构建身份，不拼入浏览器扩展的数字版本。
 - 旧 `v2.2.0-preview.1` Release 已撤回为草稿，保留旧标签及历史。继承项目的历史更新日志不重写成新产品的发布历史。
 - 增加 macOS arm64 原生预览包，继续使用证书免费的 ad-hoc 签名，不引入 Developer ID 或付费签名流程。

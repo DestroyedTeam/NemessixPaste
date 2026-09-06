@@ -31,8 +31,12 @@ def default_tag():
     return "v" + release_version()
 
 
+def version_properties():
+    return dict(line.split("=", 1) for line in (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text().splitlines() if "=" in line and not line.startswith("#"))
+
+
 def release_version():
-    props = dict(line.split("=", 1) for line in (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text().splitlines() if "=" in line and not line.startswith("#"))
+    props = version_properties()
     return props["version"] + ("-" + props["prerelease"] if props.get("prerelease") else "")
 
 
@@ -71,7 +75,9 @@ def prepare(target, tag):
     java_home = java[0].parent.parent.resolve()
     properties = ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties"
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    properties.write_text(f"version={version}\nrevision={revision}\nprerelease={tag.split('-', 1)[1]}\n")
+    props = version_properties()
+    props.update(version=version, revision=revision, prerelease=tag.split("-", 1)[1])
+    properties.write_text("".join(f"{key}={value}\n" for key, value in props.items()))
     if "GITHUB_ENV" in os.environ:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             stream.write(f"JAVA_HOME={java_home}\nPREVIEW_TAG={tag}\n")
@@ -139,6 +145,8 @@ def verify(image, target):
         plist = plistlib.loads((Path(image) / "Contents/Info.plist").read_bytes())
         if plist.get("CFBundleIdentifier") != "com.destroyedteam.nemessixpaste" or plist.get("CFBundleShortVersionString") != release_version().split("-", 1)[0]:
             raise ValueError("macOS bundle identity/version does not match release metadata")
+        if plist.get("CFBundleVersion") != version_properties().get("macosBuild", "1"):
+            raise ValueError("macOS build counter does not match release metadata")
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(image)], check=True, capture_output=True)
         signature = subprocess.run(["codesign", "-d", "--verbose=2", str(image)], check=True, capture_output=True, text=True)
         if "Signature=adhoc" not in signature.stderr:
@@ -236,6 +244,9 @@ def package(image, target, tag, output):
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     manifest = {"product": "NemessixPaste", "tag": tag, "sourceCommit": source, "target": target, "signing": "ad-hoc" if target.startswith("macos-") else "unsigned", "files": {key: {"path": str(path.relative_to(image)), "sha256": digest(path)} for key, path in paths.items()}}
     manifest["version"] = tag.removeprefix("v")
+    manifest["packageVersion"] = validate_tag(tag)
+    if target.startswith("macos-"):
+        manifest["macosBuild"] = version_properties().get("macosBuild", "1")
     if target.startswith("macos-"):
         bundle_container = output / "macos-image" / "NemessixPaste"
         bundle_container.mkdir(parents=True, exist_ok=False)
