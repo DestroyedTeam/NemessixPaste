@@ -116,6 +116,7 @@ jobs:
           name: preview-diagnostics-${{ matrix.target }}-${{ github.sha }}
           path: |
             **/build/reports/tests/
+            app/build/reports/management-scenes/
             build/preview/*-process.log
             build/preview/*-smoke.json
             build/preview/*-home/**/logs/*.log

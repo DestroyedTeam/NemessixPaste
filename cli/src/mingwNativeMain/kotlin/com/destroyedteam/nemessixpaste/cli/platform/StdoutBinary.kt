@@ -4,6 +4,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import platform.posix.O_BINARY
 import platform.posix._fileno
 import platform.posix._setmode
+import platform.posix.stdin
 import platform.posix.stdout
 
 /**
@@ -16,5 +17,13 @@ import platform.posix.stdout
 fun prepareStdoutForBinary() {
     if (_setmode(_fileno(stdout), O_BINARY) == -1) {
         throw StdoutWriteException("failed to switch stdout to binary mode")
+    }
+}
+
+/** Preserve CRLF, lone CR and Ctrl-Z in piped text instead of applying CRT text translation. */
+@OptIn(ExperimentalForeignApi::class)
+fun prepareStdinForBinary() {
+    if (_setmode(_fileno(stdin), O_BINARY) == -1) {
+        throw StdinReadException("failed to switch stdin to binary mode")
     }
 }

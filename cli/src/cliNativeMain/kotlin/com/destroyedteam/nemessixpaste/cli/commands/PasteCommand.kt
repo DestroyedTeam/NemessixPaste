@@ -7,6 +7,7 @@ import com.destroyedteam.nemessixpaste.cli.api.CliClient
 import com.destroyedteam.nemessixpaste.cli.api.CliClientException
 import com.destroyedteam.nemessixpaste.cli.platform.resolveTerminalImageDisplay
 import com.destroyedteam.nemessixpaste.cli.platform.sixelPixelBox
+import com.destroyedteam.nemessixpaste.cli.platform.writeTextToStdout
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
 import com.github.ajalt.clikt.core.ProgramResult
@@ -119,11 +120,7 @@ class PasteCommand : CliktCommand(name = "paste") {
             echo("Error: paste #${detail.id} (${detail.typeName}) has no content.", err = true)
             throw ProgramResult(1)
         }
-        if (noNewline) {
-            print(content)
-        } else {
-            println(content)
-        }
+        writeTextToStdout(content, appendNewline = !noNewline)
     }
 
     /**

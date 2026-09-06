@@ -433,6 +433,7 @@ internal fun ManagementSearchField(
     val palette = LocalManagementPalette.current
     var focused by remember { mutableStateOf(false) }
     val large = LocalDensity.current.fontScale >= 1.3f
+    val inputLineHeight = with(LocalDensity.current) { 20.sp.toDp() }
     BasicTextField(
         value,
         onChange,
@@ -460,7 +461,9 @@ internal fun ManagementSearchField(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ManagementIcon("search", Modifier.size(14.dp))
-                Box(Modifier.weight(1f)) {
+                // A single-line field can otherwise size itself from Latin font
+                // metrics and clip the taller Windows CJK fallback glyphs.
+                Box(Modifier.weight(1f).heightIn(min = inputLineHeight), propagateMinConstraints = true) {
                     if (value.text.isEmpty()) {
                         Text(
                             placeholder,

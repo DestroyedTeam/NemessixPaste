@@ -133,12 +133,20 @@ def smoke(image, target, output, gui=False):
                 time.sleep(1)
             else:
                 raise RuntimeError("Packaged app did not become ready within 120 seconds")
-            fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'.encode('utf-8')
-            copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=fixture, env=env, capture_output=True, timeout=20, check=True)
-            paste_id = json.loads(copied.stdout)["id"]
-            pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=20, check=True)
-            if pasted.stdout != fixture:
-                raise ValueError(f"Raw CLI byte round-trip failed: {pasted.stdout!r}")
+            fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'
+            fixtures = {
+                "lf": fixture.encode("utf-8"),
+                "crlf": fixture.replace("\n", "\r\n").encode("utf-8"),
+                "mixed": b"  first\r\n\tsecond  \n\rthird\x1aend\n",
+            }
+            report["rawTextCases"] = []
+            for label, payload in fixtures.items():
+                copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=payload, env=env, capture_output=True, timeout=20, check=True)
+                paste_id = json.loads(copied.stdout)["id"]
+                pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=20, check=True)
+                if pasted.stdout != payload:
+                    raise ValueError(f"Raw CLI byte round-trip failed ({label}): {pasted.stdout!r}")
+                report["rawTextCases"].append(label)
             report["rawTextRoundTrip"] = True
             time.sleep(15 if gui else 2)
             if process.poll() is not None:

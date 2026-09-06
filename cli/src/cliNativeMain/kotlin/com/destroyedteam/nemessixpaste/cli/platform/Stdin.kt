@@ -42,6 +42,7 @@ class StdinReadException(
  */
 @OptIn(ExperimentalForeignApi::class)
 fun readAllStdin(): String {
+    prepareStdinForBinary()
     val chunks = mutableListOf<ByteArray>()
     val buffer = ByteArray(64 * 1024)
     var total = 0
