@@ -32,7 +32,9 @@ class CliSymlinkServiceTest {
 
     @BeforeTest
     fun setUp() {
-        tempDir = Files.createTempDirectory(NioPath.of("").toAbsolutePath(), "cli-symlink-test")
+        // The dev resolver walks every ancestor. A fixture inside the checkout
+        // would discover a real cli/dist build and invalidate the empty case.
+        tempDir = Files.createTempDirectory("cli-symlink-test")
         // Mirrors Contents/Resources/bin/nemessixpaste-cli under a fake jar path
         payloadBinDir = tempDir.resolve("Resources").resolve("bin")
         Files.createDirectories(payloadBinDir)
@@ -557,13 +559,20 @@ class CliSymlinkServiceTest {
         // A relative path written verbatim into /usr/local/bin/nemessixpaste
         // would resolve relative to /usr/local/bin as a dangling link — yet
         // still compare equal as INSTALLED
-        val configured = tempDir.resolve("custom-cli")
-        Files.write(configured, byteArrayOf(1))
-        val relative = NioPath.of("").toAbsolutePath().relativize(configured)
-        assertTrue(!relative.isAbsolute)
-        val resolved = resolveDevCliBinary(relative.toString(), tempDir, "macosArm64", "nemessixpaste-cli")
-        assertTrue(resolved!!.isAbsolute)
-        assertEquals(configured.toAbsolutePath().normalize(), resolved.toNioPath())
+        // Only this explicit-path case needs the cwd volume: Windows runners
+        // can keep their system temporary directory on a different drive.
+        val relativeFixture = Files.createTempDirectory(NioPath.of("").toAbsolutePath(), "cli-relative-test")
+        try {
+            val configured = relativeFixture.resolve("custom-cli")
+            Files.write(configured, byteArrayOf(1))
+            val relative = NioPath.of("").toAbsolutePath().relativize(configured)
+            assertTrue(!relative.isAbsolute)
+            val resolved = resolveDevCliBinary(relative.toString(), tempDir, "macosArm64", "nemessixpaste-cli")
+            assertTrue(resolved!!.isAbsolute)
+            assertEquals(configured.toAbsolutePath().normalize(), resolved.toNioPath())
+        } finally {
+            relativeFixture.toFile().deleteRecursively()
+        }
     }
 
     @Test
