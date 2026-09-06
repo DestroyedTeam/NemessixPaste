@@ -42,7 +42,12 @@ ktlint {
 // The CLI binary must report the same version as the app it ships with.
 // CI can override via -PcliVersion (the release workflow derives the full
 // version from the git tag before the version file is rewritten).
-val cliVersionValue = (project.findProperty("cliVersion") as? String) ?: versionProperties.getProperty("version")
+val cliVersionValue =
+    (project.findProperty("cliVersion") as? String)
+        ?: listOfNotNull(
+            versionProperties.getProperty("version"),
+            versionProperties.getProperty("prerelease")?.takeIf { it.isNotBlank() },
+        ).joinToString("-")
 
 val generateCliVersion =
     tasks.register("generateCliVersion") {

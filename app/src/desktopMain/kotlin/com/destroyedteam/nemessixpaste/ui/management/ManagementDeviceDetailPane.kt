@@ -135,7 +135,7 @@ internal fun ManagementDeviceDetailContent(
     details: @Composable () -> Unit = {},
 ) {
     val palette = LocalManagementPalette.current
-    val row = managementDeviceRow(device)
+    val row = managementDeviceRow(device, text)
     LazyColumn(
         Modifier.fillMaxSize().testTag("management.device-detail"),
         contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 29.dp, bottom = 24.dp),

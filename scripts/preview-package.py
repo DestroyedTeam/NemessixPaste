@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -16,12 +18,25 @@ import zipfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = {"windows-x64": ("windows-x64", "bin", ".exe"), "linux-x64": ("linux-x64", "lib", "")}
+TARGETS = {"windows-x64": ("windows-x64", "bin", ".exe"), "linux-x64": ("linux-x64", "lib", ""), "macos-arm64": ("osx-aarch64", "lib", "")}
 
 
 def digest(path, algorithm="sha256"):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, algorithm).hexdigest()
+
+
+def default_tag():
+    return "v" + release_version()
+
+
+def version_properties():
+    return dict(line.split("=", 1) for line in (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text().splitlines() if "=" in line and not line.startswith("#"))
+
+
+def release_version():
+    props = version_properties()
+    return props["version"] + ("-" + props["prerelease"] if props.get("prerelease") else "")
 
 
 def validate_tag(tag):
@@ -33,6 +48,10 @@ def validate_tag(tag):
 
 def prepare(target, tag):
     version = validate_tag(tag)
+    expected_arch = "arm64" if target == "macos-arm64" else "x64"
+    actual_arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    if expected_arch != actual_arch:
+        raise ValueError(f"Host architecture {actual_arch} does not match {target}")
     entry = yaml.safe_load((ROOT / "app/jbr.yaml").read_text(encoding="utf-8"))["jbr"][TARGETS[target][0]]
     cache = ROOT / "app/jbr"
     cache.mkdir(parents=True, exist_ok=True)
@@ -49,13 +68,15 @@ def prepare(target, tag):
         shutil.rmtree(destination)
     with tarfile.open(archive) as tar:
         tar.extractall(destination, filter="data")
-    java = list(destination.glob("*/bin/java" + TARGETS[target][2]))
+    java = list(destination.glob("*/Contents/Home/bin/java" if target.startswith("macos-") else "*/bin/java" + TARGETS[target][2]))
     if len(java) != 1:
         raise ValueError(f"Expected one JBR SDK, found {java}")
     java_home = java[0].parent.parent.resolve()
     properties = ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties"
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    properties.write_text(f"version={version}\nrevision={revision}\nprerelease={tag.split('-preview.')[1]}\n")
+    props = version_properties()
+    props.update(version=version, revision=revision, prerelease=tag.split("-", 1)[1])
+    properties.write_text("".join(f"{key}={value}\n" for key, value in props.items()))
     if "GITHUB_ENV" in os.environ:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
             stream.write(f"JAVA_HOME={java_home}\nPREVIEW_TAG={tag}\n")
@@ -66,6 +87,16 @@ def prepare(target, tag):
 
 def layout(image, target):
     image = Path(image).resolve()
+    if target.startswith("macos-"):
+        resources = image / "Contents/app/resources"
+        runtime = image / "Contents/runtime/Contents/Home"
+        return {
+            "launcher": image / "Contents/MacOS/NemessixPaste",
+            "cli": resources / "bin/nemessixpaste-cli",
+            "jvm": runtime / "lib/server/libjvm.dylib",
+            "crypto": runtime / "lib/libcrypto.3.dylib",
+            "license": runtime / "legal/openssl/LICENSE.txt",
+        }
     windows = target.startswith("windows-")
     resources = image / ("app/resources" if windows else "lib/app/resources")
     runtime = image / ("runtime" if windows else "lib/runtime")
@@ -90,30 +121,64 @@ def verify(image, target):
         raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
-    if target.startswith("linux-"):
+    if not target.startswith("windows-"):
         for name in ("launcher", "cli"):
             if not os.access(paths[name], os.X_OK):
                 raise ValueError(f"Packaged {name} is not executable")
+    if target.startswith("macos-"):
+        plist = plistlib.loads((Path(image) / "Contents/Info.plist").read_bytes())
+        if plist.get("CFBundleIdentifier") != "com.destroyedteam.nemessixpaste" or plist.get("CFBundleShortVersionString") != release_version().split("-", 1)[0]:
+            raise ValueError("macOS bundle identity/version does not match release metadata")
+        if plist.get("CFBundleVersion") != version_properties().get("macosBuild", "1"):
+            raise ValueError("macOS build counter does not match release metadata")
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(image)], check=True, capture_output=True)
+        signature = subprocess.run(["codesign", "-d", "--verbose=2", str(image)], check=True, capture_output=True, text=True)
+        if "Signature=adhoc" not in signature.stderr:
+            raise ValueError("Expected certificate-free ad-hoc macOS preview signature")
     return paths
+
+
+def smoke_environment(target, home, data):
+    env = dict(os.environ)
+    env["JAVA_TOOL_OPTIONS"] = f'-Duser.home="{home}"'
+    env["NEMESSIXPASTE_USER_DATA_DIR"] = str(data)
+    # macOS Security resolves its default Keychain through the OS HOME. A fake
+    # HOME has no default Keychain and SecItemAdd can wait for an invisible UI.
+    # Keep only the runner's OS HOME; Java and CLI data roots stay isolated.
+    if not target.startswith("macos-"):
+        env["HOME"] = str(home)
+    env["NO_COLOR"] = "1"
+    return env
+
+
+def require_disposable_macos_runner():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("macOS smoke requires a disposable GitHub-hosted runner; it must not create test credentials in a personal Keychain")
+    # Read-only preflight. Do not create/unlock a Keychain or alter its search
+    # list, ACL, default or certificates to make this gate pass.
+    subprocess.run(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
 
 
 def smoke(image, target, output, gui=False):
     """Run only with a fresh test home. GUI smoke != interactive UX acceptance."""
+    if target.startswith("macos-"):
+        require_disposable_macos_runner()
     paths = verify(image, target)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     home = output / ("gui-home" if gui else "headless-home")
     home.mkdir(exist_ok=False)
-    data = home / (".nemessixpaste" if target.startswith("windows-") else ".local/share/.nemessixpaste")
-    env = dict(os.environ)
+    data = home / ("Library/Application Support/NemessixPaste" if target.startswith("macos-") else ".nemessixpaste" if target.startswith("windows-") else ".local/share/.nemessixpaste")
     # Both app path providers use user.home. CLI gets an explicit matching root;
     # it must never auto-start or accidentally hit another installed instance.
-    env["JAVA_TOOL_OPTIONS"] = f'-Duser.home="{home}"'
-    env["NEMESSIXPASTE_USER_DATA_DIR"] = str(data)
-    env["HOME"] = str(home)
-    env["NO_COLOR"] = "1"
+    env = smoke_environment(target, home, data)
+    expected_version = release_version()
+    cli_result = subprocess.run([str(paths["cli"]), "--json", "version"], env=env, capture_output=True, check=True, timeout=15)
+    cli_version = json.loads(cli_result.stdout)["cliVersion"]
+    if cli_version != expected_version:
+        raise ValueError(f"Packaged CLI version {cli_version!r} != {expected_version!r}")
     mode = "gui" if gui else "headless"
-    report = {"target": target, "mode": mode, "interactiveAcceptance": False, "passed": False}
+    report = {"target": target, "mode": mode, "interactiveAcceptance": False, "passed": False, "cliVersion": cli_version, "expectedVersion": expected_version}
     log_path = output / f"{mode}-process.log"
     command = [str(paths["launcher"])] + ([] if gui else ["--headless"])
     with log_path.open("wb") as log:
@@ -129,9 +194,13 @@ def smoke(image, target, output, gui=False):
                     if status.get("running") is True:
                         report["readySeconds"] = round(time.monotonic() - started, 3)
                         report["appVersion"] = status["appVersion"]
+                        if report["appVersion"] != expected_version:
+                            raise ValueError(f"Packaged app version {report['appVersion']!r} != {expected_version!r}")
                         break
                 time.sleep(1)
             else:
+                report["lastStatusExitCode"] = result.returncode
+                report["lastStatusStderr"] = result.stderr.decode("utf-8", errors="replace")[-2000:]
                 raise RuntimeError("Packaged app did not become ready within 120 seconds")
             fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'
             fixtures = {
@@ -178,10 +247,21 @@ def package(image, target, tag, output):
     image = Path(image).resolve()
     stem = f"NemessixPaste-{tag}-{target}"
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    manifest = {"product": "NemessixPaste", "tag": tag, "sourceCommit": source, "target": target, "signing": "unsigned", "files": {key: {"path": str(path.relative_to(image)), "sha256": digest(path)} for key, path in paths.items()}}
-    (image / "BUILD-INFO.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest = {"product": "NemessixPaste", "tag": tag, "sourceCommit": source, "target": target, "signing": "ad-hoc" if target.startswith("macos-") else "unsigned", "files": {key: {"path": str(path.relative_to(image)), "sha256": digest(path)} for key, path in paths.items()}}
+    manifest["version"] = tag.removeprefix("v")
+    manifest["packageVersion"] = validate_tag(tag)
+    if target.startswith("macos-"):
+        manifest["macosBuild"] = version_properties().get("macosBuild", "1")
+    if target.startswith("macos-"):
+        bundle_container = output / "macos-image" / "NemessixPaste"
+        bundle_container.mkdir(parents=True, exist_ok=False)
+        shutil.copytree(image, bundle_container / image.name, symlinks=True)
+        archive_root = bundle_container
+    else:
+        archive_root = image
+    (archive_root / "BUILD-INFO.json").write_text(json.dumps(manifest, indent=2) + "\n")
     # Portable archives include the full app runtime, not just a launcher.
-    archive = Path(shutil.make_archive(str(output / stem), "zip" if target.startswith("windows-") else "gztar", image.parent, image.name))
+    archive = Path(shutil.make_archive(str(output / stem), "zip" if target.startswith("windows-") else "gztar", archive_root.parent, archive_root.name))
     (output / f"{stem}.sha256").write_text(f"{digest(archive)}  {archive.name}\n")
     (output / f"{stem}.json").write_text(json.dumps(manifest, indent=2) + "\n")
     # Verify extraction too: tar must preserve CLI execution permissions.
@@ -192,8 +272,10 @@ def package(image, target, tag, output):
     else:
         with tarfile.open(archive) as t:
             t.extractall(extracted, filter="data")
-    verify(extracted / image.name, target)
+    verify(extracted / archive_root.name / image.name if target.startswith("macos-") else extracted / image.name, target)
     shutil.rmtree(extracted)
+    if target.startswith("macos-"):
+        shutil.rmtree(archive_root)
     print(f"Packaged and verified: {archive}")
 
 
@@ -201,11 +283,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("prepare", "verify", "smoke", "package"))
     parser.add_argument("--target", required=True, choices=TARGETS)
-    parser.add_argument("--tag", default="v2.2.0-preview.1")
-    parser.add_argument("--image", type=Path, default=ROOT / "app/build/compose/binaries/main/app/NemessixPaste")
+    parser.add_argument("--tag", default=default_tag())
+    parser.add_argument("--image", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=ROOT / "build/preview")
     parser.add_argument("--gui", action="store_true")
     args = parser.parse_args()
+    if args.image is None:
+        args.image = ROOT / ("app/build/compose/binaries/main/app/NemessixPaste.app" if args.target.startswith("macos-") else "app/build/compose/binaries/main/app/NemessixPaste")
     if args.command == "prepare":
         prepare(args.target, args.tag)
     elif args.command == "verify":

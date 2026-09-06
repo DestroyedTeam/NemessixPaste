@@ -48,8 +48,8 @@ tasks.register("generateVersion") {
     doLast {
         val props = Properties()
         FileReader(versionFile).use { props.load(it) }
-        val revision = props.getProperty("revision")
-        val fullVersion = if (revision.isNullOrBlank()) version else "$version.$revision"
+        val prerelease = props.getProperty("prerelease")?.takeIf { it.isNotBlank() }
+        val fullVersion = prerelease?.let { "$version-$it" } ?: version.toString()
 
         tsOutputFile.parentFile.mkdirs()
         tsOutputFile.writeText(
@@ -66,9 +66,9 @@ tasks.register("generateVersion") {
         val updatedManifest =
             manifestText.replaceFirst(
                 Regex("\"version\"\\s*:\\s*\"[^\"]*\""),
-                "\"version\": \"$fullVersion\"",
+                "\"version\": \"$version\"",
             )
-        check(updatedManifest != manifestText || manifestText.contains("\"version\": \"$fullVersion\"")) {
+        check(updatedManifest != manifestText || manifestText.contains("\"version\": \"$version\"")) {
             "Failed to update version field in $manifestFile"
         }
         if (updatedManifest != manifestText) {

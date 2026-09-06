@@ -11,9 +11,32 @@ SPEC.loader.exec_module(preview)
 
 
 class PreviewPackageTest(unittest.TestCase):
+    def test_smoke_keeps_macos_keychain_home_but_isolates_application_data(self):
+        with patch.dict(preview.os.environ, {"HOME": "/runner-home"}, clear=True):
+            for target in preview.TARGETS:
+                env = preview.smoke_environment(target, Path("isolated home"), Path("isolated data"))
+                self.assertEqual('-Duser.home="isolated home"', env["JAVA_TOOL_OPTIONS"])
+                self.assertEqual("isolated data", env["NEMESSIXPASTE_USER_DATA_DIR"])
+                self.assertEqual("/runner-home" if target.startswith("macos-") else "isolated home", env["HOME"])
+            self.assertEqual({"HOME": "/runner-home"}, dict(preview.os.environ))
+
+    def test_macos_smoke_refuses_personal_and_self_hosted_keychains(self):
+        for env in ({}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+            with patch.dict(preview.os.environ, env, clear=True), patch.object(preview.subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "personal Keychain"):
+                    preview.require_disposable_macos_runner()
+                run.assert_not_called()
+
+    def test_disposable_macos_keychain_preflight_is_read_only(self):
+        with patch.dict(preview.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}, clear=True), patch.object(preview.subprocess, "run") as run:
+            preview.require_disposable_macos_runner()
+        run.assert_called_once_with(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
+
     def test_versioned_preview_tag_only(self):
-        self.assertEqual("2.2.0", preview.validate_tag("v2.2.0-preview.1"))
-        for tag in ("main", "beta", "v2.2.1-preview.1", "v2.2.0-preview.0", "v2.2.0-preview.1\n", "v2.2.0-preview.1;echo x"):
+        self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.1"))
+        self.assertEqual("v0.0.1-preview.1", preview.default_tag())
+        self.assertEqual("0.0.1-preview.1", preview.release_version())
+        for tag in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", "v0.0.1-preview.1\n", "v0.0.1-preview.1;echo x"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 preview.validate_tag(tag)
 
@@ -31,6 +54,12 @@ class PreviewPackageTest(unittest.TestCase):
         self.assertEqual(Path("image/lib/runtime/lib/server/libjvm.so").resolve(), paths["jvm"])
         self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
 
+    def test_macos_bundle_paths_and_native_architecture(self):
+        paths = preview.layout(Path("NemessixPaste.app"), "macos-arm64")
+        self.assertEqual(Path("NemessixPaste.app/Contents/MacOS/NemessixPaste").resolve(), paths["launcher"])
+        self.assertEqual(Path("NemessixPaste.app/Contents/runtime/Contents/Home/lib/libcrypto.3.dylib").resolve(), paths["crypto"])
+        self.assertNotIn("restartHelper", paths)
+
     def test_missing_payload_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "Missing packaged launcher"):
@@ -44,6 +73,14 @@ class PreviewPackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "OpenSSL differs"):
                 preview.verify(directory, "linux-x64")
 
+    def test_macos_never_accepts_unpinned_crypto(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for file in preview.layout(directory, "macos-arm64").values():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"arbitrary replacement code")
+            with self.assertRaisesRegex(ValueError, "Packaged OpenSSL"):
+                preview.verify(directory, "macos-arm64")
+
     def test_archive_carries_source_and_full_runtime(self):
         for target in preview.TARGETS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
@@ -55,10 +92,13 @@ class PreviewPackageTest(unittest.TestCase):
                     file.chmod(0o755)
                 output = Path(directory) / "output"
                 with patch.object(preview, "verify", return_value=paths) as check:
-                    preview.package(image, target, "v2.2.0-preview.1", output)
+                    preview.package(image, target, "v0.0.1-preview.1", output)
                     self.assertEqual(2, check.call_count)
-                manifest = json.loads((image / "BUILD-INFO.json").read_text())
-                self.assertEqual("unsigned", manifest["signing"])
+                manifest = json.loads(next(output.glob("NemessixPaste-*.json")).read_text())
+                self.assertEqual("0.0.1-preview.1", manifest["version"])
+                if target.startswith("macos-"):
+                    self.assertFalse((image / "BUILD-INFO.json").exists(), "Do not mutate a signed .app")
+                self.assertEqual("ad-hoc" if target.startswith("macos-") else "unsigned", manifest["signing"])
                 self.assertEqual(40, len(manifest["sourceCommit"]))
                 self.assertEqual(set(paths), set(manifest["files"]))
                 self.assertEqual(1, len(list(output.glob("*.sha256"))))

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfo
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
+import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.net.PasteBonjourService
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
@@ -48,6 +49,7 @@ import org.koin.compose.koinInject
 @Composable
 fun ManagementDevicePane(modifier: Modifier = Modifier) {
     val screens = koinInject<ScreenProvider>()
+    val copywriter = koinInject<GlobalCopywriter>()
     val syncManager = koinInject<SyncManager>()
     val nearbyManager = koinInject<NearbyDeviceManager>()
     val bonjour = koinInject<PasteBonjourService>()
@@ -63,7 +65,7 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
     var showCurrent by rememberSaveable { mutableStateOf(false) }
     var requestFailed by remember { mutableStateOf(false) }
     // Device name lookup is a platform operation; do not execute it in composition.
-    var currentName by remember { mutableStateOf("当前设备") }
+    var currentName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(deviceUtils) {
         try {
@@ -113,17 +115,19 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item("header") {
-            ManagementPageHeader("设备", "查看已配对设备，管理本机与其他设备的连接。") {
-                ManagementAction("devices.add", "配对设备", primary = true) { screens.navigate(PairingCode) }
+            ManagementPageHeader(copywriter.getText("devices"), copywriter.getText("management_devices_description")) {
+                ManagementAction("devices.add", copywriter.getText("management_devices_pair"), primary = true) {
+                    screens.navigate(PairingCode)
+                }
             }
             Spacer(Modifier.height(12.dp))
         }
         item("current") {
             ManagementCardRow(
                 id = "devices.current",
-                title = currentName,
-                subtitle = "${platform.name} · 当前设备",
-                trailingText = "本机 ›",
+                title = currentName ?: copywriter.getText("current_device"),
+                subtitle = "${platform.name} · ${copywriter.getText("current_device")}",
+                trailingText = copywriter.getText("management_devices_local"),
                 icon = "devices",
                 onClick = { showCurrent = true },
             )
@@ -135,11 +139,18 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("已配对设备", color = palette.secondary, fontSize = 13.sp)
+                Text(copywriter.getText("management_devices_paired"), color = palette.secondary, fontSize = 13.sp)
                 if (groups.offline.isNotEmpty()) {
                     ManagementAction(
                         "devices.offline-toggle",
-                        "${if (offlineExpanded) "隐藏" else "显示"}离线设备 (${groups.offline.size})",
+                        copywriter.getText(
+                            if (offlineExpanded) {
+                                "management_devices_hide_offline"
+                            } else {
+                                "management_devices_show_offline"
+                            },
+                            groups.offline.size,
+                        ),
                     ) { offlineExpanded = !offlineExpanded }
                 }
             }
@@ -148,13 +159,19 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             item("paired-empty") {
                 ManagementCardRow(
                     "devices.empty",
-                    "还没有配对设备",
-                    "先在另一台设备打开 NemessixPaste，再开始配对。",
+                    copywriter.getText("management_devices_empty"),
+                    copywriter.getText("management_devices_empty_description"),
                     icon = "devices",
                 )
             }
             item("start-pairing") {
-                ManagementAction("devices.start-pairing", "开始配对", primary = true) { screens.navigate(PairingCode) }
+                ManagementAction(
+                    "devices.start-pairing",
+                    copywriter.getText("management_pairing_start"),
+                    primary = true,
+                ) {
+                    screens.navigate(PairingCode)
+                }
             }
         }
         items(groups.online, key = { "paired-${it.appInstanceId}" }) { device ->
@@ -164,7 +181,10 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             items(groups.offline, key = { "offline-${it.appInstanceId}" }) { device ->
                 ManagementLiveDeviceRow(device) { screens.navigate(DeviceDetail(device.appInstanceId)) }
                 Spacer(Modifier.height(12.dp))
-                ManagementAction("devices.retry.${device.appInstanceId}", "重新连接") {
+                ManagementAction(
+                    "devices.retry.${device.appInstanceId}",
+                    copywriter.getText("management_devices_reconnect"),
+                ) {
                     requestRefresh(listOf(device.appInstanceId))
                 }
             }
@@ -172,7 +192,7 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
         if (requestFailed) {
             item("request-error") {
                 Text(
-                    "暂时无法发起刷新。已配对设备仍保留，请检查网络后重试。",
+                    copywriter.getText("management_devices_refresh_failed"),
                     color = palette.danger,
                     fontSize = 13.sp,
                     modifier = Modifier.testTag("devices.error"),
@@ -181,14 +201,14 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
         }
         item("nearby-heading") {
             Spacer(Modifier.height(18.dp))
-            Text("附近设备", color = palette.secondary, fontSize = 13.sp)
+            Text(copywriter.getText("nearby_devices"), color = palette.secondary, fontSize = 13.sp)
         }
         if (searching) {
             item("discovering") {
                 ManagementCardRow(
                     "devices.discovering",
-                    "正在查找附近设备…",
-                    "发现过程在后台运行，你仍可以查看其他页面。",
+                    copywriter.getText("management_devices_discovering"),
+                    copywriter.getText("management_devices_discovering_description"),
                     icon = "sync",
                 )
             }
@@ -198,8 +218,8 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             ManagementCardRow(
                 id = "devices.nearby.${device.appInfo.appInstanceId}",
                 title = device.endpointInfo.deviceName,
-                subtitle = "${device.endpointInfo.platform.name} · 附近设备",
-                trailingText = "详情 ›",
+                subtitle = "${device.endpointInfo.platform.name} · ${copywriter.getText("nearby_devices")}",
+                trailingText = copywriter.getText("management_devices_details"),
                 icon = "devices",
                 onClick = { screens.navigate(NearbyDeviceDetail(device.appInfo.appInstanceId)) },
             )
@@ -208,22 +228,22 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             item("nearby-empty") {
                 ManagementCardRow(
                     "devices.nearby",
-                    "没有发现新的设备",
-                    "请在另一台设备打开 NemessixPaste，并连接同一局域网。",
+                    copywriter.getText("management_devices_nearby_empty"),
+                    copywriter.getText("management_devices_nearby_description"),
                     icon = "sync",
                 )
             }
         }
         item("nearby-actions") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                ManagementAction("devices.manual", "手动添加设备") { showManual = true }
-                ManagementAction("devices.refresh", "刷新") { requestRefresh(discovery = true) }
+                ManagementAction("devices.manual", copywriter.getText("add_device_manually")) { showManual = true }
+                ManagementAction("devices.refresh", copywriter.getText("refresh")) { requestRefresh(discovery = true) }
             }
         }
         item("trust-note") {
             Spacer(Modifier.height(18.dp))
             Text(
-                "设备配对建立信任关系；实际同步状态在设备详情中单独显示。",
+                copywriter.getText("management_devices_trust_note"),
                 color = palette.secondary,
                 fontSize = 13.sp,
                 modifier = Modifier.testTag("devices.trust-note"),
@@ -237,7 +257,8 @@ private fun ManagementLiveDeviceRow(
     device: SyncRuntimeInfo,
     onClick: () -> Unit,
 ) {
-    val row = managementDeviceRow(device)
+    val copywriter = koinInject<GlobalCopywriter>()
+    val row = managementDeviceRow(device, copywriter::getText)
     ManagementCardRow(
         id = "devices.paired.${row.id}",
         title = row.title,
@@ -256,22 +277,25 @@ internal data class ManagementDeviceRowData(
 )
 
 /** Never infer trust, connection success, or a fictitious last-seen time from a callback. */
-internal fun managementDeviceRow(device: SyncRuntimeInfo): ManagementDeviceRowData {
+internal fun managementDeviceRow(
+    device: SyncRuntimeInfo,
+    text: (String) -> String,
+): ManagementDeviceRowData {
     val status =
         when (device.connectState) {
             SyncState.CONNECTED ->
                 when {
-                    device.allowSend && device.allowReceive -> "同步正常"
-                    device.allowSend -> "只推送"
-                    device.allowReceive -> "只接收"
-                    else -> "暂停同步"
+                    device.allowSend && device.allowReceive -> text("sync_status_synced")
+                    device.allowSend -> text("sync_status_outgoing_only")
+                    device.allowReceive -> text("sync_status_incoming_only")
+                    else -> text("sync_status_paused")
                 }
-            SyncState.CONNECTING -> "正在连接"
-            SyncState.DISCONNECTED -> "离线"
-            SyncState.UNMATCHED -> "配对错误"
-            SyncState.UNVERIFIED -> "待配对"
-            SyncState.INCOMPATIBLE -> "不兼容"
-            else -> "状态未知"
+            SyncState.CONNECTING -> text("sync_status_connecting")
+            SyncState.DISCONNECTED -> text("sync_status_disconnected")
+            SyncState.UNMATCHED -> text("sync_status_unmatched")
+            SyncState.UNVERIFIED -> text("sync_status_unverified")
+            SyncState.INCOMPATIBLE -> text("sync_status_incompatible")
+            else -> text("management_device_status_unknown")
         }
     return ManagementDeviceRowData(
         id = device.appInstanceId,

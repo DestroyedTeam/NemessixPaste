@@ -1,3 +1,13 @@
+# [0.0.1] - 2026-09-06
+
+## First NemessixPaste preview
+NemessixPaste starts its own version sequence at 0.0.1. This is preview.1, not a stable release. Device and pairing pages now use the selected application language, including connection states, pairing instructions, countdowns and accessible labels. App, CLI and package versions share the same release identifier.
+
+Windows, Linux and macOS packages remain engineering previews until their platform-specific interaction checks are complete. Public-network pairing and relay are not included.
+
+## Inherited project history
+The older entries below document inherited code history, not NemessixPaste release versions.
+
 # [2.2.0] - 2026-08-31
 
 ## ⌨️ Brand-new command-line tool

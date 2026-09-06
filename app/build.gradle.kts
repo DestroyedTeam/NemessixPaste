@@ -594,6 +594,11 @@ compose.desktop {
                 targetFormats(TargetFormat.Dmg)
 
                 macOS {
+                    // JDK 21 jpackage rejects a zero major even for app images.
+                    // Only its intermediate input uses 1.0.0; the finalizer below
+                    // restores the actual release version before ad-hoc signing.
+                    packageVersion = if (version.toString().startsWith("0.")) "1.0.0" else version.toString()
+                    packageBuildVersion = versionProperties.getProperty("macosBuild", "1")
                     iconFile.set(layout.projectDirectory.file("src/desktopMain/resources/branding/NemessixPaste.icns"))
                     bundleID = "com.destroyedteam.nemessixpaste"
                     appCategory = "public.app-category.utilities"
@@ -675,6 +680,44 @@ compose.desktop {
                     }
                 }
             }
+        }
+    }
+}
+
+if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+    tasks.matching { it.name in setOf("createDistributable", "createReleaseDistributable") }.configureEach {
+        val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
+        val finalizer = rootProject.layout.projectDirectory.file("scripts/macos-bundle-version.py")
+        inputs.file(finalizer)
+        inputs.file(layout.projectDirectory.file("openssl.yaml"))
+        inputs.property("productVersion", version.toString())
+        inputs.property("macosBuild", versionProperties.getProperty("macosBuild", "1"))
+        doLast {
+            val cryptoTarget = checkNotNull(currentOpenSslTarget())
+            val crypto = loadOpenSslReleases(projectDir.resolve("openssl.yaml")).openssl.targets.getValue(cryptoTarget)
+            val bundle =
+                layout.buildDirectory
+                    .dir("compose/binaries/$buildType/app/NemessixPaste.app")
+                    .get()
+                    .asFile
+            val process =
+                ProcessBuilder(
+                    "python3",
+                    finalizer.asFile.absolutePath,
+                    "--image",
+                    bundle.absolutePath,
+                    "--version",
+                    version.toString(),
+                    "--build",
+                    versionProperties.getProperty("macosBuild", "1"),
+                    "--crypto-input",
+                    projectDir.resolve("openssl/$cryptoTarget/${crypto.libName}").absolutePath,
+                    "--crypto-sha256",
+                    crypto.sha256,
+                ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0) { "macOS version finalization failed: $output" }
+            logger.lifecycle(output)
         }
     }
 }

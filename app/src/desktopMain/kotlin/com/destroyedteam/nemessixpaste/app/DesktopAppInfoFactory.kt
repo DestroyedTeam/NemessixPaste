@@ -58,21 +58,14 @@ class DesktopAppInfoFactory(
             properties: Properties?,
         ): String {
             val version = properties?.getProperty("version", "Unknown") ?: return "Unknown"
+            val prerelease = properties.getProperty("prerelease")?.takeIf { it.isNotBlank() }
+            val releaseVersion = prerelease?.let { "$version-$it" } ?: version
 
             return when (appEnv) {
-                AppEnv.DEVELOPMENT -> "$version-dev"
-                AppEnv.TEST -> "$version-test"
-                else -> {
-                    val beta =
-                        if (appEnv == AppEnv.BETA) {
-                            "-beta"
-                        } else {
-                            ""
-                        }
-                    properties.getProperty("prerelease")?.let { prerelease ->
-                        "$version$beta-$prerelease"
-                    } ?: "$version$beta"
-                }
+                AppEnv.DEVELOPMENT -> "$releaseVersion-dev"
+                AppEnv.TEST -> "$releaseVersion-test"
+                AppEnv.BETA -> if (prerelease == null) "$version-beta" else releaseVersion
+                else -> releaseVersion
             }
         }
     }

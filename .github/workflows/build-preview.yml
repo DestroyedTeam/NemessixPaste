@@ -6,15 +6,22 @@ on:
       preview_tag:
         description: Versioned private preview tag (no automatic publication)
         required: true
-        default: v2.2.0-preview.1
+        default: v0.0.1-preview.1
   pull_request:
     branches: [main]
     paths:
       - '.github/workflows/build-preview.yml'
       - 'scripts/preview-package.py'
+      - 'scripts/macos-bundle-version.py'
+      - 'scripts/install-nemessixpaste-macos-local.sh'
+      - 'scripts/tests/test_macos_bundle_version.py'
       - 'scripts/tests/test_preview_package.py'
       - 'app/build.gradle.kts'
       - 'app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/**'
+      - 'app/src/**/ui/management/**'
+      - 'app/src/desktopMain/resources/i18n/**'
+      - 'app/src/desktopMain/resources/nemessixpaste-version.properties'
+      - 'cli/build.gradle.kts'
       - 'app/jbr.yaml'
       - 'app/openssl.yaml'
 
@@ -37,6 +44,8 @@ jobs:
             os: windows-2022
           - target: linux-x64
             os: ubuntu-24.04
+          - target: macos-arm64
+            os: macos-15
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -44,7 +53,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: "1"
-      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v2.2.0-preview.1' }}
+      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v0.0.1-preview.1' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -52,6 +61,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Select the macOS SDK required by the native material bridge
+        if: runner.os == 'macOS'
+        run: |
+          # macos-15 defaults to Xcode 16.4; availability guards do not make
+          # NSGlassEffectView compilable with its pre-macOS-26 SDK.
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          test -d "$DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
       - name: Prepare packaging tools
         run: python -m pip install PyYAML==6.0.3
       - name: Verify packaging contracts
@@ -59,6 +78,7 @@ jobs:
           python scripts/check-product-identity.py
           bash .github/scripts/check-fork-release-isolation.sh
           python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
       - name: Cache pinned JBR archive
         uses: actions/cache@v5
         with:
@@ -90,6 +110,9 @@ jobs:
         run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --continue --no-daemon --max-workers=2
       - name: Build unsigned portable application
         run: ./gradlew :app:createDistributable -PappEnv=BETA "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+      - name: Verify macOS installer in isolated staging (no installation)
+        if: runner.os == 'macOS'
+        run: bash scripts/install-nemessixpaste-macos-local.sh --no-build --verify-only
       - name: Validate native payload and headless lifecycle
         run: python scripts/preview-package.py smoke --target '${{ matrix.target }}'
       - name: Linux graphical startup smoke (X11 virtual display, not full desktop acceptance)
@@ -97,6 +120,9 @@ jobs:
         run: xvfb-run -a python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
       - name: Windows graphical startup smoke (not interactive acceptance)
         if: runner.os == 'Windows'
+        run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
+      - name: macOS graphical startup smoke (not interactive acceptance)
+        if: runner.os == 'macOS'
         run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
       - name: Archive verified application and SHA-256 manifest
         run: python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG"
