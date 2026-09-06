@@ -1456,12 +1456,12 @@ fi
 "$packaged_cli" version
 extract_entitlements "$staged_app" "$packaged_entitlements"
 
-# Sign every nested component and the outer bundle without consulting a
-# keychain. The default ad-hoc designated requirement binds authorization to
-# this exact build instead of trusting every app that reuses the bundle id.
+# Preserve verified nested components byte-for-byte, including pinned OpenSSL.
+# Only refresh the outer signature without consulting a keychain. The default
+# ad-hoc requirement stays bound to this build, never just the bundle id.
+/usr/bin/codesign --verify --deep --strict "$staged_app"
 /usr/bin/codesign \
     --force \
-    --deep \
     --options runtime \
     --timestamp=none \
     --generate-entitlement-der \

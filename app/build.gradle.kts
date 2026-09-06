@@ -689,9 +689,12 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
         val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
         val finalizer = rootProject.layout.projectDirectory.file("scripts/macos-bundle-version.py")
         inputs.file(finalizer)
+        inputs.file(layout.projectDirectory.file("openssl.yaml"))
         inputs.property("productVersion", version.toString())
         inputs.property("macosBuild", versionProperties.getProperty("macosBuild", "1"))
         doLast {
+            val cryptoTarget = checkNotNull(currentOpenSslTarget())
+            val crypto = loadOpenSslReleases(projectDir.resolve("openssl.yaml")).openssl.targets.getValue(cryptoTarget)
             val bundle =
                 layout.buildDirectory
                     .dir("compose/binaries/$buildType/app/NemessixPaste.app")
@@ -707,6 +710,10 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
                     version.toString(),
                     "--build",
                     versionProperties.getProperty("macosBuild", "1"),
+                    "--crypto-input",
+                    projectDir.resolve("openssl/$cryptoTarget/${crypto.libName}").absolutePath,
+                    "--crypto-sha256",
+                    crypto.sha256,
                 ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0) { "macOS version finalization failed: $output" }

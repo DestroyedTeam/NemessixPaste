@@ -13,6 +13,7 @@ on:
       - '.github/workflows/build-preview.yml'
       - 'scripts/preview-package.py'
       - 'scripts/macos-bundle-version.py'
+      - 'scripts/install-nemessixpaste-macos-local.sh'
       - 'scripts/tests/test_macos_bundle_version.py'
       - 'scripts/tests/test_preview_package.py'
       - 'app/build.gradle.kts'
@@ -109,6 +110,9 @@ jobs:
         run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --continue --no-daemon --max-workers=2
       - name: Build unsigned portable application
         run: ./gradlew :app:createDistributable -PappEnv=BETA "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+      - name: Verify macOS installer in isolated staging (no installation)
+        if: runner.os == 'macOS'
+        run: bash scripts/install-nemessixpaste-macos-local.sh --no-build --verify-only
       - name: Validate native payload and headless lifecycle
         run: python scripts/preview-package.py smoke --target '${{ matrix.target }}'
       - name: Linux graphical startup smoke (X11 virtual display, not full desktop acceptance)

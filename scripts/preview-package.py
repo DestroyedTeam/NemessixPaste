@@ -6,7 +6,6 @@ import json
 import os
 import platform
 import plistlib
-import tempfile
 from pathlib import Path
 import re
 import shutil
@@ -119,22 +118,7 @@ def verify(image, target):
             raise ValueError(f"Missing packaged {name}: {path}")
     pin = yaml.safe_load((ROOT / "app/openssl.yaml").read_text(encoding="utf-8"))["openssl"]["targets"][target]
     if digest(paths["crypto"]) != pin["sha256"]:
-        # macOS re-signs nested Mach-O libraries. Compare signature-free copies
-        # against the SHA-256-verified input, never skip the binary integrity gate.
-        pinned = ROOT / "app/openssl" / target / pin["libName"]
-        if not target.startswith("macos-") or platform.system() != "Darwin" or not pinned.is_file() or digest(pinned) != pin["sha256"]:
-            raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
-        with tempfile.TemporaryDirectory(prefix="preview-crypto-") as directory:
-            normalized = []
-            for name, source in (("input", pinned), ("packaged", paths["crypto"])):
-                copy = Path(directory) / name
-                shutil.copy2(source, copy)
-                signed = subprocess.run(["codesign", "-d", str(copy)], capture_output=True)
-                if signed.returncode == 0:
-                    subprocess.run(["codesign", "--remove-signature", str(copy)], check=True, capture_output=True)
-                normalized.append(digest(copy))
-            if normalized[0] != normalized[1]:
-                raise ValueError("Packaged OpenSSL code differs from verified input after removing signatures")
+        raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
     if not target.startswith("windows-"):

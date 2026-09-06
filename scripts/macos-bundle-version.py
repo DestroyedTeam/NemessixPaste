@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Finalize a Mac app's product/build versions before certificate-free signing."""
 import argparse
+import hashlib
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -32,10 +34,26 @@ def finalize(image, version, build):
         state.write(state_path, encoding="utf-8", xml_declaration=True)
 
 
+def restore_pinned_crypto(image, source, expected_sha256):
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256):
+        raise ValueError("Expected the pinned OpenSSL SHA-256")
+    source = Path(source)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("OpenSSL input differs from its pinned SHA-256")
+    destination = Path(image) / "Contents/runtime/Contents/Home/lib/libcrypto.3.dylib"
+    if not destination.is_file() or destination.is_symlink():
+        raise ValueError("Expected the packaged OpenSSL regular file")
+    # jpackage recursively re-signs this already linker-signed input. Restore
+    # the verified original, then seal the outer bundle without rewriting it.
+    shutil.copy2(source, destination)
+
+
 def sign_and_verify(image):
     # Explicit '-' never queries, creates, imports or unlocks a signing keychain.
+    # Nested components are already signed by jpackage/the pinned linker input.
+    # Do not recursively rewrite their bytes; verify every nested seal below.
     subprocess.run([
-        "/usr/bin/codesign", "--force", "--deep", "--options", "runtime",
+        "/usr/bin/codesign", "--force", "--options", "runtime",
         "--timestamp=none", "--generate-entitlement-der",
         "--preserve-metadata=entitlements,flags", "--sign", "-", str(image),
     ], check=True)
@@ -47,7 +65,10 @@ if __name__ == "__main__":
     parser.add_argument("--image", required=True, type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", required=True)
+    parser.add_argument("--crypto-input", required=True, type=Path)
+    parser.add_argument("--crypto-sha256", required=True)
     args = parser.parse_args()
     finalize(args.image, args.version, args.build)
+    restore_pinned_crypto(args.image, args.crypto_input, args.crypto_sha256)
     sign_and_verify(args.image)
     print(f"Verified NemessixPaste product version {args.version}, macOS build {args.build}; ad-hoc signature only.")
