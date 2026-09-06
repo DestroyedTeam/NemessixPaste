@@ -8,6 +8,10 @@ import io.mockk.every
 import io.mockk.mockk
 import okio.Path.Companion.toOkioPath
 import java.nio.file.Files
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -171,13 +175,33 @@ class DesktopMigrationTest {
         readOnlyDir.mkdirs()
         readOnlyDir.deleteOnExit()
 
-        readOnlyDir.setWritable(false)
+        // Windows ignores the DOS readonly flag on directories. Exercise a real
+        // denied create operation using a temporary ACL, not an ineffective flag.
+        val aclView = Files.getFileAttributeView(readOnlyDir.toPath(), AclFileAttributeView::class.java)
+        val originalAcl = aclView?.acl
+        if (aclView != null) {
+            val user =
+                readOnlyDir
+                    .toPath()
+                    .fileSystem.userPrincipalLookupService
+                    .lookupPrincipalByName(System.getProperty("user.name"))
+            val deny =
+                AclEntry
+                    .newBuilder()
+                    .setType(AclEntryType.DENY)
+                    .setPrincipal(user)
+                    .setPermissions(AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA)
+                    .build()
+            aclView.acl = listOf(deny) + requireNotNull(originalAcl)
+        } else {
+            readOnlyDir.setWritable(false)
+        }
         try {
             val migration = createMigration(storageDir)
             val result = migration.checkMigrationPath(readOnlyDir.toOkioPath())
             assertEquals("no_write_permission", result)
         } finally {
-            readOnlyDir.setWritable(true)
+            if (aclView != null) aclView.acl = requireNotNull(originalAcl) else readOnlyDir.setWritable(true)
         }
     }
 }

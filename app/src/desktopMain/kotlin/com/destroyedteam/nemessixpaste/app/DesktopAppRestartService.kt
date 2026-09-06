@@ -119,9 +119,7 @@ class WindowsAppRestartService(
         val restartLogPath = appPathProvider.resolve("restart.log", AppFileType.LOG)
         val scriptPath = appPath.resolve("bin").resolve(SCRIPT)
         // Path to the application's executable file, passed to the restart script
-        val exeFilePath =
-            appPathProvider.pasteAppExePath
-                .resolve("$AppName.exe")
+        val exeFilePath = windowsLauncherPath(appPathProvider.pasteAppPath)
 
         logger.info { "Restarting app script: $scriptPath\n$exeFilePath\nwith args: $pid" }
         val command =
@@ -133,6 +131,9 @@ class WindowsAppRestartService(
                 pid.toString(),
             )
         runCatching {
+            require(scriptPath.toFile().isFile && exeFilePath.toFile().isFile) {
+                "Windows restart helper or launcher is missing"
+            }
             val process =
                 ProcessBuilder(command)
                     .redirectOutput(restartLogPath.toFile())
@@ -160,15 +161,23 @@ class LinuxAppRestartService(
         val pid = ProcessHandle.current().pid()
         val appPath = appPathProvider.pasteAppPath
         val restartLogPath = appPathProvider.resolve("restart.log", AppFileType.LOG)
-        val scriptPath = appPath.resolve("bin").resolve(SCRIPT)
+        val resourceHelper = appPathProvider.pasteAppJarPath.resolve("bin").resolve(SCRIPT)
+        val scriptPath =
+            if (resourceHelper.toFile().isFile) resourceHelper else appPath.resolve("bin").resolve(SCRIPT)
+        val launcher =
+            resolveLinuxAutoStartLauncherPath(appPath, System.getenv("APPIMAGE"), System.getenv("APPDIR"))
         logger.info { "Restarting app script: $scriptPath\nwith args: $pid" }
         val command =
             listOf(
                 "bash",
                 scriptPath.toString(),
                 pid.toString(),
+                launcher.toString(),
             )
         runCatching {
+            require(launcher != null && launcher.toFile().isFile && scriptPath.toFile().isFile) {
+                "Linux restart helper or stable launcher is missing"
+            }
             val process =
                 ProcessBuilder(command)
                     .redirectOutput(restartLogPath.toFile())

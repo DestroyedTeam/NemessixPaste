@@ -170,7 +170,7 @@ class WindowsAppPathProvider : AppPathProvider {
 
     override val userHome: Path = Paths.get(systemProperty.get("user.home")).toOkioPath()
 
-    override val pasteAppPath: Path = getAppJarPath().noOptionParent.normalized()
+    override val pasteAppPath: Path = resolveWindowsPackagedAppRoot(getAppJarPath())
 
     override val pasteAppJarPath: Path = getAppJarPath()
 
@@ -277,6 +277,21 @@ internal fun resolveWindowsRuntimeLibraryPath(javaHome: String): Path = javaHome
 
 internal fun resolveLinuxRuntimeLibraryPath(javaHome: String): Path = javaHome.toPath().resolve("lib").normalized()
 
+internal fun resolveWindowsPackagedAppRoot(resources: Path): Path =
+    if (resources.name == "resources" && resources.parent?.name == "app") {
+        resources.noOptionParent.noOptionParent.normalized()
+    } else {
+        resources.noOptionParent.normalized()
+    }
+
+internal fun resolveLinuxPackagedAppRoot(resources: Path): Path =
+    if (resources.name == "resources" && resources.parent?.name == "app" && resources.parent?.parent?.name == "lib") {
+        resources.noOptionParent.noOptionParent.noOptionParent
+            .normalized()
+    } else {
+        resources.noOptionParent.noOptionParent.normalized()
+    }
+
 class LinuxAppPathProvider : AppPathProvider {
 
     companion object {
@@ -289,7 +304,7 @@ class LinuxAppPathProvider : AppPathProvider {
 
     override val userHome: Path = Paths.get(systemProperty.get("user.home")).toOkioPath()
 
-    override val pasteAppPath: Path = getAppJarPath().noOptionParent.noOptionParent.normalized()
+    override val pasteAppPath: Path = resolveLinuxPackagedAppRoot(getAppJarPath())
 
     override val pasteAppJarPath: Path = getAppJarPath()
 

@@ -358,6 +358,17 @@ val stagePackagedResources =
         group = "distribution"
         dependsOn(":cli:assembleDist${hostCliTarget.replaceFirstChar { it.uppercase() }}")
         from(layout.projectDirectory.dir("resources"))
+        if (hostCliTarget == "mingwX64") {
+            from(layout.projectDirectory.file("script/win_start.bat")) {
+                into("common/bin")
+                rename { "start.bat" }
+            }
+        } else if (hostCliTarget.startsWith("linux")) {
+            from(layout.projectDirectory.file("script/linux_start.sh")) {
+                into("common/bin")
+                rename { "start.sh" }
+            }
+        }
         from(project(":cli").layout.projectDirectory.dir("dist/$hostCliTarget")) {
             include("nemessixpaste-cli", "nemessixpaste-cli.exe")
             into("common/bin")

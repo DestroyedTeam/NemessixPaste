@@ -29,6 +29,7 @@ internal data class CliReopenResponse(
 /** A lock-conflict client only: never creates directories, listeners, services or endpoint files. */
 internal class CliReopenClient(
     private val timeoutMillis: Long = 2_000,
+    private val trustDiagnostic: (String) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -97,7 +98,7 @@ internal class CliReopenClient(
                 return null
             }
             endpoint
-        }.getOrNull()
+        }.onFailure { trustDiagnostic("${it.javaClass.simpleName}: ${it.message}") }.getOrNull()
 
     private fun matchesLockOwner(
         path: Path,
@@ -116,7 +117,11 @@ internal class CliReopenClient(
     ): Boolean {
         if (Files.isSymbolicLink(path)) return false
         val currentOwner = Files.getOwner(Path.of(System.getProperty("user.home")))
-        if (Files.getOwner(path, NOFOLLOW_LINKS) != currentOwner) return false
+        val actualOwner = Files.getOwner(path, NOFOLLOW_LINKS)
+        if (actualOwner != currentOwner) {
+            trustDiagnostic("Owner mismatch for ${path.fileName}: expected=$currentOwner actual=$actualOwner")
+            return false
+        }
         if (!path.fileSystem.supportedFileAttributeViews().contains("posix")) {
             // Windows uses the existing per-user profile / socket ACL boundary; no TCP fallback.
             return true

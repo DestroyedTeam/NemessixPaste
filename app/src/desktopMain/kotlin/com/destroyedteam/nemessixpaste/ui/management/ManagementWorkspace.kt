@@ -451,7 +451,7 @@ internal fun ManagementSearchField(
                     if (focused) palette.focus else palette.controlBoundary,
                     RoundedCornerShape(palette.controlRadius),
                 ).heightIn(min = if (large) 48.dp else 36.dp),
-        textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = if (large) 16.sp else 20.sp),
+        textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(palette.action),
         decorationBox = { inner ->
             Row(
@@ -466,7 +466,7 @@ internal fun ManagementSearchField(
                             placeholder,
                             color = palette.secondary,
                             fontSize = 13.sp,
-                            lineHeight = if (large) 16.sp else 20.sp,
+                            lineHeight = 20.sp,
                         )
                     }
                     inner()

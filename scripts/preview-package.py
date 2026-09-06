@@ -73,7 +73,8 @@ def layout(image, target):
     return {
         "launcher": image / ("NemessixPaste.exe" if windows else "bin/NemessixPaste"),
         "cli": resources / "bin" / ("nemessixpaste-cli.exe" if windows else "nemessixpaste-cli"),
-        "java": runtime / "bin" / ("java.exe" if windows else "java"),
+        "jvm": runtime / ("bin/server/jvm.dll" if windows else "lib/server/libjvm.so"),
+        "restartHelper": resources / "bin" / ("start.bat" if windows else "start.sh"),
         "crypto": runtime / TARGETS[target][1] / entry["libName"],
         "license": runtime / "legal/openssl/LICENSE.txt",
     }
@@ -90,7 +91,7 @@ def verify(image, target):
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
     if target.startswith("linux-"):
-        for name in ("launcher", "java", "cli"):
+        for name in ("launcher", "cli"):
             if not os.access(paths[name], os.X_OK):
                 raise ValueError(f"Packaged {name} is not executable")
     return paths
@@ -132,7 +133,7 @@ def smoke(image, target, output, gui=False):
                 time.sleep(1)
             else:
                 raise RuntimeError("Packaged app did not become ready within 120 seconds")
-            fixture = b'  preview whitespace\n\talpha = 1  \n\nhttps://example.invalid/preview\n'
+            fixture = '  preview whitespace\n\talpha = 1  \n\n中文 🧪\nhttps://example.invalid/preview\n'.encode('utf-8')
             copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=fixture, env=env, capture_output=True, timeout=20, check=True)
             paste_id = json.loads(copied.stdout)["id"]
             pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=20, check=True)

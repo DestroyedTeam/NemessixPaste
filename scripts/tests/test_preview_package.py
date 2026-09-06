@@ -21,11 +21,15 @@ class PreviewPackageTest(unittest.TestCase):
         paths = preview.layout(Path("image"), "windows-x64")
         self.assertEqual(Path("image/runtime/bin/libcrypto-3-x64.dll").resolve(), paths["crypto"])
         self.assertEqual(Path("image/app/resources/bin/nemessixpaste-cli.exe").resolve(), paths["cli"])
+        self.assertEqual(Path("image/runtime/bin/server/jvm.dll").resolve(), paths["jvm"])
+        self.assertEqual(Path("image/app/resources/bin/start.bat").resolve(), paths["restartHelper"])
 
     def test_linux_resources_and_runtime_have_different_roots(self):
         paths = preview.layout(Path("image"), "linux-x64")
         self.assertEqual(Path("image/lib/runtime/lib/libcrypto.so.3").resolve(), paths["crypto"])
         self.assertEqual(Path("image/lib/app/resources/bin/nemessixpaste-cli").resolve(), paths["cli"])
+        self.assertEqual(Path("image/lib/runtime/lib/server/libjvm.so").resolve(), paths["jvm"])
+        self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
 
     def test_missing_payload_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

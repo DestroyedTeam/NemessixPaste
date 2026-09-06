@@ -7,9 +7,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okio.Path
 import okio.Path.Companion.toOkioPath
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
-import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -31,7 +32,7 @@ class CliSymlinkServiceTest {
 
     @BeforeTest
     fun setUp() {
-        tempDir = createTempDirectory("cli-symlink-test")
+        tempDir = Files.createTempDirectory(NioPath.of("").toAbsolutePath(), "cli-symlink-test")
         // Mirrors Contents/Resources/bin/nemessixpaste-cli under a fake jar path
         payloadBinDir = tempDir.resolve("Resources").resolve("bin")
         Files.createDirectories(payloadBinDir)
@@ -371,6 +372,7 @@ class CliSymlinkServiceTest {
             assertEquals(CliSymlinkState.TRANSLOCATED, service.state.value)
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install fails when escalation claims success but the link is still wrong`() =
         runTest {
@@ -401,6 +403,7 @@ class CliSymlinkServiceTest {
             assertEquals(CliSymlinkState.INSTALLED, service.state.value)
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install falls back to escalation when the link dir is not writable`() =
         runTest {
@@ -454,6 +457,7 @@ class CliSymlinkServiceTest {
 
     private fun runSh(command: String): Int = ProcessBuilder("/bin/sh", "-c", command).start().waitFor()
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install shell template bails out on a foreign file without touching it`() {
         Files.write(linkPath, byteArrayOf(9))
@@ -461,12 +465,14 @@ class CliSymlinkServiceTest {
         assertEquals(9, Files.readAllBytes(linkPath)[0].toInt())
     }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install shell template creates the link when the path is free`() {
         assertEquals(0, runSh(renderInstallTemplate()))
         assertEquals(cliBinary, Files.readSymbolicLink(linkPath))
     }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install shell template replaces a wrong symlink`() {
         val other = tempDir.resolve("other-cli")
@@ -476,6 +482,7 @@ class CliSymlinkServiceTest {
         assertEquals(cliBinary, Files.readSymbolicLink(linkPath))
     }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `install shell template does not follow a symlink to a directory`() {
         val dir = tempDir.resolve("some-dir")
@@ -619,6 +626,7 @@ class CliSymlinkServiceTest {
         assertEquals(null, parseResolvedCommand(RESOLVED_MARKER))
     }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe marker starts on a new line after unterminated profile output`() =
         runBlocking {
@@ -631,6 +639,7 @@ class CliSymlinkServiceTest {
             )
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe survives a banner larger than the pipe capacity`() =
         // runBlocking, not runTest: the probe polls with real delays, and
@@ -647,6 +656,7 @@ class CliSymlinkServiceTest {
             assertEquals("/tmp/fake-nemessixpaste", resolved)
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe reports null when the command is not found`() =
         runBlocking {
@@ -656,6 +666,7 @@ class CliSymlinkServiceTest {
             assertEquals(null, createService().resolveCommandIn("/bin/sh", probe))
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe returns immediately when a background child keeps stdout open`() =
         runBlocking {
@@ -675,6 +686,7 @@ class CliSymlinkServiceTest {
             )
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe times out on a hung foreground shell`() =
         runBlocking {
@@ -687,6 +699,7 @@ class CliSymlinkServiceTest {
             assertEquals(null, resolved)
         }
 
+    @EnabledOnOs(OS.MAC, OS.LINUX)
     @Test
     fun `shell probe timeout remains effective under continuous output`() =
         runBlocking {

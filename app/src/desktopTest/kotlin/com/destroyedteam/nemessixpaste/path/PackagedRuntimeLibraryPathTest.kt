@@ -21,4 +21,22 @@ class PackagedRuntimeLibraryPathTest {
             resolveLinuxRuntimeLibraryPath("/opt/nemessixpaste/lib/runtime"),
         )
     }
+
+    @Test
+    fun `Compose resources resolve to the install root on each platform`() {
+        assertEquals(
+            "C:/Program Files/NemessixPaste".toPath(),
+            resolveWindowsPackagedAppRoot("C:/Program Files/NemessixPaste/app/resources".toPath()),
+        )
+        assertEquals(
+            "/opt/nemessixpaste".toPath(),
+            resolveLinuxPackagedAppRoot("/opt/nemessixpaste/lib/app/resources".toPath()),
+        )
+    }
+
+    @Test
+    fun `Conveyor resource layouts retain their prior root mapping`() {
+        assertEquals("/opt/app".toPath(), resolveWindowsPackagedAppRoot("/opt/app/lib".toPath()))
+        assertEquals("/opt/app".toPath(), resolveLinuxPackagedAppRoot("/opt/app/lib/app".toPath()))
+    }
 }

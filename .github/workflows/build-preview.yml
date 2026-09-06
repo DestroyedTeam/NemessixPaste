@@ -67,6 +67,8 @@ jobs:
       - name: Verify and select pinned JetBrains Runtime
         run: python scripts/preview-package.py prepare --target '${{ matrix.target }}' --tag "$PREVIEW_INPUT"
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
       - name: Cache native toolchains
         uses: actions/cache@v5
         with:
@@ -83,7 +85,9 @@ jobs:
           ./gradlew ktlintFormat --no-daemon
           git diff --exit-code -- '*.kt' '*.kts'
       - name: Native host tests including integration tier
-        run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --no-daemon --max-workers=2
+        id: native_tests
+        continue-on-error: true
+        run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --continue --no-daemon --max-workers=2
       - name: Build unsigned portable application
         run: ./gradlew :app:createDistributable -PappEnv=BETA "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
       - name: Validate native payload and headless lifecycle
@@ -117,3 +121,11 @@ jobs:
             build/preview/*-home/**/logs/*.log
             app/build/compose/logs/
           retention-days: 7
+          include-hidden-files: true
+      # Continue after failed tests only to collect runtime diagnostics. The
+      # job still fails, so neither merge nor release can consume it as green.
+      - name: Require the complete native test gate
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.native_tests.outcome }}
+        run: test "$TEST_OUTCOME" = success
