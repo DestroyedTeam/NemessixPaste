@@ -475,6 +475,9 @@ verify_bundle_metadata() {
         echo "Unexpected executable/name metadata in ${info_plist}." >&2
         exit 1
     fi
+    # Preview is a version label, not a different local data/Keychain identity.
+    /usr/bin/python3 "${SCRIPT_DIR}/packaged-runtime-guard.py" identity \
+        --config "${app_path}/Contents/app/${APP_NAME}.cfg"
 }
 
 verify_signed_app() {
@@ -1266,6 +1269,11 @@ verify_launched_bundle_readiness() {
             return 1
         fi
     done
+    # A startup-error dialog also keeps the process alive. Only commit the
+    # installation after the installed PID owns a working control plane.
+    /usr/bin/python3 "${SCRIPT_DIR}/packaged-runtime-guard.py" ready \
+        --cli "${bundle_path}/Contents/app/resources/bin/nemessixpaste-cli" \
+        --data "$CURRENT_APP_SUPPORT" --pid "$pid" --timeout 60
 }
 
 restore_previous_runtime_state() {

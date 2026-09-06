@@ -46,6 +46,7 @@ class PreviewPackageTest(unittest.TestCase):
         self.assertEqual(Path("image/app/resources/bin/nemessixpaste-cli.exe").resolve(), paths["cli"])
         self.assertEqual(Path("image/runtime/bin/server/jvm.dll").resolve(), paths["jvm"])
         self.assertEqual(Path("image/app/resources/bin/start.bat").resolve(), paths["restartHelper"])
+        self.assertEqual(Path("image/app/NemessixPaste.cfg").resolve(), paths["launcherConfig"])
 
     def test_linux_resources_and_runtime_have_different_roots(self):
         paths = preview.layout(Path("image"), "linux-x64")
@@ -53,12 +54,14 @@ class PreviewPackageTest(unittest.TestCase):
         self.assertEqual(Path("image/lib/app/resources/bin/nemessixpaste-cli").resolve(), paths["cli"])
         self.assertEqual(Path("image/lib/runtime/lib/server/libjvm.so").resolve(), paths["jvm"])
         self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
+        self.assertEqual(Path("image/lib/app/NemessixPaste.cfg").resolve(), paths["launcherConfig"])
 
     def test_macos_bundle_paths_and_native_architecture(self):
         paths = preview.layout(Path("NemessixPaste.app"), "macos-arm64")
         self.assertEqual(Path("NemessixPaste.app/Contents/MacOS/NemessixPaste").resolve(), paths["launcher"])
         self.assertEqual(Path("NemessixPaste.app/Contents/runtime/Contents/Home/lib/libcrypto.3.dylib").resolve(), paths["crypto"])
         self.assertNotIn("restartHelper", paths)
+        self.assertEqual(Path("NemessixPaste.app/Contents/app/NemessixPaste.cfg").resolve(), paths["launcherConfig"])
 
     def test_missing_payload_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -96,6 +99,7 @@ class PreviewPackageTest(unittest.TestCase):
                     self.assertEqual(2, check.call_count)
                 manifest = json.loads(next(output.glob("NemessixPaste-*.json")).read_text())
                 self.assertEqual("0.0.1-preview.1", manifest["version"])
+                self.assertEqual("PRODUCTION", manifest["appEnvironment"])
                 if target.startswith("macos-"):
                     self.assertFalse((image / "BUILD-INFO.json").exists(), "Do not mutate a signed .app")
                 self.assertEqual("ad-hoc" if target.startswith("macos-") else "unsigned", manifest["signing"])

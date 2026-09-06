@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.request
@@ -96,6 +97,7 @@ def layout(image, target):
             "jvm": runtime / "lib/server/libjvm.dylib",
             "crypto": runtime / "lib/libcrypto.3.dylib",
             "license": runtime / "legal/openssl/LICENSE.txt",
+            "launcherConfig": image / "Contents/app/NemessixPaste.cfg",
         }
     windows = target.startswith("windows-")
     resources = image / ("app/resources" if windows else "lib/app/resources")
@@ -108,6 +110,7 @@ def layout(image, target):
         "restartHelper": resources / "bin" / ("start.bat" if windows else "start.sh"),
         "crypto": runtime / TARGETS[target][1] / entry["libName"],
         "license": runtime / "legal/openssl/LICENSE.txt",
+        "launcherConfig": image / ("app/NemessixPaste.cfg" if windows else "lib/app/NemessixPaste.cfg"),
     }
 
 
@@ -121,6 +124,7 @@ def verify(image, target):
         raise ValueError("Packaged OpenSSL differs from pinned SHA-256")
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
+    subprocess.run([sys.executable, str(ROOT / "scripts/packaged-runtime-guard.py"), "identity", "--config", str(paths["launcherConfig"])], check=True, capture_output=True)
     if not target.startswith("windows-"):
         for name in ("launcher", "cli"):
             if not os.access(paths[name], os.X_OK):
@@ -178,7 +182,7 @@ def smoke(image, target, output, gui=False):
     if cli_version != expected_version:
         raise ValueError(f"Packaged CLI version {cli_version!r} != {expected_version!r}")
     mode = "gui" if gui else "headless"
-    report = {"target": target, "mode": mode, "interactiveAcceptance": False, "passed": False, "cliVersion": cli_version, "expectedVersion": expected_version}
+    report = {"target": target, "mode": mode, "interactiveAcceptance": False, "passed": False, "appEnvironment": "PRODUCTION", "cliVersion": cli_version, "expectedVersion": expected_version}
     log_path = output / f"{mode}-process.log"
     command = [str(paths["launcher"])] + ([] if gui else ["--headless"])
     with log_path.open("wb") as log:
@@ -250,6 +254,7 @@ def package(image, target, tag, output):
     manifest = {"product": "NemessixPaste", "tag": tag, "sourceCommit": source, "target": target, "signing": "ad-hoc" if target.startswith("macos-") else "unsigned", "files": {key: {"path": str(path.relative_to(image)), "sha256": digest(path)} for key, path in paths.items()}}
     manifest["version"] = tag.removeprefix("v")
     manifest["packageVersion"] = validate_tag(tag)
+    manifest["appEnvironment"] = "PRODUCTION"
     if target.startswith("macos-"):
         manifest["macosBuild"] = version_properties().get("macosBuild", "1")
     if target.startswith("macos-"):

@@ -12,6 +12,8 @@ on:
     paths:
       - '.github/workflows/build-preview.yml'
       - 'scripts/preview-package.py'
+      - 'scripts/packaged-runtime-guard.py'
+      - 'scripts/tests/test_packaged_runtime_guard.py'
       - 'scripts/macos-bundle-version.py'
       - 'scripts/install-nemessixpaste-macos-local.sh'
       - 'scripts/tests/test_macos_bundle_version.py'
@@ -79,6 +81,7 @@ jobs:
           bash .github/scripts/check-fork-release-isolation.sh
           python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
           python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_packaged_runtime_guard.py' -v
       - name: Cache pinned JBR archive
         uses: actions/cache@v5
         with:
@@ -109,7 +112,9 @@ jobs:
         continue-on-error: true
         run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :cli:cliNativeTest -PintegrationTests --continue --no-daemon --max-workers=2
       - name: Build unsigned portable application
-        run: ./gradlew :app:createDistributable -PappEnv=BETA "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+        # Keep the existing installation's data/Keychain namespace. The
+        # prerelease property and GitHub release flag carry preview status.
+        run: ./gradlew :app:createDistributable -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
       - name: Verify macOS installer in isolated staging (no installation)
         if: runner.os == 'macOS'
         run: bash scripts/install-nemessixpaste-macos-local.sh --no-build --verify-only
