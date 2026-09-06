@@ -12,8 +12,8 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppLaunchState
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.app.generated.resources.Res
+import com.destroyedteam.nemessixpaste.app.generated.resources.application_icon
 import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste
-import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste_mac
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
@@ -54,7 +54,7 @@ fun ApplicationScope.NemessixPasteWindows(
 
     val windowIcon: Painter? =
         if (isMacos) {
-            painterResource(Res.drawable.nemessixpaste_mac)
+            painterResource(Res.drawable.application_icon)
         } else if (isWindows || isLinux) {
             painterResource(Res.drawable.nemessixpaste)
         } else {

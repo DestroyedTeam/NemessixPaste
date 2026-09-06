@@ -31,7 +31,10 @@ class DesktopResourcesClient(
         ): HttpClient =
             HttpClient(CIO) {
                 followRedirects = true
+                install(HttpTimeout)
                 engine {
+                    // HttpTimeout owns per-request deadlines, including streamed downloads.
+                    requestTimeout = 0
                     proxyConfig?.let {
                         proxy =
                             if (proxyConfig.type == ProxyType.HTTP) {

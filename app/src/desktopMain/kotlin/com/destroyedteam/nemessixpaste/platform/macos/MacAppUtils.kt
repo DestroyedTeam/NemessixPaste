@@ -245,6 +245,14 @@ internal object MacSearchPasteStatus {
     const val TIMED_OUT: Int = 3
 
     fun succeeded(status: Int): Boolean = status == SUCCEEDED
+
+    fun label(status: Int): String =
+        when (status) {
+            SUCCEEDED -> "events_posted"
+            CANCELLED -> "cancelled_before_delivery"
+            TIMED_OUT -> "timed_out"
+            else -> "failed"
+        }
 }
 
 internal object MacSearchPasteRequestSource {

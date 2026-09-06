@@ -24,14 +24,17 @@ import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.OCR
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okio.Path
 import org.bytedeco.javacpp.BytePointer
 import org.bytedeco.leptonica.global.leptonica
 import org.bytedeco.tesseract.TessBaseAPI
 import org.bytedeco.tesseract.global.tesseract
+import kotlin.coroutines.cancellation.CancellationException
 
 class DesktopOCRModule(
     private val appPathProvider: AppPathProvider,
@@ -39,6 +42,7 @@ class DesktopOCRModule(
     private val configManager: DesktopConfigManager,
     private val copywriter: GlobalCopywriter,
     private val navigateManager: NavigationManager,
+    private val apiFactory: ((String) -> TessBaseAPI?)? = null,
 ) : OCRModule {
 
     companion object Companion {
@@ -133,77 +137,99 @@ class DesktopOCRModule(
         }
 
     private fun getDownloadUrl(trainedDataName: String): String =
-        "https://github.com/tesseract-ocr/tessdata/raw/main/${getFileName(trainedDataName)}"
+        "https://raw.githubusercontent.com/tesseract-ocr/tessdata/main/${getFileName(trainedDataName)}"
 
     private fun getFileName(trainedDataName: String): String = "$trainedDataName.traineddata"
 
     private fun updateOrCreateApi(newOcrLanguages: String) {
-        configManager.updateConfig("ocrLanguage", newOcrLanguages)
         if (newOcrLanguages.isEmpty()) {
+            configManager.updateConfig("ocrLanguage", newOcrLanguages)
             currentOrcLanguages = null
             api?.End()
+            api?.deallocate()
             api = null
-        } else if (currentOrcLanguages != newOcrLanguages) {
+        } else if (currentOrcLanguages != newOcrLanguages || api == null) {
+            // Build the replacement before changing either persisted language selection
+            // or the working recognizer. Failed Init must remain retryable and must not
+            // turn an unusable language into a successful-looking Loaded row.
+            val replacement =
+                checkNotNull((apiFactory ?: ::createApi)(newOcrLanguages)) {
+                    "Failed to initialize OCR language model"
+                }
+            val previous = api
+            api = replacement
             currentOrcLanguages = newOcrLanguages
-            api?.End()
-            api = createApi(newOcrLanguages)
+            configManager.updateConfig("ocrLanguage", newOcrLanguages)
+            previous?.End()
+            previous?.deallocate()
         }
     }
 
-    override suspend fun addLanguage(language: String) {
-        mutex.withLock {
-            getTrainedDataName(language)?.let {
-                val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
-                val languageSet = splitOcrLanguages(ocrLanguage).toSet()
+    override suspend fun addLanguage(language: String): Unit =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                getTrainedDataName(language)?.let {
+                    val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
+                    val languageSet = splitOcrLanguages(ocrLanguage).toSet()
 
-                val newLanguageSet = languageSet + it
-                val newOcrLanguages = newLanguageSet.joinToString("+")
+                    val newLanguageSet = languageSet + it
+                    val newOcrLanguages = newLanguageSet.joinToString("+")
+                    updateOrCreateApi(newOcrLanguages)
+                }
+            }
+        }
+
+    override suspend fun removeLanguage(language: String): Unit =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                val ocrLanguageList = splitOcrLanguages(configManager.getCurrentConfig().ocrLanguage)
+
+                val newOcrLanguages =
+                    ocrLanguageList
+                        .filter { getTrainedDataName(language) != it }
+                        .joinToString("+")
                 updateOrCreateApi(newOcrLanguages)
             }
         }
-    }
 
-    override suspend fun removeLanguage(language: String) {
-        mutex.withLock {
-            val ocrLanguageList = splitOcrLanguages(configManager.getCurrentConfig().ocrLanguage)
-
-            val newOcrLanguages =
-                ocrLanguageList
-                    .filter { getTrainedDataName(language) != it }
-                    .joinToString("+")
-            updateOrCreateApi(newOcrLanguages)
+    suspend fun setLanguages(trainedDataNames: List<String>): Unit =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                updateOrCreateApi(trainedDataNames.joinToString("+"))
+            }
         }
-    }
-
-    suspend fun setLanguages(trainedDataNames: List<String>) {
-        mutex.withLock {
-            updateOrCreateApi(trainedDataNames.joinToString("+"))
-        }
-    }
 
     override suspend fun extractText(path: Path): Result<String> =
-        mutex.withLock {
-            val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
-            val ocrLanguageList = splitOcrLanguages(ocrLanguage)
-            if (ocrLanguageList.isEmpty()) {
-                navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
-                return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
-            } else {
-                val existLanguages = existLanguages(ocrLanguageList)
-                if (existLanguages.isEmpty()) {
-                    updateOrCreateApi("")
-                    navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
-                    return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
-                } else if (existLanguages.size != ocrLanguageList.size || api == null) {
-                    val newOcrLanguages = existLanguages.joinToString("+")
-                    updateOrCreateApi(newOcrLanguages)
-                }
+        withContext(ioDispatcher) {
+            try {
+                mutex.withLock {
+                    val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
+                    val ocrLanguageList = splitOcrLanguages(ocrLanguage)
+                    if (ocrLanguageList.isEmpty()) {
+                        navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
+                        return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
+                    } else {
+                        val existLanguages = existLanguages(ocrLanguageList)
+                        if (existLanguages.isEmpty()) {
+                            updateOrCreateApi("")
+                            navigateManager.openManagement(OCR, appWindowManager, WindowTrigger.SYSTEM)
+                            return@withLock Result.failure(IllegalStateException("OCR languages are not ready"))
+                        } else if (existLanguages.size != ocrLanguageList.size || api == null) {
+                            val newOcrLanguages = existLanguages.joinToString("+")
+                            updateOrCreateApi(newOcrLanguages)
+                        }
 
-                api?.let {
-                    extractTextFromImage(it, path)
-                } ?: run {
-                    Result.failure(IllegalStateException("Failed to initialize Tesseract API"))
+                        api?.let {
+                            extractTextFromImage(it, path)
+                        } ?: run {
+                            Result.failure(IllegalStateException("Failed to initialize Tesseract API"))
+                        }
+                    }
                 }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                logger.error(error) { "Failed to initialize OCR for extraction" }
+                Result.failure(error)
             }
         }
 

@@ -64,6 +64,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tinyRoundedCornerShape
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 
 private val LanguageRowShape = tinyRoundedCornerShape
@@ -88,6 +89,20 @@ fun OCRContentView() {
     val downloadState by moduleDownloadManager.getModuleDownloadState(ocrModule.moduleId).collectAsState()
 
     val scope = rememberCoroutineScope()
+
+    fun changeLanguages(action: suspend () -> Unit) {
+        scope.launch {
+            try {
+                action()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                notificationManager.sendNotification(
+                    title = { it.getText("addition_failed") },
+                    messageType = MessageType.Error,
+                )
+            }
+        }
+    }
 
     LaunchedEffect(config.ocrLanguage) {
         if (config.ocrLanguage.isEmpty()) {
@@ -120,12 +135,12 @@ fun OCRContentView() {
                 LoadedLanguageSection(
                     languages = loadedLanguages,
                     onRemove = { language ->
-                        scope.launch {
+                        changeLanguages {
                             ocrModule.removeLanguage(language.abridge)
                         }
                     },
                     onReorder = { newOrder ->
-                        scope.launch {
+                        changeLanguages {
                             ocrModule.setLanguages(newOrder.mapNotNull { getTrainedDataName(it.abridge) })
                         }
                     },
@@ -163,7 +178,7 @@ fun OCRContentView() {
                             )
                         },
                         onLoadClick = {
-                            scope.launch {
+                            changeLanguages {
                                 ocrModule.addLanguage(language.abridge)
                             }
                         },

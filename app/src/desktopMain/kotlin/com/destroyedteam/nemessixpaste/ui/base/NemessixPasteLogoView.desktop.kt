@@ -1,25 +1,17 @@
 package com.destroyedteam.nemessixpaste.ui.base
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import com.destroyedteam.nemessixpaste.app.generated.resources.Res
-import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste_svg
+import com.destroyedteam.nemessixpaste.app.generated.resources.application_icon
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.utils.getDateUtils
 import org.jetbrains.compose.resources.painterResource
@@ -33,7 +25,6 @@ actual fun NemessixPasteLogoView(
     enableDebugToggle: Boolean,
 ) {
     val configManager = koinInject<DesktopConfigManager>()
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
     val config by configManager.config.collectAsState()
 
@@ -44,10 +35,7 @@ actual fun NemessixPasteLogoView(
     Box(
         modifier =
             modifier
-                .clip(RoundedCornerShape(size / 4))
-                .background(color)
                 .size(size)
-                .onSizeChanged { boxSize = it }
                 .then(
                     if (enableDebugToggle) {
                         Modifier.clickable(
@@ -75,17 +63,9 @@ actual fun NemessixPasteLogoView(
                     },
                 ),
     ) {
-        val paddingPercent = 0.1f
-        val paddingPx = minOf(boxSize.width, boxSize.height) * paddingPercent
-        val paddingDp = with(LocalDensity.current) { paddingPx.toDp() }
-
-        Icon(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(paddingDp),
-            painter = painterResource(Res.drawable.nemessixpaste_svg),
-            tint = MaterialTheme.colorScheme.onPrimary,
+        Image(
+            modifier = Modifier.fillMaxSize(),
+            painter = painterResource(Res.drawable.application_icon),
             contentDescription = "NemessixPaste Logo",
         )
     }

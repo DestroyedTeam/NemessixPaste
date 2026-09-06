@@ -675,6 +675,7 @@ private func activateCapturedApplication(_ target: CapturedSearchFocusTarget) ->
 private func restoreCapturedAccessibilityFocus(
     _ target: CapturedSearchFocusTarget,
     requireFocusedElement: Bool,
+    verifyImmediately: Bool = true,
     canContinue: () -> Bool
 ) -> Bool {
     guard canContinue(),
@@ -697,7 +698,11 @@ private func restoreCapturedAccessibilityFocus(
         kAXFocusedWindowAttribute as CFString,
         window
     )
-    guard focusedWindowStatus == .success, canContinue() else { return false }
+    // Some Chromium/ChatGPT AX attributes are read-only when already focused.
+    // Accept an exact readback in that case, never a different window/control.
+    guard canContinue(),
+          focusedWindowStatus == .success || capturedAccessibilityWindowIsCurrent(target, canContinue: canContinue)
+    else { return false }
     _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
     guard canContinue() else { return false }
 
@@ -705,11 +710,15 @@ private func restoreCapturedAccessibilityFocus(
         guard let element = target.focusedElement,
               axElement(element, belongsTo: window, canContinue: canContinue),
               canContinue(),
-              AXUIElementSetAttributeValue(
+              (AXUIElementSetAttributeValue(
                   element,
                   kAXFocusedAttribute as CFString,
                   kCFBooleanTrue
-              ) == .success,
+              ) == .success || capturedAccessibilityFocusIsCurrent(
+                  target,
+                  requireFocusedElement: true,
+                  canContinue: canContinue
+              )),
               canContinue()
         else { return false }
     } else if let element = target.focusedElement,
@@ -723,7 +732,11 @@ private func restoreCapturedAccessibilityFocus(
         )
         guard canContinue() else { return false }
     }
-    return capturedAccessibilityFocusIsCurrent(
+    // AX setters acknowledge the request, not the target application's run-loop
+    // completion. The paste path verifies exact focus after its stabilization
+    // interval, immediately before the single injection; an eager read here can
+    // cancel the first paste just before ChatGPT has applied the focus request.
+    return !verifyImmediately || capturedAccessibilityFocusIsCurrent(
         target,
         requireFocusedElement: requireFocusedElement,
         canContinue: canContinue
@@ -1093,6 +1106,7 @@ public func searchToBackAndPaste(
                       restoreCapturedAccessibilityFocus(
                           target,
                           requireFocusedElement: true,
+                          verifyImmediately: false,
                           canContinue: canContinue
                       )
                 else {

@@ -1446,6 +1446,14 @@ readonly packaged_entitlements="${staging_dir}/packaged-entitlements.plist"
 
 /usr/bin/ditto "$SOURCE_APP" "$staged_app"
 verify_bundle_metadata "$staged_app"
+# Reject a GUI-only build before stopping the installed application. Building
+# the CLI separately is not enough: the executable must be inside this payload.
+packaged_cli="${staged_app}/Contents/app/resources/bin/nemessixpaste-cli"
+if [[ ! -f "$packaged_cli" || ! -x "$packaged_cli" ]]; then
+    echo "Packaged command line executable missing or not executable: ${packaged_cli}" >&2
+    exit 1
+fi
+"$packaged_cli" version
 extract_entitlements "$staged_app" "$packaged_entitlements"
 
 # Sign every nested component and the outer bundle without consulting a

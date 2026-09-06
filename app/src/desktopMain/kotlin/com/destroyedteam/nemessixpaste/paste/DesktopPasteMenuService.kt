@@ -40,6 +40,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
+import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +72,8 @@ class DesktopPasteMenuService(
     private val desktopAppWindowManager = appWindowManager as DesktopAppWindowManager
 
     private val menuScope = namedScope(ioDispatcher, "DesktopPasteMenuService")
+
+    private val logger = KotlinLogging.logger {}
 
     private val _pendingCutPasteId = MutableStateFlow<Long?>(null)
     val pendingCutPasteId: StateFlow<Long?> = _pendingCutPasteId.asStateFlow()
@@ -202,7 +205,9 @@ class DesktopPasteMenuService(
 
     override fun quickPasteFromSearchWindow(pasteData: PasteData) {
         menuScope.launch {
-            desktopAppWindowManager.hideSearchWindowAndPaste(0) { _, commit ->
+            // Record identity/type, never clipboard contents, for intermittent mouse-path failures.
+            logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
+            desktopAppWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
                 pasteboardService
                     .tryWritePasteboard(
                         pasteData = pasteData,

@@ -6,10 +6,13 @@ import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import io.github.oshai.kotlinlogging.KLogger
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.onDownload
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okio.Path
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -19,6 +22,12 @@ abstract class AbstractResourcesClient(
 
     companion object {
         val fileUtils = getFileUtils()
+
+        // OCR traineddata is tens of MB. Keep connection/stall bounds without
+        // applying the short metadata/URL-preview request deadline to its body.
+        const val DOWNLOAD_REQUEST_TIMEOUT_MILLIS = 10 * 60 * 1000L
+        const val DOWNLOAD_CONNECT_TIMEOUT_MILLIS = 15_000L
+        const val DOWNLOAD_SOCKET_TIMEOUT_MILLIS = 60_000L
     }
 
     abstract val logger: KLogger
@@ -39,6 +48,11 @@ abstract class AbstractResourcesClient(
         var shouldShowProgress = false
         getHttpClient()
             .prepareRequest(url) {
+                timeout {
+                    requestTimeoutMillis = DOWNLOAD_REQUEST_TIMEOUT_MILLIS
+                    connectTimeoutMillis = DOWNLOAD_CONNECT_TIMEOUT_MILLIS
+                    socketTimeoutMillis = DOWNLOAD_SOCKET_TIMEOUT_MILLIS
+                }
                 onDownload { bytesSent, contentLength ->
                     if (shouldShowProgress) {
                         listener.onProgress(bytesSent, contentLength)
@@ -51,7 +65,11 @@ abstract class AbstractResourcesClient(
                     runCatching {
                         val channel = response.bodyAsChannel()
                         fileUtils.writeFile(tempFilePath, channel)
-                        fileUtils.moveFile(tempFilePath, path)
+                        // A channel can already be closed-for-read when the final loop
+                        // condition runs. Do not mistake its exceptional EOF for success.
+                        channel.closedCause?.let { throw it }
+                        currentCoroutineContext().ensureActive()
+                        fileUtils.moveFile(tempFilePath, path).getOrThrow()
                     }.onSuccess {
                         listener.onSuccess()
                     }.onFailure { error ->
@@ -62,13 +80,8 @@ abstract class AbstractResourcesClient(
                         }.onFailure { e ->
                             logger.warn(e) { "Failed to delete temp file: $tempFilePath" }
                         }
-                        runCatching {
-                            if (fileUtils.existFile(path)) {
-                                fileUtils.deleteFile(path)
-                            }
-                        }.onFailure { e ->
-                            logger.warn(e) { "Failed to delete target file: $path" }
-                        }
+                        // Only this attempt's temporary file is ours to remove. A
+                        // failed replacement must preserve an already working model.
                         listener.onFailure(response.status, error)
                     }
                 } else {

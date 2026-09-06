@@ -340,6 +340,57 @@ compose.resources {
     packageOfResClass = "com.destroyedteam.nemessixpaste.app.generated.resources"
 }
 
+// Compose's local distributable path must ship the same CLI as Conveyor/CI.
+// Stage generated binaries outside source resources, and build only the host target.
+val hostCliTarget =
+    run {
+        val os = DefaultNativePlatform.getCurrentOperatingSystem()
+        val arm64 = System.getProperty("os.arch").let { it.contains("arm") || it.contains("aarch64") }
+        when {
+            os.isMacOsX -> if (arm64) "macosArm64" else "macosX64"
+            os.isWindows -> "mingwX64"
+            os.isLinux -> if (arm64) "linuxArm64" else "linuxX64"
+            else -> throw GradleException("No packaged CLI target for ${os.name}")
+        }
+    }
+val stagePackagedResources =
+    tasks.register<Sync>("stagePackagedResources") {
+        group = "distribution"
+        dependsOn(":cli:assembleDist${hostCliTarget.replaceFirstChar { it.uppercase() }}")
+        from(layout.projectDirectory.dir("resources"))
+        from(project(":cli").layout.projectDirectory.dir("dist/$hostCliTarget")) {
+            include("nemessixpaste-cli", "nemessixpaste-cli.exe")
+            into("common/bin")
+            filePermissions { unix("rwxr-xr-x") }
+        }
+        into(layout.buildDirectory.dir("generated/packagedResources"))
+        doLast {
+            val binary =
+                destinationDir.resolve(
+                    "common/bin/nemessixpaste-cli${if (hostCliTarget == "mingwX64") ".exe" else ""}",
+                )
+            check(binary.isFile && binary.length() > 0) { "Packaged CLI missing: $binary" }
+        }
+    }
+
+// jpackage copies resource files without preserving their POSIX execute bit,
+// even though both the CLI dist and Compose's staging directory retain 0755.
+// Restore it in the app image before DMG packaging or local signing consumes it.
+tasks.matching { it.name in setOf("createDistributable", "createReleaseDistributable") }.configureEach {
+    doLast {
+        if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
+            val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
+            val binary =
+                layout.buildDirectory
+                    .file(
+                        "compose/binaries/$buildType/app/NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli",
+                    ).get()
+                    .asFile
+            check(binary.isFile && binary.setExecutable(true, false)) { "Cannot make packaged CLI executable: $binary" }
+        }
+    }
+}
+
 compose.desktop {
 
     val buildFullPlatform: Boolean = System.getenv("BUILD_FULL_PLATFORM")?.lowercase() == "true"
@@ -470,7 +521,7 @@ compose.desktop {
 
         nativeDistributions {
 
-            appResourcesRootDir = project.layout.projectDirectory.dir("resources")
+            appResourcesRootDir.set(layout.dir(stagePackagedResources.map { it.destinationDir }))
             packageName = "NemessixPaste"
             packageVersion = version.toString()
 
@@ -526,6 +577,7 @@ compose.desktop {
                 targetFormats(TargetFormat.Dmg)
 
                 macOS {
+                    iconFile.set(layout.projectDirectory.file("src/desktopMain/resources/branding/NemessixPaste.icns"))
                     bundleID = "com.destroyedteam.nemessixpaste"
                     appCategory = "public.app-category.utilities"
                     infoPlist {

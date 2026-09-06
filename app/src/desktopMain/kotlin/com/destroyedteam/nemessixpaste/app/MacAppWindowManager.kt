@@ -490,6 +490,11 @@ class MacAppWindowManager(
     ) {
         withCurrentSearchWindowFocusCancelled { cancelledGeneration, target ->
             logger.info { "unActive search window" }
+            logger.info {
+                "Search paste requested generation=$cancelledGeneration " +
+                    "targetPid=${target.processIdentifier} targetApp=${target.bundleIdentifier} " +
+                    "items=${size.coerceAtLeast(1)}"
+            }
             val sequenceJob = currentCoroutineContext()[Job]
             val pasteboardCommit =
                 PasteboardCommit { publication ->
@@ -744,7 +749,13 @@ class MacAppWindowManager(
         val request = pending.request
 
         try {
+            val startedAt = System.nanoTime()
             val status = awaitNativeSearchPaste(request, nativePaste)
+            logger.info {
+                "macOS directed paste generation=$generation request=$request " +
+                    "status=${MacSearchPasteStatus.label(status)} " +
+                    "elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
+            }
             return MacSearchPasteStatus.succeeded(status)
         } finally {
             MacAppUtils.cancelSearchPasteRequest(request)
@@ -763,6 +774,7 @@ class MacAppWindowManager(
             ioScope.launch {
                 val status =
                     runCatching { nativePaste(request) }
+                        .onFailure { logger.warn(it) { "macOS native paste request=$request failed" } }
                         .getOrDefault(MacSearchPasteStatus.FAILED)
                 if (continuation.isActive) runCatching { continuation.resume(status) }
             }

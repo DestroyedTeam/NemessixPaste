@@ -10,11 +10,13 @@ import com.destroyedteam.nemessixpaste.utils.namedScope
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.http.*
 import io.ktor.util.collections.*
-import io.ktor.utils.io.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class ModuleDownloadManager(
@@ -36,114 +38,132 @@ class ModuleDownloadManager(
 
     private val downloadTasks = ConcurrentMap<String, DownloadTask>()
 
-    private val downloadJobs = ConcurrentMap<String, Job>()
+    private val downloadLock = Any()
 
-    fun downloadFile(task: DownloadTask) {
-        downloadTasks[task.id] = task
+    // Registry mutations and callbacks share one lock. A cancelled attempt must not
+    // overwrite a retry's state or remove its job when its finally block arrives late.
+    private val downloadJobs = mutableMapOf<String, Job>()
 
-        updateDownloadState(
-            task.id,
-            DownloadState.Downloading(
-                DownloadProgress(
-                    taskId = task.id,
-                    fileName = task.fileName,
-                    downloadedBytes = 0,
-                    totalBytes = null,
-                    progress = 0f,
-                    speed = 0L,
-                    remainingTime = 0L,
+    fun downloadFile(task: DownloadTask): Unit =
+        synchronized(downloadLock) {
+            if (downloadJobs.containsKey(task.id)) return@synchronized
+            getModuleDownloadState(task.moduleId)
+            downloadTasks[task.id] = task
+
+            updateDownloadState(
+                task.id,
+                DownloadState.Downloading(
+                    DownloadProgress(
+                        taskId = task.id,
+                        fileName = task.fileName,
+                        downloadedBytes = 0,
+                        totalBytes = null,
+                        progress = 0f,
+                        speed = 0L,
+                        remainingTime = 0L,
+                    ),
                 ),
-            ),
-        )
+            )
 
-        val tracker =
-            DownloadTracker(task) { state ->
-                updateDownloadState(task.id, state)
-            }
+            lateinit var job: Job
+            var finished = false
 
-        downloadJobs[task.id] =
-            downloadScope.launch {
-                try {
-                    fileUtils.createDir(task.savePath)
-                    val filePath = task.savePath.resolve(task.fileName)
-
-                    val progressListener =
-                        object : DownloadProgressListener {
-                            override fun onProgress(
-                                bytesRead: Long,
-                                contentLength: Long?,
-                            ) {
-                                if (tracker.isCancelled || !downloadJobs.containsKey(task.id)) {
-                                    return
-                                }
-
-                                tracker.updateProgress(bytesRead, contentLength)
-                            }
-
-                            override fun onSuccess() {
-                                logger.info { "Successfully downloaded ${task.fileName}" }
-                                val completedState =
-                                    DownloadState.Completed(
-                                        task.id,
-                                        filePath,
-                                    )
-                                updateDownloadState(task.id, completedState)
-                            }
-
-                            override fun onFailure(
-                                httpStatusCode: HttpStatusCode,
-                                throwable: Throwable?,
-                            ) {
-                                val error = throwable ?: Exception("HTTP Error: ${httpStatusCode.value}")
-                                logger.error(error) { "Download failed for task ${task.id}" }
-                                if (throwable is CancellationException) {
-                                    tracker.isCancelled = true
-                                    val cancelledState = DownloadState.Cancelled(task.id)
-                                    updateDownloadState(task.id, cancelledState)
-                                } else {
-                                    val failedState = DownloadState.Failed(task.id, error)
-                                    updateDownloadState(task.id, failedState)
-                                }
-                            }
-                        }
-
-                    resourcesClient.download(task.url, filePath, progressListener)
-                } catch (e: Exception) {
-                    if (tracker.isCancelled) {
-                        val cancelledState = DownloadState.Cancelled(task.id)
-                        updateDownloadState(task.id, cancelledState)
-                    } else {
-                        val failedState = DownloadState.Failed(task.id, e)
-                        updateDownloadState(task.id, failedState)
-                    }
-                } finally {
-                    downloadJobs.remove(task.id)
+            fun publish(state: DownloadState) {
+                synchronized(downloadLock) {
+                    if (downloadJobs[task.id] !== job || finished) return@synchronized
+                    if (state !is DownloadState.Downloading) finished = true
+                    updateDownloadState(task.id, state)
                 }
             }
-    }
+            val tracker = DownloadTracker(task, ::publish)
 
-    fun cancelDownload(taskId: String) {
-        downloadJobs[taskId]?.cancel()
-        downloadJobs.remove(taskId)
+            job =
+                downloadScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        fileUtils.createDir(task.savePath)
+                        val filePath = task.savePath.resolve(task.fileName)
 
-        val cancelledState = DownloadState.Cancelled(taskId)
-        updateDownloadState(taskId, cancelledState)
-    }
+                        val progressListener =
+                            object : DownloadProgressListener {
+                                override fun onProgress(
+                                    bytesRead: Long,
+                                    contentLength: Long?,
+                                ) {
+                                    synchronized(downloadLock) {
+                                        if (downloadJobs[task.id] === job && isActive && !finished) {
+                                            tracker.updateProgress(bytesRead, contentLength)
+                                        }
+                                    }
+                                }
+
+                                override fun onSuccess() {
+                                    logger.info { "Successfully downloaded ${task.fileName}" }
+                                    val completedState =
+                                        DownloadState.Completed(
+                                            task.id,
+                                            filePath,
+                                        )
+                                    publish(completedState)
+                                }
+
+                                override fun onFailure(
+                                    httpStatusCode: HttpStatusCode,
+                                    throwable: Throwable?,
+                                ) {
+                                    val error = throwable ?: Exception("HTTP Error: ${httpStatusCode.value}")
+                                    logger.error(error) { "Download failed for task ${task.id}" }
+                                    // Ktor may cancel the response channel for a request timeout.
+                                    // That is a failed download, not a user-cancelled parent job.
+                                    if (!isActive) {
+                                        publish(DownloadState.Cancelled(task.id))
+                                    } else {
+                                        publish(DownloadState.Failed(task.id, error))
+                                    }
+                                }
+                            }
+
+                        resourcesClient.download(task.url, filePath, progressListener)
+                    } catch (e: Exception) {
+                        if (!isActive) {
+                            publish(DownloadState.Cancelled(task.id))
+                        } else {
+                            logger.error(e) { "Download failed for task ${task.id}" }
+                            publish(DownloadState.Failed(task.id, e))
+                        }
+                    } finally {
+                        synchronized(downloadLock) {
+                            if (downloadJobs[task.id] === job) downloadJobs.remove(task.id)
+                        }
+                    }
+                }
+            // Lazy start also makes immediate/Unconfined downloads see their own registry entry.
+            downloadJobs[task.id] = job
+            job.start()
+        }
+
+    fun cancelDownload(taskId: String): Unit =
+        synchronized(downloadLock) {
+            val job = downloadJobs.remove(taskId) ?: return@synchronized
+            job.cancel()
+
+            val cancelledState = DownloadState.Cancelled(taskId)
+            updateDownloadState(taskId, cancelledState)
+        }
 
     fun removeDownload(
         moduleId: String,
         taskId: String,
-    ) {
-        downloadJobs[taskId]?.cancel()
-        downloadJobs.remove(taskId)
-        val idleState = DownloadState.Idle(taskId)
-        updateDownloadState(moduleId, taskId, idleState)
-        moduleManager.getModuleById(moduleId)?.let { module ->
-            module.getFilePath(taskId)?.let { filePath ->
-                fileUtils.deleteFile(filePath)
+    ): Unit =
+        synchronized(downloadLock) {
+            downloadJobs.remove(taskId)?.cancel()
+            val idleState = DownloadState.Idle(taskId)
+            updateDownloadState(moduleId, taskId, idleState)
+            moduleManager.getModuleById(moduleId)?.let { module ->
+                module.getFilePath(taskId)?.let { filePath ->
+                    fileUtils.deleteFile(filePath)
+                }
             }
         }
-    }
 
     fun getModuleDownloadState(moduleId: String): StateFlow<ModuleDownloadState> =
         moduleDownloadStates.getOrPut(moduleId) {
@@ -176,15 +196,14 @@ class ModuleDownloadManager(
         state: DownloadState,
     ) {
         moduleDownloadStates[moduleId]?.let { moduleStateFlow ->
-            val currentModuleState = moduleStateFlow.value
-            val updatedFileStates = currentModuleState.fileStates + (taskId to state)
-            val completedFiles = updatedFileStates.values.count { it is DownloadState.Completed }
-
-            moduleStateFlow.value =
+            moduleStateFlow.update { currentModuleState ->
+                val updatedFileStates = currentModuleState.fileStates + (taskId to state)
+                val completedFiles = updatedFileStates.values.count { it is DownloadState.Completed }
                 currentModuleState.copy(
                     completedFiles = completedFiles,
                     fileStates = updatedFileStates,
                 )
+            }
         }
     }
 }
@@ -196,7 +215,6 @@ private class DownloadTracker(
     var lastUpdateTime = dateUtils.nowEpochMilliseconds()
     var lastDownloadedBytes = 0L
     var totalBytes = 0L
-    var isCancelled = false
 
     fun updateProgress(
         downloadedBytes: Long,
