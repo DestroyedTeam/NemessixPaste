@@ -33,10 +33,10 @@ class PreviewPackageTest(unittest.TestCase):
         run.assert_called_once_with(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
 
     def test_versioned_preview_tag_only(self):
-        self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.1"))
-        self.assertEqual("v0.0.1-preview.1", preview.default_tag())
-        self.assertEqual("0.0.1-preview.1", preview.release_version())
-        for tag in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", "v0.0.1-preview.1\n", "v0.0.1-preview.1;echo x"):
+        self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.2"))
+        self.assertEqual("v0.0.1-preview.2", preview.default_tag())
+        self.assertEqual("0.0.1-preview.2", preview.release_version())
+        for tag in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", "v0.0.1-preview.2\n", "v0.0.1-preview.2;echo x"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 preview.validate_tag(tag)
 
@@ -95,10 +95,10 @@ class PreviewPackageTest(unittest.TestCase):
                     file.chmod(0o755)
                 output = Path(directory) / "output"
                 with patch.object(preview, "verify", return_value=paths) as check:
-                    preview.package(image, target, "v0.0.1-preview.1", output)
+                    preview.package(image, target, "v0.0.1-preview.2", output)
                     self.assertEqual(2, check.call_count)
                 manifest = json.loads(next(output.glob("NemessixPaste-*.json")).read_text())
-                self.assertEqual("0.0.1-preview.1", manifest["version"])
+                self.assertEqual("0.0.1-preview.2", manifest["version"])
                 self.assertEqual("PRODUCTION", manifest["appEnvironment"])
                 if target.startswith("macos-"):
                     self.assertFalse((image / "BUILD-INFO.json").exists(), "Do not mutate a signed .app")
