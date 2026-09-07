@@ -62,7 +62,7 @@ fun ApplicationScope.NemessixPasteWindows(
         }
 
     if (!exiting && windowIcon != null) {
-        TrayView(windowIcon)
+        TrayView()
     }
 
     val appLaunch = koinInject<DesktopAppLaunch>()

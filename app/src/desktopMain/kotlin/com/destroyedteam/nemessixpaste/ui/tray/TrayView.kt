@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.window.ApplicationScope
 import com.destroyedteam.nemessixpaste.app.AppName
 import com.destroyedteam.nemessixpaste.app.AppUpdateService
@@ -13,6 +12,8 @@ import com.destroyedteam.nemessixpaste.app.ExitMode
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.app.WindowsUpdateChannel
 import com.destroyedteam.nemessixpaste.app.WindowsZipUpdater
+import com.destroyedteam.nemessixpaste.app.generated.resources.Res
+import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste_tray
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalExitApplication
@@ -21,10 +22,11 @@ import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineD
 import dev.nucleusframework.composenativetray.menu.api.TrayMenuBuilder
 import dev.nucleusframework.composenativetray.tray.api.Tray
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
 
 @Composable
-fun ApplicationScope.TrayView(windowIcon: Painter) {
+fun ApplicationScope.TrayView() {
     val platform = koinInject<Platform>()
     val isMacos = remember { platform.isMacos() }
 
@@ -90,7 +92,8 @@ fun ApplicationScope.TrayView(windowIcon: Painter) {
     }
 
     Tray(
-        icon = windowIcon,
+        // Tray artwork is independent of the launcher and window icons.
+        icon = painterResource(Res.drawable.nemessixpaste_tray),
         tooltip = AppName,
         primaryAction = {
             mainCoroutineDispatcher.launch {
