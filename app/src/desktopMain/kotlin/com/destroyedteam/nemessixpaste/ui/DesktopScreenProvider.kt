@@ -90,6 +90,16 @@ class DesktopScreenProvider(
                 navController.navigate(event.route)
             }
             is NavigateAndClearStack -> {
+                // A remote pairing reveal is not a new acceptance gesture. Replacing
+                // the current entry disposes ManagementPairingPane, which closes its
+                // acceptance window just before the peer sends the v3 intent.
+                // Keep the mounted pane (and PIN/focus) when it is already selected;
+                // the queued reveal still runs, including when the window is hidden.
+                if (event.route == PairingCode &&
+                    navController.currentBackStackEntry?.destination?.let(::getRouteName) == PairingCode.NAME
+                ) {
+                    return
+                }
                 navController.navigate(event.route) {
                     popUpTo(0) {
                         saveState = false
