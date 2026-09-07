@@ -3,7 +3,10 @@ package com.destroyedteam.nemessixpaste.utils
 import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.nodes.Document
 import com.fleeksoft.ksoup.nodes.Element
+import com.fleeksoft.ksoup.nodes.Node
+import com.fleeksoft.ksoup.nodes.TextNode
 import com.fleeksoft.ksoup.safety.Safelist
+import com.fleeksoft.ksoup.select.NodeVisitor
 
 fun getHtmlUtils(): HtmlUtils = HtmlUtils
 
@@ -70,6 +73,69 @@ object HtmlUtils {
             val str = ksoupDoc.html().replace("\\\\n".toRegex(), "\n")
             Ksoup.clean(str, Safelist.none(), "", outputSettings)
         }.getOrNull()
+
+    /**
+     * Fallback for HTML with no captured text/plain representation. Decode entities without
+     * collapsing text-node whitespace or truncating code. This parses locally; it never renders
+     * HTML, executes scripts or fetches linked resources. Kept separate from search/preview text.
+     */
+    fun getPlainTextForPaste(html: String): String {
+        val body = Ksoup.parse(html).body()
+        body.select("script, style, noscript, template, [hidden]").remove()
+        return buildString {
+            var boundary: Char? = null
+            body.traverse(
+                object : NodeVisitor {
+                    override fun head(
+                        node: Node,
+                        depth: Int,
+                    ) {
+                        when (node) {
+                            is TextNode -> {
+                                val text = node.getWholeText()
+                                if (text.isEmpty()) return
+                                boundary?.let { separator ->
+                                    if (isNotEmpty() &&
+                                        last() != '\n' &&
+                                        last() != '\r' &&
+                                        !text.startsWith('\n') &&
+                                        !text.startsWith('\r')
+                                    ) {
+                                        append(separator)
+                                    }
+                                }
+                                boundary = null
+                                append(text)
+                            }
+                            is Element -> {
+                                val tag = node.normalName()
+                                if (tag == "br") {
+                                    append('\n')
+                                    boundary = null
+                                } else if (tag in BLOCK_TAGS) {
+                                    boundary = '\n'
+                                }
+                            }
+                        }
+                    }
+
+                    override fun tail(
+                        node: Node,
+                        depth: Int,
+                    ) {
+                        if (node is Element) {
+                            val tag = node.normalName()
+                            if (tag in BLOCK_TAGS && tag != "br") {
+                                boundary = '\n'
+                            } else if (tag == "td" || tag == "th") {
+                                boundary = '\t'
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }
 
     /**
      * Strip declarations that crash richeditor + Compose Multiplatform when

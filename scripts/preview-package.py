@@ -19,7 +19,7 @@ import zipfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = {"windows-x64": ("windows-x64", "bin", ".exe"), "linux-x64": ("linux-x64", "lib", ""), "macos-arm64": ("osx-aarch64", "lib", "")}
+TARGETS = {"windows-x64": ("windows-x64", "bin", ".exe"), "linux-x64": ("linux-x64", "lib", ""), "linux-arm64": ("linux-aarch64", "lib", ""), "macos-arm64": ("osx-aarch64", "lib", "")}
 
 
 def digest(path, algorithm="sha256"):
@@ -47,12 +47,19 @@ def validate_tag(tag):
     return version
 
 
-def prepare(target, tag):
-    version = validate_tag(tag)
-    expected_arch = "arm64" if target == "macos-arm64" else "x64"
-    actual_arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+def validate_host_architecture(target):
+    expected_arch = target.rsplit("-", 1)[1]
+    machine = platform.machine().lower()
+    actual_arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "x64", "x86_64": "x64", "x64": "x64"}.get(machine)
+    if actual_arch is None:
+        raise ValueError(f"Unsupported host architecture {machine!r}")
     if expected_arch != actual_arch:
         raise ValueError(f"Host architecture {actual_arch} does not match {target}")
+
+
+def prepare(target, tag):
+    version = validate_tag(tag)
+    validate_host_architecture(target)
     entry = yaml.safe_load((ROOT / "app/jbr.yaml").read_text(encoding="utf-8"))["jbr"][TARGETS[target][0]]
     cache = ROOT / "app/jbr"
     cache.mkdir(parents=True, exist_ok=True)

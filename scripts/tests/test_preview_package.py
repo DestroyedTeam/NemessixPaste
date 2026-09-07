@@ -33,10 +33,10 @@ class PreviewPackageTest(unittest.TestCase):
         run.assert_called_once_with(["/usr/bin/security", "default-keychain", "-d", "user"], check=True, capture_output=True, timeout=10)
 
     def test_versioned_preview_tag_only(self):
-        self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.1"))
-        self.assertEqual("v0.0.1-preview.1", preview.default_tag())
-        self.assertEqual("0.0.1-preview.1", preview.release_version())
-        for tag in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", "v0.0.1-preview.1\n", "v0.0.1-preview.1;echo x"):
+        self.assertEqual("0.0.1", preview.validate_tag("v0.0.1-preview.2"))
+        self.assertEqual("v0.0.1-preview.2", preview.default_tag())
+        self.assertEqual("0.0.1-preview.2", preview.release_version())
+        for tag in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", "v0.0.1-preview.2\n", "v0.0.1-preview.2;echo x"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 preview.validate_tag(tag)
 
@@ -55,6 +55,26 @@ class PreviewPackageTest(unittest.TestCase):
         self.assertEqual(Path("image/lib/runtime/lib/server/libjvm.so").resolve(), paths["jvm"])
         self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
         self.assertEqual(Path("image/lib/app/NemessixPaste.cfg").resolve(), paths["launcherConfig"])
+
+    def test_linux_arm64_uses_pinned_native_runtime_and_linux_layout(self):
+        self.assertEqual(("linux-aarch64", "lib", ""), preview.TARGETS["linux-arm64"])
+        self.assertEqual(preview.layout(Path("image"), "linux-x64"), preview.layout(Path("image"), "linux-arm64"))
+        pins = preview.yaml.safe_load((preview.ROOT / "app/openssl.yaml").read_text())["openssl"]["targets"]
+        self.assertNotEqual(pins["linux-x64"]["sha256"], pins["linux-arm64"]["sha256"])
+
+    def test_native_host_architecture_aliases_and_mismatches(self):
+        for machine, arch in (("arm64", "arm64"), ("aarch64", "arm64"), ("AMD64", "x64"), ("x86_64", "x64"), ("x64", "x64")):
+            for target in preview.TARGETS:
+                with self.subTest(machine=machine, target=target), patch.object(preview.platform, "machine", return_value=machine):
+                    if target.endswith("-" + arch):
+                        preview.validate_host_architecture(target)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "does not match"):
+                            preview.validate_host_architecture(target)
+        for machine in ("i686", "riscv64", ""):
+            with patch.object(preview.platform, "machine", return_value=machine):
+                with self.assertRaisesRegex(ValueError, "Unsupported host architecture"):
+                    preview.validate_host_architecture("linux-x64")
 
     def test_macos_bundle_paths_and_native_architecture(self):
         paths = preview.layout(Path("NemessixPaste.app"), "macos-arm64")
@@ -95,10 +115,10 @@ class PreviewPackageTest(unittest.TestCase):
                     file.chmod(0o755)
                 output = Path(directory) / "output"
                 with patch.object(preview, "verify", return_value=paths) as check:
-                    preview.package(image, target, "v0.0.1-preview.1", output)
+                    preview.package(image, target, "v0.0.1-preview.2", output)
                     self.assertEqual(2, check.call_count)
                 manifest = json.loads(next(output.glob("NemessixPaste-*.json")).read_text())
-                self.assertEqual("0.0.1-preview.1", manifest["version"])
+                self.assertEqual("0.0.1-preview.2", manifest["version"])
                 self.assertEqual("PRODUCTION", manifest["appEnvironment"])
                 if target.startswith("macos-"):
                     self.assertFalse((image / "BUILD-INFO.json").exists(), "Do not mutate a signed .app")

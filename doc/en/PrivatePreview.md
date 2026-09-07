@@ -39,6 +39,20 @@ libxkbcommon-x11, libXtst, libXi and OpenGL. Other distributions may use differe
 package names or desktop/tray implementations. They are not automatically
 covered by the Ubuntu smoke test.
 
+### Debian ARM64 local validation
+
+The packaging tool also supports `linux-arm64` with the pinned Linux AArch64 JBR
+and OpenSSL. This is a manual native-host target; it does not add an ARM64 runner
+to the existing x64 Actions matrix. The CLI may be cross-compiled separately and
+must still be included and verified on the target.
+
+Debian 13.6 ARM64 was tested in Parallels with GNOME **X11**. User-assisted recall
+and paste, Mac pairing, and scoped bidirectional sync checks passed. GNOME
+Wayland global recall remains unsupported by the current application backend.
+See the [dated acceptance report](Debian13Acceptance-20260907.md) for the exact
+installed source, archive checksum, tests and open defects. Do not generalize
+that result to all Linux sessions or architectures.
+
 ## First interactive acceptance matrix
 
 1. Windows 11 in Parallels: opening/settings, shortcut show/hide, arrow-first

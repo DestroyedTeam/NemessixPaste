@@ -27,7 +27,9 @@ import com.destroyedteam.nemessixpaste.i18n.AbstractGlobalCopywriter
 import com.destroyedteam.nemessixpaste.i18n.DesktopCopywriter
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.net.PasteBonjourService
+import com.destroyedteam.nemessixpaste.pairing.v3.PairingSessionState
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingSessionUiState
+import com.destroyedteam.nemessixpaste.pairing.v3.PakeRole
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.presist.OneFilePersist
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
@@ -61,6 +63,45 @@ import kotlin.test.assertTrue
 @IntegrationTest
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
 class ManagementConnectionsLanguageRenderTest {
+    @Test
+    fun incomingRequestReplacesQrWithReadablePinAndExpiredPinsDisappear() {
+        for (dark in listOf(false, true)) {
+            Fixture().use { fixture ->
+                val scene = fixture.scene(pairing = true, dark = dark)
+                try {
+                    await(scene) { texts(scene).contains(fixture.copywriter.getText("management_pairing_ready")) }
+                    val session =
+                        PairingSessionUiState(
+                            sessionId = "synthetic-pin-session",
+                            role = PakeRole.ACCEPTOR,
+                            peerDisplayName = "Test computer",
+                            peerAppInstanceId = "synthetic-peer",
+                            peerKeyFingerprintDisplay = "TEST:FINGERPRINT",
+                            pin = "482691",
+                            pinExpiresAt = System.currentTimeMillis() + 60_000,
+                            tokenGeneration = 1,
+                            state = PairingSessionState.PIN_AVAILABLE,
+                            createdAt = System.currentTimeMillis(),
+                        )
+                    edt { fixture.sessions.value = listOf(session) }
+                    await(scene) { "482 691" in texts(scene) }
+                    edt {
+                        assertTrue(fixture.copywriter.getText("management_pairing_waiting_peer") in texts(scene))
+                        assertFalse(fixture.copywriter.getText("management_pairing_scan") in texts(scene))
+                        capture(scene, "incoming-pin-${if (dark) "dark" else "light"}")
+                        fixture.sessions.value = listOf(session.copy(pinExpiresAt = System.currentTimeMillis() - 1))
+                    }
+                    await(scene) { fixture.copywriter.getText("management_pairing_pin_expired") in texts(scene) }
+                    edt { assertFalse("482 691" in texts(scene), "Never leave an expired PIN looking usable") }
+                    verify(exactly = 0) { fixture.controller.openAcceptanceWindow() }
+                    verify(exactly = 0) { fixture.controller.renewAcceptanceWindow() }
+                } finally {
+                    edt { scene.close() }
+                }
+            }
+        }
+    }
+
     @Test
     fun bothPanesSwitchLanguageWithoutRecreatingTheSceneInBothThemes() {
         for (pairing in listOf(false, true)) {
@@ -133,9 +174,10 @@ class ManagementConnectionsLanguageRenderTest {
         @Suppress("UNCHECKED_CAST")
         val copywriter = object : AbstractGlobalCopywriter(config as CommonConfigManager, ::DesktopCopywriter) {}
         val locked = MutableStateFlow(false)
+        val sessions = MutableStateFlow(emptyList<PairingSessionUiState>())
         val controller =
             mockk<PairingV3UiController>(relaxed = true) {
-                every { sessions } returns MutableStateFlow(emptyList<PairingSessionUiState>())
+                every { sessions } returns this@Fixture.sessions
                 every { acceptanceOpenUntil } returns MutableStateFlow(0L)
                 every { acceptanceLocked } returns locked
             }

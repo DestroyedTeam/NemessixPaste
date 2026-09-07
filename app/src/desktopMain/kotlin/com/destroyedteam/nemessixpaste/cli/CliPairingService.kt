@@ -47,8 +47,9 @@ import kotlin.time.Duration.Companion.seconds
  *   [SyncManager.exchangeKeysForPairing] (makes the peer display its SAS), then
  *   confirm with [SyncManager.trustBySasCode].
  * - v3 PIN: [PairingV3UiController.startPairing] / submitPin / recover, which
- *   also makes the peer surface its pairing UI (showPairingCode) so a closed
- *   acceptance window opens the same way it does for a GUI initiator.
+ *   also surfaces the peer's pairing UI (showPairingCode). The peer must
+ *   explicitly start acceptance locally; merely revealing its page must neither
+ *   open a closed acceptance window nor dispose an already-open one.
  *
  * Abandoned sessions are the peer's responsibility to expire (v2 pending
  * exchange TTL, v3 session TTL); the local [SESSION_TTL] only bounds this map.

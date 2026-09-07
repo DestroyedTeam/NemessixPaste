@@ -9,6 +9,19 @@ import kotlin.test.assertTrue
 
 class ManagementConnectionCopyTest {
     @Test
+    fun desktopPairingExplainsWhoStartsTheRequestAndWherePinAppears() {
+        val en = DesktopCopywriter("en")
+        val zh = DesktopCopywriter("zh")
+        assertTrue(en.getText("management_pairing_scan").contains("no scanning needed"))
+        assertTrue(en.getText("management_pairing_token_description").contains("Connect and verify"))
+        assertTrue(en.getText("management_pairing_token_description").contains("after its request arrives"))
+        assertTrue(en.getText("pairing_v3_not_accepting").contains("click Start pairing"))
+        assertTrue(zh.getText("management_pairing_scan").contains("无需扫码"))
+        assertTrue(zh.getText("management_pairing_token_description").contains("请求到达后"))
+        assertTrue(zh.getText("pairing_v3_not_accepting").contains("开始配对"))
+    }
+
+    @Test
     fun connectionPanesContainNoHardcodedChineseAndAllCopyKeysExist() {
         val root =
             generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }

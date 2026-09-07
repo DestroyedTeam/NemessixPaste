@@ -41,6 +41,8 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +65,7 @@ class DesktopPasteMenuService(
     private val taskSubmitter: TaskSubmitter,
     private val uiSupport: UISupport,
     private val userDataPathProvider: UserDataPathProvider,
+    private val menuScope: CoroutineScope = namedScope(ioDispatcher, "DesktopPasteMenuService"),
 ) : PasteMenuService {
 
     companion object {
@@ -70,8 +73,6 @@ class DesktopPasteMenuService(
     }
 
     private val desktopAppWindowManager = appWindowManager as DesktopAppWindowManager
-
-    private val menuScope = namedScope(ioDispatcher, "DesktopPasteMenuService")
 
     private val logger = KotlinLogging.logger {}
 
@@ -243,6 +244,59 @@ class DesktopPasteMenuService(
             copyPasteData(pasteData)
         }
 
+    private fun createPlainTextPasteMenuItem(
+        pasteData: PasteData,
+        fromSearchWindow: Boolean,
+    ): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("paste_plain_text")) {
+            menuScope.launch {
+                // Bind the clicked history object, not the current selection/index (which may
+                // change when recency is updated). Parse only inside the owned paste transaction.
+                if (fromSearchWindow) {
+                    desktopAppWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
+                        writePlainText(pasteData, commit)
+                    }
+                } else {
+                    desktopAppWindowManager.hideMainWindowAndPaste {
+                        writePlainText(pasteData, PasteboardCommit.IMMEDIATE)
+                    }
+                }
+            }
+        }
+
+    private suspend fun writePlainText(
+        pasteData: PasteData,
+        commit: PasteboardCommit,
+    ): Boolean {
+        val result =
+            try {
+                val plainText = requireNotNull(pasteData.asPlainTextPaste()) { "No plain text representation" }
+                pasteboardService.tryWritePasteboard(
+                    pasteData = plainText,
+                    localOnly = true,
+                    primary = true,
+                    updateCreateTime = true,
+                    commit = commit,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Result.failure<Unit?>(IllegalStateException("Unable to prepare plain text"))
+            }
+        // The pasteboard API uses success(null) for "producer had no writable flavor".
+        // That is not permission to inject Cmd/Ctrl+V against whatever was there before.
+        val prepared = result.isSuccess && result.getOrNull() != null
+        if (!prepared) {
+            // Do not log payloads or parse exceptions that might embed HTML/URLs.
+            logger.warn { "Plain text paste failed id=${pasteData.id} type=${pasteData.getType()}" }
+            notificationManager.sendNotification(
+                title = { it.getText("copy_failed") },
+                messageType = MessageType.Error,
+            )
+        }
+        return prepared
+    }
+
     private fun createCutContextMenuItem(pasteData: PasteData): ContextMenuItem =
         ContextMenuItem(copywriter.getText("cut")) {
             cutPasteData(pasteData)
@@ -411,38 +465,31 @@ class DesktopPasteMenuService(
 
     fun mainPasteMenuItemsProvider(pasteData: PasteData): () -> List<ContextMenuItem> =
         {
-            if (pasteData.pasteState == PasteState.LOADING) {
-                createLoadingMenuItems(pasteData)
-            } else {
-                when (pasteData.getType()) {
-                    PasteType.TEXT_TYPE -> createTextMenuItems(pasteData)
-                    PasteType.COLOR_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.URL_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.HTML_TYPE -> createTextMenuItems(pasteData)
-                    PasteType.RTF_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.IMAGE_TYPE -> createImageMenuItems(pasteData)
-                    PasteType.FILE_TYPE -> createFileTypeMenuItems(pasteData)
-                    else -> createLoadingMenuItems(pasteData)
-                }
-            }
+            createPasteMenuItems(pasteData, fromSearchWindow = false)
         }
 
     fun sidePasteMenuItemsProvider(pasteDataScope: PasteDataScope): () -> List<ContextMenuItem> =
         {
-            val pasteData = pasteDataScope.pasteData
-            if (pasteData.pasteState == PasteState.LOADING) {
-                createLoadingMenuItems(pasteData)
-            } else {
-                when (pasteData.getType()) {
-                    PasteType.TEXT_TYPE -> createTextMenuItems(pasteData)
-                    PasteType.COLOR_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.URL_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.HTML_TYPE -> createTextMenuItems(pasteData)
-                    PasteType.RTF_TYPE -> createBaseMenuItems(pasteData)
-                    PasteType.IMAGE_TYPE -> createImageMenuItems(pasteData)
-                    PasteType.FILE_TYPE -> createFileTypeMenuItems(pasteData)
-                    else -> createLoadingMenuItems(pasteData)
-                }
-            }
+            createPasteMenuItems(pasteDataScope.pasteData, fromSearchWindow = true)
         }
+
+    private fun createPasteMenuItems(
+        pasteData: PasteData,
+        fromSearchWindow: Boolean,
+    ): List<ContextMenuItem> {
+        if (pasteData.pasteState == PasteState.LOADING) return createLoadingMenuItems(pasteData)
+        val items =
+            when (pasteData.getType()) {
+                PasteType.TEXT_TYPE, PasteType.HTML_TYPE -> createTextMenuItems(pasteData)
+                PasteType.COLOR_TYPE, PasteType.URL_TYPE, PasteType.RTF_TYPE -> createBaseMenuItems(pasteData)
+                PasteType.IMAGE_TYPE -> createImageMenuItems(pasteData)
+                PasteType.FILE_TYPE -> createFileTypeMenuItems(pasteData)
+                else -> createLoadingMenuItems(pasteData)
+            }
+        return if (pasteData.supportsPlainTextPaste()) {
+            items.toMutableList().apply { add(1, createPlainTextPasteMenuItem(pasteData, fromSearchWindow)) }
+        } else {
+            items
+        }
+    }
 }
