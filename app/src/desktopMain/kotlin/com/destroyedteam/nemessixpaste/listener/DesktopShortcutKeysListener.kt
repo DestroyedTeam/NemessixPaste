@@ -12,6 +12,7 @@ class DesktopShortcutKeysListener(
     platform: Platform,
     private val shortcutKeys: ShortcutKeys,
     private val nativeInputEventSuppressor: NativeInputEventSuppressor = ReflectiveNativeInputEventSuppressor,
+    private val portalShortcuts: Boolean = false,
 ) : ShortcutKeysListener,
     NativeKeyListener {
 
@@ -183,6 +184,9 @@ class DesktopShortcutKeysListener(
         }
 
     override fun nativeKeyPressed(nativeEvent: NativeKeyEvent) {
+        // A portal chord is exclusive and must never toggle twice when XWayland also
+        // delivers it to the focused app. Escape remains local; editing still records keys.
+        if (portalShortcuts && !editShortcutKeysMode && nativeEvent.keyCode != NativeKeyEvent.VC_ESCAPE) return
         if (!editShortcutKeysMode) {
             // Ignore our injected paste in the shortcut recognizer, but never consume
             // it from the foreground application. Only the complete configured key-down

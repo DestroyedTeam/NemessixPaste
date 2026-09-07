@@ -18,6 +18,27 @@ import kotlin.time.Duration
 class DesktopShortcutKeysListenerTest {
 
     @Test
+    fun `portal mode never dispatches an XWayland duplicate chord but still records edits`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        val listener =
+            DesktopShortcutKeysListener(
+                platform = Platform(Platform.LINUX, "arm64", 64, "13"),
+                shortcutKeys = shortcutKeys,
+                nativeInputEventSuppressor = suppressor,
+                portalShortcuts = true,
+            )
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+        assertEquals(0, shortcutKeys.acceptCount)
+        assertTrue(suppressor.eventIds.isEmpty())
+        listener.editShortcutKeysMode = true
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        assertTrue(listener.currentKeys.isNotEmpty())
+        assertEquals(0, shortcutKeys.acceptCount)
+    }
+
+    @Test
     fun `exclusive hotkey suppresses press repeats and release but dispatches once`() {
         val shortcutKeys = RecordingShortcutKeys(suppress = true)
         val suppressor = RecordingSuppressor()

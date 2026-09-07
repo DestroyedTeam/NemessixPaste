@@ -11,6 +11,7 @@ import com.destroyedteam.nemessixpaste.platform.linux.LinuxActiveAppResolver
 import com.destroyedteam.nemessixpaste.platform.linux.LinuxDesktopAppIcon
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api.Companion.bringToBack
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.sun.jna.NativeLong
 import com.sun.jna.platform.unix.X11.Window
 import io.ktor.util.collections.ConcurrentSet
@@ -142,7 +143,13 @@ class LinuxAppWindowManager(
 
     override suspend fun focusMainWindow(windowTrigger: WindowTrigger) {
         if (windowTrigger == WindowTrigger.SHORTCUT) {
-            val xServerTime = lazyShortcutKeysAction.value.event?.`when`
+            val xServerTime =
+                if (WaylandSession.enabled) {
+                    WaylandSession.activationTimestamp
+                } else {
+                    lazyShortcutKeysAction.value.event
+                        ?.`when`
+                }
             X11Api.bringToFront(mainWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
         } else {
             X11Api.bringToFront(mainWindow, source = NativeLong(1))
@@ -157,7 +164,13 @@ class LinuxAppWindowManager(
 
     override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
         if (windowTrigger == WindowTrigger.SHORTCUT) {
-            val xServerTime = lazyShortcutKeysAction.value.event?.`when`
+            val xServerTime =
+                if (WaylandSession.enabled) {
+                    WaylandSession.activationTimestamp
+                } else {
+                    lazyShortcutKeysAction.value.event
+                        ?.`when`
+                }
             X11Api.bringToFront(searchWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
         } else {
             X11Api.bringToFront(searchWindow, source = NativeLong(1))

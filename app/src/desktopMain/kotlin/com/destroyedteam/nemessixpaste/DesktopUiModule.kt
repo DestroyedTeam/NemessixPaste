@@ -31,6 +31,9 @@ import com.destroyedteam.nemessixpaste.listener.ShortcutKeysAction
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysLoader
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandGlobalListener
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandLocalListener
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.destroyedteam.nemessixpaste.sound.DesktopSoundService
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.TokenCache
@@ -85,8 +88,16 @@ fun desktopUiModule(): Module =
 
         // region Input & listeners
         single<ActiveGraphicsDevice> { get<DesktopAppSize>() }
-        single<DesktopShortcutKeysListener> { DesktopShortcutKeysListener(get(), get()) }
-        single<GlobalListener> { DesktopGlobalListener(get(), get(), get(), get()) }
+        single<DesktopShortcutKeysListener> {
+            DesktopShortcutKeysListener(get(), get(), portalShortcuts = WaylandSession.enabled)
+        }
+        single<GlobalListener> {
+            if (WaylandSession.enabled) {
+                WaylandGlobalListener(WaylandLocalListener(get()), get(), get(), get(), get(), get())
+            } else {
+                DesktopGlobalListener(get(), get(), get(), get())
+            }
+        }
         single<NativeKeyListener> { get<DesktopShortcutKeysListener>() }
         single<NativeMouseListener> { get<DesktopAppSize>() }
         single<ShortcutKeys> { DesktopShortcutKeys(get(), get(), get()) }

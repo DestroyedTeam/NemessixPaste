@@ -30,9 +30,13 @@ import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.SH
 import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.SHOW_SEARCH
 import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.TOGGLE_ENCRYPT
 import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.TOGGLE_PASTEBOARD_MONITORING
+import com.destroyedteam.nemessixpaste.listener.GlobalListener
 import com.destroyedteam.nemessixpaste.listener.KeyboardKey
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandGlobalListener
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandShortcutState
 import com.destroyedteam.nemessixpaste.ui.base.KeyboardView
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
@@ -117,6 +121,8 @@ fun ShortcutKeyRow(name: String) {
     val copywriter = koinInject<GlobalCopywriter>()
     val shortcutKeys = koinInject<ShortcutKeys>()
     val shortcutKeysCore by shortcutKeys.shortcutKeysCore.collectAsState()
+    val portalStatus by WaylandShortcutState.status.collectAsState()
+    val listener = if (WaylandSession.enabled) koinInject<GlobalListener>() as? WaylandGlobalListener else null
 
     var showSetShortcutKeysDialog by remember { mutableStateOf(false) }
 
@@ -128,20 +134,56 @@ fun ShortcutKeyRow(name: String) {
 
     SettingListItem(
         title = name,
+        subtitle =
+            if (listener != null && name != HIDE_WINDOW && shortcutKeysCore.keys[name]?.isNotEmpty() == true) {
+                when (portalStatus.phase) {
+                    "ready", "conflict" -> "wayland_shortcut_settings"
+                    "pending" -> "management_loading"
+                    else -> "retry"
+                }
+            } else {
+                null
+            },
         icon = null,
         trailingContent = {
-            shortcutKeysCore.keys[name]?.let { keys ->
-                ShortcutKeyItemView(keys)
-            } ?: run {
+            if (WaylandSession.enabled && name != HIDE_WINDOW && shortcutKeysCore.keys[name]?.isNotEmpty() == true) {
+                // Show what the compositor actually granted, not an unregistered preference.
                 Text(
-                    text = copywriter.getText("unassigned"),
+                    text =
+                        if (name in portalStatus.conflicts) {
+                            copywriter.getText("shortcut_conflict")
+                        } else {
+                            portalStatus.bindings[name]?.takeIf { it.isNotBlank() } ?: copywriter.getText(
+                                if (portalStatus.phase == "pending") "management_loading" else "unavailable",
+                            )
+                        },
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.labelMedium,
                 )
+            } else {
+                shortcutKeysCore.keys[name]?.let { keys ->
+                    ShortcutKeyItemView(keys)
+                } ?: run {
+                    Text(
+                        text = copywriter.getText("unassigned"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         },
         onClick = {
-            showSetShortcutKeysDialog = true
+            if (listener != null && name != HIDE_WINDOW && shortcutKeysCore.keys[name]?.isNotEmpty() == true) {
+                if (portalStatus.phase in
+                    setOf("ready", "pending", "conflict")
+                ) {
+                    listener.configure()
+                } else {
+                    listener.retry()
+                }
+            } else {
+                showSetShortcutKeysDialog = true
+            }
         },
     )
 }
