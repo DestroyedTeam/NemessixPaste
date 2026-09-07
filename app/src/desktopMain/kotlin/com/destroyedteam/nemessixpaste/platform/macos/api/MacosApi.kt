@@ -9,6 +9,9 @@ import com.sun.jna.ptr.LongByReference
 
 interface MacosApi : Library {
 
+    /** Caller owns the returned strdup allocation. Null means no matching URL snapshot. */
+    fun copyPasteboardUrl(expectedChangeCount: Int): Pointer?
+
     fun getPasteboardChangeCount(
         currentChangeCount: Int,
         remote: IntByReference,

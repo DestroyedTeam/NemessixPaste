@@ -48,6 +48,26 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
 
 // MARK: - Lazy file pasteboard support (NSPasteboardItemDataProvider)
 
+// Read the original URL string, not NSURL/AWT's HTML-converted representation.
+// A single-item, change-count-bound snapshot prevents borrowing another item's URL
+// or mixing a new clipboard generation into an older AWT Transferable.
+@_cdecl("copyPasteboardUrl")
+public func copyPasteboardUrl(expectedChangeCount: Int32) -> UnsafePointer<CChar>? {
+    guard let url = nativePasteboardUrl(NSPasteboard.general, expectedChangeCount: Int(expectedChangeCount)) else {
+        return nil
+    }
+    return UnsafePointer<CChar>(strdup(url))
+}
+
+func nativePasteboardUrl(_ pasteboard: NSPasteboard, expectedChangeCount: Int) -> String? {
+    guard pasteboard.changeCount == Int(expectedChangeCount),
+          let items = pasteboard.pasteboardItems, items.count == 1,
+          let url = items[0].string(forType: .URL),
+          !url.isEmpty, !url.contains("\0"),
+          pasteboard.changeCount == Int(expectedChangeCount) else { return nil }
+    return url
+}
+
 private var provideDataCallCount: Int32 = 0
 private var activeProviders: [LazyFilePasteboardProvider] = []
 

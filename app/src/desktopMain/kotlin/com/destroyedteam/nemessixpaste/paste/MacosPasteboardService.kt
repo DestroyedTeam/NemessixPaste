@@ -8,6 +8,8 @@ import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.utils.getControlUtils
+import com.sun.jna.Native
+import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -115,6 +117,19 @@ class MacosPasteboardService(
                                     if (contents != ownerTransferable) {
                                         contents?.let {
                                             ownerTransferable = it
+                                            // Capture before launching the asynchronous consumer. The native
+                                            // method rejects a clipboard generation changed during AWT loading.
+                                            val nativeUrlPointer = MacosApi.INSTANCE.copyPasteboardUrl(changeCount)
+                                            val capturedContents =
+                                                if (nativeUrlPointer != null) {
+                                                    try {
+                                                        MacosUrlTransferable(it, nativeUrlPointer.getString(0, "UTF-8"))
+                                                    } finally {
+                                                        Native.free(Pointer.nativeValue(nativeUrlPointer))
+                                                    }
+                                                } else {
+                                                    it
+                                                }
                                             val targetAppInstanceIds =
                                                 if (remote.value != 0) {
                                                     syncManager
@@ -126,7 +141,7 @@ class MacosPasteboardService(
                                                     null
                                                 }
                                             launch(CoroutineName("MacPasteboardServiceConsumer")) {
-                                                val pasteTransferable = DesktopReadTransferable(it)
+                                                val pasteTransferable = DesktopReadTransferable(capturedContents)
                                                 pasteConsumer.consume(
                                                     pasteTransferable,
                                                     PasteSourceContext(
