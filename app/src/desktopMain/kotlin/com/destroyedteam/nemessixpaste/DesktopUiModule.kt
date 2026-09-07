@@ -31,7 +31,9 @@ import com.destroyedteam.nemessixpaste.listener.ShortcutKeysAction
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysLoader
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandGlobalListener
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandLocalListener
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.destroyedteam.nemessixpaste.sound.DesktopSoundService
@@ -80,6 +82,7 @@ fun desktopUiModule(): Module =
                 lazy { get() },
                 get(),
                 get(),
+                lazyWaylandKeyboard = lazy { get<WaylandKeyboardPaste>() },
             )
         }
         single<RatingPromptManager> { DesktopRatingPromptManager() }
@@ -106,6 +109,9 @@ fun desktopUiModule(): Module =
         }
         single<ShortcutKeysListener> { get<DesktopShortcutKeysListener>() }
         single<ShortcutKeysLoader> { DesktopShortcutKeysLoader(get(), get()) }
+        single<WaylandKeyboardPaste> {
+            WaylandKeyboardPaste(get<AppPathProvider>(), get())
+        }
         // endregion
 
         // region UI screens & navigation

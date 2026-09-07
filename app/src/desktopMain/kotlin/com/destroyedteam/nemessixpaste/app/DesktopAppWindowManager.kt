@@ -9,6 +9,7 @@ import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
 import com.destroyedteam.nemessixpaste.paste.PasteboardCommit
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
 import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
@@ -30,6 +31,7 @@ fun getDesktopAppWindowManager(
     lazyShortcutKeysListener: Lazy<ShortcutKeysListener>,
     platform: Platform,
     userDataPathProvider: UserDataPathProvider,
+    lazyWaylandKeyboard: Lazy<WaylandKeyboardPaste>? = null,
 ): DesktopAppWindowManager =
     if (platform.isMacos()) {
         MacAppWindowManager(
@@ -56,6 +58,7 @@ fun getDesktopAppWindowManager(
             lazyShortcutKeysAction,
             lazyShortcutKeysListener,
             userDataPathProvider,
+            lazyWaylandKeyboard,
         )
     } else {
         throw IllegalStateException("Unsupported platform: $platform")

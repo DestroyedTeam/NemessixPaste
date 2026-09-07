@@ -62,26 +62,65 @@ At 17:24 CST the installed VM build logged both the positive GNOME readback and
 was preserved. A conflicting monitoring-toggle assignment was removed and Escape
 restored, with the prior app-specific preferences backed up locally.
 
+### Interactive shortcut result
+
+The user confirmed two consecutive `Shift+Alt+V` invocations and Escape dismissals
+from another application after installation. Native Wayland automatic paste was
+then reported separately: Firefox could paste the selected item with manual
+Ctrl+V, while automatic paste still failed. Clipboard transfer is therefore not
+the missing step in that reported case; the old paste injector only targeted X11.
+
+## Native Wayland automatic paste
+
+The keyboard-only RemoteDesktop portal is now used instead of XTest for Wayland
+sessions. It selects **only KEYBOARD (types = 1)**, explicitly asks for system
+consent, and never requests ScreenCast, pointer/touchscreen control or clipboard
+sharing. This is local D-Bus input delivery, not a remote network service.
+The separate authorization control appears in Keyboard & Accessibility, only in
+Wayland sessions. Supported session restore tokens are stored owner-only and
+never logged; a cancelled/closed session remains retryable.
+
+History/main-window paste transactions authorize before committing content,
+serialize the clipboard write with hiding the application's windows and sending
+the paste chord, and wait for our AWT focus and global shortcut latch to clear.
+Native Wayland targets are not activated through stale `_NET_ACTIVE_WINDOW`
+information. All attempted keys are released in reverse order on failure and
+cancellation; an uncertain key-down is never automatically replayed.
+
+The gesture that opens a permission dialog is deliberately not replayed after
+consent. The user must select the item again after the ready message. This avoids
+pasting into whichever unrelated window may have gained focus during the dialog.
+The existing X11, Windows and macOS input paths are not replaced by this service.
+
 ### Verification and limits
 
 - macOS host: `:app:desktopTest -PintegrationTests ktlintCheck --offline` passed:
-  2,095 tests reported, 0 failures/errors, 21 platform/conditional skips.
-- Debian ARM64: native distributable built; 11 focused tests passed, including
-  the real GIO asynchronous CreateSession/Close integration test (not skipped).
-- Debian installed app JAR SHA-256:
-  `84fee6eec383515083e5dc9a7f4f6963bc1e541823f227723c312cd12f655e56`.
-- The repaired build replaces `/opt/NemessixPaste`; the previous installation is
-  retained as a rollback. Autostart and desktop identity point to that stable
-  installation path, not to a temporary build directory.
-- The live binding/readback check is not proof of outside-app invocation,
-  focus restoration or automatic paste into native Wayland clients. Those still
-  need interactive verification; native Wayland paste-back is not implemented
-  by this patch. The existing focus/paste injector remains X11/XWayland-specific.
-- No changes to Parallels clipboard sharing, VM networking, system portal
-  permissions, pairing secrets, or the user's clipboard history are included.
+  2,106 tests reported, 0 failures/errors, 22 platform/conditional skips.
+- Debian ARM64: native distributable built; 22 focused tests passed (no skips),
+  including actual GIO GlobalShortcuts CreateSession/Close and keyboard-only
+  RemoteDesktop CreateSession/SelectDevices/Close. These integration tests do
+  **not** authorize input or send keys.
+- Ten new isolated paste tests cover consent, denied authorization, failed
+  clipboard preparation, focus rejection, serialization, ordered key delivery,
+  uncertain sends, cancellation and release cleanup, and keysym conversion.
+- Installed Debian paste-enabled candidate at 17:55 CST: PID 45175,
+  app JAR SHA-256
+  `ecd5bad373571023405323a2664ca8488e49c5f95b8b73a67df8a29177b73929`.
+  The running executable, deployed JAR and Wayland session were read back.
+- The repaired build replaces `/opt/NemessixPaste`; previous installations are
+  retained as rollbacks. Autostart and desktop identity point to that stable path.
+- The user accepted outside-app invocation/Escape on the shortcut-only build.
+  **System keyboard consent and actual automatic paste into Firefox on the new
+  paste-enabled build remain pending; tests/install are not interactive acceptance.**
+- The newly built Mac candidate has not yet replaced the accepted installed Mac
+  build. macOS native URL runtime acceptance remains separate from unit coverage.
+- No changes to Parallels clipboard sharing, VM networking, pairing secrets,
+  or the user's clipboard history are included. OS input consent is not bypassed
+  or pre-written into the portal permission store.
 - No new tag, release asset, paid signature, public repository, or CI/billing
   configuration change is part of this patch.
 
 References: [GlobalShortcuts protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html),
+[RemoteDesktop keyboard protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html),
 [XDG shortcut syntax](https://specifications.freedesktop.org/shortcuts/latest/),
 [GNOME app shortcut settings](https://gitlab.gnome.org/GNOME/gnome-control-center/-/blob/gnome-48/panels/applications/cc-applications-panel.c).

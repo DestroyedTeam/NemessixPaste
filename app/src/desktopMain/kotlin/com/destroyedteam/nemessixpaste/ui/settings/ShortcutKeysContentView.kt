@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -35,6 +36,7 @@ import com.destroyedteam.nemessixpaste.listener.KeyboardKey
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandGlobalListener
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandShortcutState
 import com.destroyedteam.nemessixpaste.ui.base.KeyboardView
@@ -42,6 +44,7 @@ import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 @Composable
@@ -71,6 +74,11 @@ fun ShortcutKeysContentView(
         state = rememberSettingsLazyListState(),
         verticalArrangement = Arrangement.spacedBy(tiny),
     ) {
+        if (WaylandSession.enabled) {
+            item {
+                WaylandPastePermissionRow()
+            }
+        }
         item {
             SectionHeader("paste_action")
         }
@@ -112,6 +120,38 @@ fun ShortcutKeysContentView(
                 ShortcutKeyRow(TOGGLE_ENCRYPT)
             }
         }
+    }
+}
+
+@Composable
+private fun WaylandPastePermissionRow() {
+    val service = koinInject<WaylandKeyboardPaste>()
+    val state by service.status.collectAsState()
+    val copywriter = koinInject<GlobalCopywriter>()
+    val scope = rememberCoroutineScope()
+    SettingSectionCard {
+        SettingListItem(
+            title = "wayland_paste_control",
+            subtitle = "wayland_paste_control_desc",
+            icon = null,
+            trailingContent = {
+                Text(
+                    copywriter.getText(
+                        when (state) {
+                            "ready" -> "settings_permission_granted"
+                            "pending" -> "management_loading"
+                            else -> "accessibility_permission_btn"
+                        },
+                    ),
+                )
+            },
+            onClick =
+                if (state == "pending") {
+                    null
+                } else {
+                    { scope.launch { service.authorize() } }
+                },
+        )
     }
 }
 

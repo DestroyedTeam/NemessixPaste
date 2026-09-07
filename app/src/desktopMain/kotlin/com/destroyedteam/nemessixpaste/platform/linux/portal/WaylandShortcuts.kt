@@ -43,6 +43,8 @@ object WaylandSession {
             )
 
     @Volatile var activationTimestamp: Long = 0
+
+    @Volatile var globalShortcutActive: Boolean = false
 }
 
 data class WaylandShortcutStatus(
@@ -251,6 +253,7 @@ class WaylandGlobalListener(
                                             id != null &&
                                             pressed.add(id)
                                         ) {
+                                            WaylandSession.globalShortcutActive = true
                                             WaylandSession.activationTimestamp =
                                                 (values.getOrNull(2) as? Number)?.toLong() ?: 0
                                             logger.info { "Wayland portal activated $id" }
@@ -269,7 +272,10 @@ class WaylandGlobalListener(
                                 }.await()
                             bus
                                 .subscribe(GioSessionBus.SHORTCUTS, "Deactivated") { _, values ->
-                                    if (values.firstOrNull() == session) pressed.remove(values.getOrNull(1))
+                                    if (values.firstOrNull() == session) {
+                                        pressed.remove(values.getOrNull(1))
+                                        WaylandSession.globalShortcutActive = pressed.isNotEmpty()
+                                    }
                                 }.await()
                             bus
                                 .subscribe(GioSessionBus.SHORTCUTS, "ShortcutsChanged") { _, values ->
@@ -277,6 +283,7 @@ class WaylandGlobalListener(
                                         session
                                     ) {
                                         pressed.clear()
+                                        WaylandSession.globalShortcutActive = false
                                         changedBindings.set(values.getOrNull(1))
                                         if (bindingConfirmed.get()) updateBindings(changedBindings.get())
                                     }
@@ -352,6 +359,7 @@ class WaylandGlobalListener(
                             messageType = MessageType.Error,
                         )
                     } finally {
+                        WaylandSession.globalShortcutActive = false
                         configureAction = null
                     }
                 }
