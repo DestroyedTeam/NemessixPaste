@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.test.IntegrationTest
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -31,7 +32,22 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Real local UDS transport; success only proves the GUI callback was queued. */
+@IntegrationTest
 class CliReopenClientTest {
+    private fun writeOwnerPid(
+        path: Path,
+        pid: Long,
+    ) {
+        Files.writeString(path, pid.toString())
+        if (path.fileSystem.supportedFileAttributeViews().contains("posix")) {
+            // Match the private production lock file even on systems with umask 0002.
+            Files.setPosixFilePermissions(
+                path,
+                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+            )
+        }
+    }
+
     private fun createServer(
         userDataDir: Path,
         socketBaseDir: Path,
@@ -89,7 +105,7 @@ class CliReopenClientTest {
             Files.createDirectories(sockets)
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
-            Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+            writeOwnerPid(pidPath, ProcessHandle.current().pid())
             val diagnostics = mutableListOf<String>()
             val client = CliReopenClient(timeoutMillis = 650, trustDiagnostic = diagnostics::add)
             var queued = 0
@@ -100,10 +116,25 @@ class CliReopenClientTest {
                 server.registerUiReopenHandler { queued++ }
                 assertTrue(client.request(file.getPath(), pidPath), diagnostics.joinToString())
                 assertEquals(1, queued)
-                Files.writeString(pidPath, Long.MAX_VALUE.toString())
+                if (pidPath.fileSystem.supportedFileAttributeViews().contains("posix")) {
+                    Files.setPosixFilePermissions(
+                        pidPath,
+                        setOf(
+                            PosixFilePermission.OWNER_READ,
+                            PosixFilePermission.OWNER_WRITE,
+                            PosixFilePermission.GROUP_WRITE,
+                        ),
+                    )
+                    assertFalse(
+                        client.request(file.getPath(), pidPath),
+                        "group-writable PID file must not activate a window",
+                    )
+                    assertEquals(1, queued)
+                }
+                writeOwnerPid(pidPath, Long.MAX_VALUE)
                 assertFalse(client.request(file.getPath(), pidPath))
                 assertEquals(1, queued, "another app-lock owner must not be activated")
-                Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+                writeOwnerPid(pidPath, ProcessHandle.current().pid())
                 val endpoint = Json.decodeFromString<CliEndpoint>(Files.readString(file.getPath()))
                 file.write(endpoint.copy(appInstanceId = "wrong-instance"))
                 assertFalse(client.request(file.getPath(), pidPath))
@@ -126,7 +157,7 @@ class CliReopenClientTest {
             Files.createDirectories(sockets)
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
-            Files.writeString(pidPath, ProcessHandle.current().pid().toString())
+            writeOwnerPid(pidPath, ProcessHandle.current().pid())
             val diagnostics = mutableListOf<String>()
             val client = CliReopenClient(timeoutMillis = 300, trustDiagnostic = diagnostics::add)
             try {

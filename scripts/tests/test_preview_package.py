@@ -56,6 +56,26 @@ class PreviewPackageTest(unittest.TestCase):
         self.assertEqual(Path("image/lib/app/resources/bin/start.sh").resolve(), paths["restartHelper"])
         self.assertEqual(Path("image/lib/app/NemessixPaste.cfg").resolve(), paths["launcherConfig"])
 
+    def test_linux_arm64_uses_pinned_native_runtime_and_linux_layout(self):
+        self.assertEqual(("linux-aarch64", "lib", ""), preview.TARGETS["linux-arm64"])
+        self.assertEqual(preview.layout(Path("image"), "linux-x64"), preview.layout(Path("image"), "linux-arm64"))
+        pins = preview.yaml.safe_load((preview.ROOT / "app/openssl.yaml").read_text())["openssl"]["targets"]
+        self.assertNotEqual(pins["linux-x64"]["sha256"], pins["linux-arm64"]["sha256"])
+
+    def test_native_host_architecture_aliases_and_mismatches(self):
+        for machine, arch in (("arm64", "arm64"), ("aarch64", "arm64"), ("AMD64", "x64"), ("x86_64", "x64"), ("x64", "x64")):
+            for target in preview.TARGETS:
+                with self.subTest(machine=machine, target=target), patch.object(preview.platform, "machine", return_value=machine):
+                    if target.endswith("-" + arch):
+                        preview.validate_host_architecture(target)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "does not match"):
+                            preview.validate_host_architecture(target)
+        for machine in ("i686", "riscv64", ""):
+            with patch.object(preview.platform, "machine", return_value=machine):
+                with self.assertRaisesRegex(ValueError, "Unsupported host architecture"):
+                    preview.validate_host_architecture("linux-x64")
+
     def test_macos_bundle_paths_and_native_architecture(self):
         paths = preview.layout(Path("NemessixPaste.app"), "macos-arm64")
         self.assertEqual(Path("NemessixPaste.app/Contents/MacOS/NemessixPaste").resolve(), paths["launcher"])
