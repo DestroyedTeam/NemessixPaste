@@ -110,8 +110,11 @@ The existing X11, Windows and macOS input paths are not replaced by this service
 - The repaired build replaces `/opt/NemessixPaste`; previous installations are
   retained as rollbacks. Autostart and desktop identity point to that stable path.
 - The user accepted outside-app invocation/Escape on the shortcut-only build.
-  **System keyboard consent and actual automatic paste into Firefox on the new
-  paste-enabled build remain pending; tests/install are not interactive acceptance.**
+  After granting keyboard-only system consent, the user also confirmed that
+  automatic paste now works on the paste-enabled Debian build. The same PID and
+  JAR were read back; the runtime logged delivered paste chords at 18:12:55,
+  18:13:10, 18:13:31 and 18:15:40 CST. This is local interactive acceptance of
+  the reported Firefox/Wayland case, not acceptance of every Linux compositor.
 - The newly built Mac candidate has not yet replaced the accepted installed Mac
   build. macOS native URL runtime acceptance remains separate from unit coverage.
 - No changes to Parallels clipboard sharing, VM networking, pairing secrets,
@@ -119,6 +122,19 @@ The existing X11, Windows and macOS input paths are not replaced by this service
   or pre-written into the portal permission store.
 - No new tag, release asset, paid signature, public repository, or CI/billing
   configuration change is part of this patch.
+
+### Debian tray follow-up
+
+The missing tray icon was a desktop-host configuration issue. Debian's installed
+`gnome-shell-extension-appindicator` 59-4 was disabled, with no
+`org.kde.StatusNotifierWatcher` on the session bus. Enabling the existing
+`ubuntu-appindicators@ubuntu.com` extension made it ACTIVE. The already-running
+application then registered `org.kde.StatusNotifierItem-45175-1`, with title
+`NemessixPaste` and status `Active`, without an application restart or logout.
+The Parallels guest-window screenshot also showed the icon in the top panel.
+Other extensions, pairing data, clipboard sharing and keyboard consent were not
+reset. See [Linux desktop integration](LinuxDesktopIntegration.md) for diagnosis
+and the distinction between tray hosting and automatic-paste permission.
 
 References: [GlobalShortcuts protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html),
 [RemoteDesktop keyboard protocol](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html),
