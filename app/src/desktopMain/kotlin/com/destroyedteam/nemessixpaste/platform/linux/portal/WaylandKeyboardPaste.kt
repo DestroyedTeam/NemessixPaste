@@ -29,8 +29,19 @@ import kotlin.time.Duration.Companion.milliseconds
 
 internal interface WaylandKeyboardBackend : AutoCloseable {
     val status: StateFlow<String>
+    val name: String get() = "portal"
+    val authorizationChangesFocus: Boolean get() = true
 
     suspend fun authorize()
+
+    suspend fun beginPaste(symbols: List<Int>): String? = null
+
+    suspend fun pasteChord(
+        symbols: List<Int>,
+        ticket: String?,
+    ) = sendPasteChord(symbols, ::key)
+
+    suspend fun cancelPaste(ticket: String) {}
 
     suspend fun key(
         symbol: Int,
@@ -45,7 +56,7 @@ class WaylandKeyboardPaste internal constructor(
     private val waitForFocus: suspend () -> Boolean = ::awaitWaylandPasteFocus,
 ) : AutoCloseable {
     constructor(paths: AppPathProvider, notifications: NotificationManager) :
-        this(PortalKeyboardBackend(paths), notifications)
+        this(if (gnomeCompanionOptedIn()) GnomeCompanionBackend() else PortalKeyboardBackend(paths), notifications)
 
     private val logger = KotlinLogging.logger {}
     private val mutex = Mutex()
@@ -56,11 +67,13 @@ class WaylandKeyboardPaste internal constructor(
     private suspend fun authorizeLocked() {
         try {
             withContext(Dispatchers.IO) { backend.authorize() }
-            notifications.sendNotification(
-                title = { it.getText("wayland_paste_ready") },
-                messageType = MessageType.Info,
-                duration = 8000,
-            )
+            if (backend.authorizationChangesFocus) {
+                notifications.sendNotification(
+                    title = { it.getText("wayland_paste_ready") },
+                    messageType = MessageType.Info,
+                    duration = 8000,
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -79,16 +92,19 @@ class WaylandKeyboardPaste internal constructor(
                 authorizeLocked()
                 // Consent can move focus and take arbitrarily long. Never replay a stale
                 // paste gesture after it; the next explicit selection uses the ready session.
-                return@withLock false
+                if (backend.authorizationChangesFocus || status.value != "ready") return@withLock false
             }
+            var ticket: String? = null
             try {
                 val symbols = pasteKeysyms(keys)
+                // Pin the compositor target before committing content or hiding the shelf.
+                ticket = withContext(Dispatchers.IO) { backend.beginPaste(symbols) }
                 if (!prepareAndHide()) return@withLock false
                 check(waitForFocus()) { "NemessixPaste has not yielded keyboard focus" }
                 withContext(Dispatchers.IO) {
-                    sendPasteChord(symbols, backend::key)
+                    backend.pasteChord(symbols, ticket)
                 }
-                logger.info { "Wayland keyboard portal delivered paste chord" }
+                logger.info { "Wayland keyboard ${backend.name} delivered paste chord" }
                 true
             } catch (e: CancellationException) {
                 throw e
@@ -96,6 +112,13 @@ class WaylandKeyboardPaste internal constructor(
                 logger.warn(e) { "Wayland automatic paste failed; no keystroke retry" }
                 failed()
                 false
+            } finally {
+                ticket?.let { pending ->
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { backend.cancelPaste(pending) }
+                            .onFailure { logger.debug { "Paste ticket cleanup unavailable; server expiry applies" } }
+                    }
+                }
             }
         }
 

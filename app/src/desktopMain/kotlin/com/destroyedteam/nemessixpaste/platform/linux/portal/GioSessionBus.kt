@@ -15,7 +15,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 /** Private session-bus connection and GLib context; never pumps or blocks the AWT thread. */
-internal class GioSessionBus : AutoCloseable {
+internal class GioSessionBus(
+    private val destination: String = DESTINATION,
+) : AutoCloseable {
     private val logger = KotlinLogging.logger {}
     private val gio = Native.load("gio-2.0", Gio::class.java)
     private val glib = Native.load("glib-2.0", Glib::class.java)
@@ -67,7 +69,7 @@ internal class GioSessionBus : AutoCloseable {
             }
             gio.g_dbus_connection_set_exit_on_close(connection!!, 0)
             subscribeOnThread("org.freedesktop.DBus", "NameOwnerChanged", "org.freedesktop.DBus") { _, values ->
-                if (values.firstOrNull() == DESTINATION && (values.getOrNull(1) as? String).orEmpty().isNotEmpty()) {
+                if (values.firstOrNull() == destination && (values.getOrNull(1) as? String).orEmpty().isNotEmpty()) {
                     // A restarted portal loses all sessions even though the session bus
                     // itself is still connected. Surface this loss and allow a retry.
                     stopped = true
@@ -145,6 +147,7 @@ internal class GioSessionBus : AutoCloseable {
         method: String,
         parameters: String,
         path: String = ROOT,
+        destination: String = this.destination,
     ): CompletableFuture<List<Any?>> =
         submit {
             val input = checked { glib.g_variant_parse(null, parameters, null, null, it) }
@@ -153,7 +156,7 @@ internal class GioSessionBus : AutoCloseable {
                     checked {
                         gio.g_dbus_connection_call_sync(
                             connection!!,
-                            DESTINATION,
+                            destination,
                             path,
                             iface,
                             method,

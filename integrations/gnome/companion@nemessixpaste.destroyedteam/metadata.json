@@ -1,0 +1,9 @@
+{
+  "uuid": "companion@nemessixpaste.destroyedteam",
+  "name": "NemessixPaste Companion (local trial)",
+  "description": "Optional local paste integration for NemessixPaste. No Remote Desktop session, screen capture, network service or arbitrary keyboard API.",
+  "shell-version": ["48"],
+  "session-modes": ["user"],
+  "version": 1,
+  "url": "https://github.com/DestroyedTeam/NemessixPaste"
+}

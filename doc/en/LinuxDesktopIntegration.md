@@ -41,7 +41,7 @@ gnome-extensions disable ubuntu-appindicators@ubuntu.com
 
 ## Why automatic paste asks for keyboard control
 
-In native Wayland, NemessixPaste uses the
+By default on native Wayland, NemessixPaste uses the
 [RemoteDesktop portal's keyboard capability](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html)
 to deliver the paste chord to the foreground application. The system's consent
 dialog/indicator uses remote-control wording, but NemessixPaste starts no RDP/VNC
@@ -73,19 +73,21 @@ pre-populate permission-store entries.
 - **Optional GNOME companion extension:** GNOME Shell extensions can use the
   compositor's local virtual keyboard; for example, the
   [Pano implementation](https://github.com/oae/gnome-shell-pano/blob/1bb7d222ae8dd4efb461bdf175bf84acf9f16fdb/src/utils/ui.ts#L85-L96)
-  creates one without a RemoteDesktop session. This suggests a GNOME-only
-  NemessixPaste companion could avoid the persistent sharing indicator. It would
-  require explicit installation, version compatibility checks, a narrowly scoped
-  application-authenticated paste bridge, cleanup and lock-screen restrictions.
-  It is a proposed integration, not an installed or verified NemessixPaste backend.
+  creates one without a RemoteDesktop session. An opt-in NemessixPaste companion
+  is now implemented and locally tested on Debian 13 / GNOME 48.7. It requires
+  explicit installation and version compatibility checks, authenticates the
+  installed application, permits only fixed paste chords, and rejects locked or
+  changed-target transactions. See the [trial setup](../../integrations/gnome/README.md)
+  and [bounded native acceptance](GnomeCompanionTrial-20260908.md). It is not a
+  default backend, a public release, or a claim of support for every GNOME version.
 - **uinput helper:** tools such as
   [ydotool](https://github.com/ReimuNotMoe/ydotool) use a persistent virtual-input
   daemon with `/dev/uinput` access (usually root). They avoid the portal session
   but add privileged installation, device lifecycle and access-control work.
   NemessixPaste has not installed or enabled such a helper.
 
-Keep the standard, keyboard-only portal as the portable default. A future
-desktop-specific companion can be offered explicitly, but must not silently
+Keep the standard, keyboard-only portal as the portable default. The optional
+desktop-specific companion is offered explicitly, and must not silently
 change input permissions, replace the user's compositor, or claim coverage of
 all Linux desktops.
 
@@ -103,3 +105,8 @@ This is an interaction concern with the session's visible lifetime, not merely a
 hard-to-find first-run authorization entry. Keep the working portal backend until
 a separately tested optional companion is available; do not hide or patch the
 desktop's system-controlled indicator.
+
+On 2026-09-08 the separately enabled GNOME companion passed the user's Firefox
+Enter-selection and double-click paste checks with no RemoteDesktop dialogue or
+sharing indicator. This does not change the portable default. The dated trial
+report preserves machine evidence, user acceptance, and the untested cases.
