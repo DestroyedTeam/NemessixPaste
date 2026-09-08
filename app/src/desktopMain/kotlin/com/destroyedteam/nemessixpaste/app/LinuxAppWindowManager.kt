@@ -153,12 +153,11 @@ class LinuxAppWindowManager(
     override suspend fun focusMainWindow(windowTrigger: WindowTrigger) {
         if (windowTrigger == WindowTrigger.SHORTCUT) {
             val xServerTime =
-                if (WaylandSession.enabled) {
-                    WaylandSession.activationTimestamp
-                } else {
-                    lazyShortcutKeysAction.value.event
-                        ?.`when`
-                }
+                linuxActivationTimestamp(
+                    windowTrigger,
+                    WaylandSession.enabled,
+                    lazyShortcutKeysAction.value.event?.`when`,
+                )
             X11Api.bringToFront(mainWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
         } else {
             X11Api.bringToFront(mainWindow, source = NativeLong(1))
@@ -179,21 +178,46 @@ class LinuxAppWindowManager(
         hideMainWindow()
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
-        if (windowTrigger == WindowTrigger.SHORTCUT) {
-            val xServerTime =
-                if (WaylandSession.enabled) {
-                    WaylandSession.activationTimestamp
-                } else {
-                    lazyShortcutKeysAction.value.event
-                        ?.`when`
-                }
-            X11Api.bringToFront(searchWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
-        } else {
-            X11Api.bringToFront(searchWindow, source = NativeLong(1))
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean =
+        withContext(mainDispatcher) {
+            val presentation = getCurrentSearchWindowInfo()
+            if (!presentation.show || windowTrigger == WindowTrigger.PREVIEW) return@withContext false
+            val startedAt = System.nanoTime()
+            val confirmed =
+                awaitLinuxWindowFocus(
+                    isCurrent = {
+                        val current = getCurrentSearchWindowInfo()
+                        current.show &&
+                            current.presentationId == presentation.presentationId &&
+                            current.trigger == windowTrigger
+                    },
+                    acquireReadyWindow = {
+                        searchComposeWindow?.takeIf { it.isShowing && it.isFocusableWindow && it.isEnabled }
+                    },
+                    isFocused = { it.isFocused },
+                    requestFocus = { window ->
+                        val timestamp =
+                            linuxActivationTimestamp(
+                                windowTrigger,
+                                WaylandSession.enabled,
+                                lazyShortcutKeysAction.value.event?.`when`,
+                            )
+                        X11Api.bringToFront(
+                            searchWindow,
+                            source = NativeLong(if (windowTrigger == WindowTrigger.SHORTCUT) 2L else 1L),
+                            xServerTime = timestamp?.let { NativeLong(it) },
+                        )
+                        // The XWayland peer and AWT focus owner must agree before
+                        // Compose can accept the recall-list FocusRequester.
+                        window.requestFocus()
+                    },
+                )
+            logger.info {
+                "Linux recall focus confirmed=$confirmed presentation=${presentation.presentationId} " +
+                    "wayland=${WaylandSession.enabled} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
+            }
+            confirmed
         }
-        return true
-    }
 
     override suspend fun focusBubbleWindow() {
         X11Api.bringToFront(bubbleWindow, source = NativeLong(1))

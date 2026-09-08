@@ -331,8 +331,8 @@ abstract class DesktopAppWindowManager(
 
     /**
      * Requests platform focus for the recall shelf and reports whether content
-     * focus may be requested. macOS returns true only after native confirmation;
-     * the existing Windows/Linux implementations preserve their dispatched-focus behavior.
+     * focus may be requested. macOS and Linux wait for native confirmation;
+     * Windows preserves its dispatched-focus behavior.
      */
     abstract suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean
 

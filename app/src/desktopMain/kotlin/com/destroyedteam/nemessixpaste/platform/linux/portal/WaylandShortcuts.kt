@@ -42,8 +42,6 @@ object WaylandSession {
                     )
             )
 
-    @Volatile var activationTimestamp: Long = 0
-
     @Volatile var globalShortcutActive: Boolean = false
 }
 
@@ -254,8 +252,6 @@ class WaylandGlobalListener(
                                             pressed.add(id)
                                         ) {
                                             WaylandSession.globalShortcutActive = true
-                                            WaylandSession.activationTimestamp =
-                                                (values.getOrNull(2) as? Number)?.toLong() ?: 0
                                             logger.info { "Wayland portal activated $id" }
                                             actions.action(
                                                 id,
