@@ -7,6 +7,7 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.onFailure
 import java.awt.datatransfer.Clipboard
@@ -61,14 +62,19 @@ abstract class AbstractPasteboardService :
         runCatching {
             pasteProducer.produce(pasteItem, localOnly)?.let {
                 it as DesktopWriteTransferable
-                writePasteboard(pasteItem, it)
-                ownerTransferable = it
-                owner = true
-                id?.let {
-                    currentPaste.setPasteId(id, updateCreateTime)
+                publishClipboard(null) {
+                    writePasteboard(pasteItem, it)
+                    ownerTransferable = it
+                    owner = true
+                    id?.let(currentPaste::publishPasteId)
                 }
+                maintainCommittedPasteboard(
+                    update = { if (id != null && updateCreateTime) currentPaste.pasteDao.updateCreateTime(id) },
+                    onFailure = { logger.error(it) { "tryWritePasteboard post-commit maintenance error" } },
+                )
             }
         }.onFailure { e ->
+            if (e is CancellationException) throw e
             logger.error(e) { "tryWritePasteboard error" }
         }
 
@@ -83,6 +89,7 @@ abstract class AbstractPasteboardService :
             runCatching {
                 pasteProducer.produce(pasteData, localOnly, primary) as? DesktopWriteTransferable
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 logger.error(e) { "tryWritePasteboard produce error" }
             }.getOrElse { return Result.failure(it) }
                 ?: return Result.success(null)
@@ -95,22 +102,33 @@ abstract class AbstractPasteboardService :
         }
         val published =
             runCatching {
-                commit?.publish(publish) ?: run {
-                    publish()
-                    true
-                }
+                publishClipboard(commit, publish)
             }.onFailure { e ->
+                if (e is CancellationException) throw e
                 logger.error(e) { "tryWritePasteboard publish error" }
             }.getOrElse { return Result.failure(it) }
 
         if (!published) return Result.failure(PasteboardCommitRejectedException)
 
         return runCatching {
-            if (updateCreateTime) currentPaste.pasteDao.updateCreateTime(pasteData.id)
+            maintainCommittedPasteboard(
+                update = { if (updateCreateTime) currentPaste.pasteDao.updateCreateTime(pasteData.id) },
+                onFailure = { logger.error(it) { "tryWritePasteboard post-commit maintenance error" } },
+            )
         }.onFailure { e ->
+            if (e is CancellationException) throw e
             logger.error(e) { "tryWritePasteboard post-commit error" }
         }
     }
+
+    protected open fun publishClipboard(
+        commit: PasteboardCommit?,
+        publish: () -> Unit,
+    ): Boolean =
+        commit?.publish(publish) ?: run {
+            publish()
+            true
+        }
 
     open fun writePasteboard(
         pasteItem: PasteItem,
@@ -176,5 +194,19 @@ abstract class AbstractPasteboardService :
             soundService.enablePasteboardListening()
         }
         configManager.updateConfig("enablePasteboardListening", !enablePasteboardListening)
+    }
+}
+
+/** Clipboard publication has succeeded; recency maintenance is not a second paste outcome. */
+internal suspend fun maintainCommittedPasteboard(
+    update: suspend () -> Unit,
+    onFailure: (Exception) -> Unit,
+) {
+    try {
+        update()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        onFailure(error)
     }
 }

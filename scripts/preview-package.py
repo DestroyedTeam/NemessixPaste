@@ -121,6 +121,23 @@ def layout(image, target):
     }
 
 
+def verify_windows_accessibility(image):
+    """JAB is loaded dynamically and is not discovered by jdeps.
+
+    This checks packaging only. The user's assistive-technology preference and
+    a live Java Access Bridge/screen-reader observation are separate checks.
+    """
+    runtime = Path(image) / "runtime"
+    release = runtime / "release"
+    match = re.search(r'^MODULES="([^"]*)"$', release.read_text(encoding="utf-8"), re.M) if release.is_file() else None
+    if not match or "jdk.accessibility" not in match[1].split():
+        raise ValueError("Packaged Windows runtime is missing jdk.accessibility")
+    for name in ("javaaccessbridge.dll", "windowsaccessbridge-64.dll"):
+        path = runtime / "bin" / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Packaged Windows runtime is missing Java Access Bridge: {name}")
+
+
 def verify(image, target):
     paths = layout(image, target)
     for name, path in paths.items():
@@ -132,6 +149,8 @@ def verify(image, target):
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
     subprocess.run([sys.executable, str(ROOT / "scripts/packaged-runtime-guard.py"), "identity", "--config", str(paths["launcherConfig"])], check=True, capture_output=True)
+    if target.startswith("windows-"):
+        verify_windows_accessibility(image)
     if not target.startswith("windows-"):
         for name in ("launcher", "cli"):
             if not os.access(paths[name], os.X_OK):

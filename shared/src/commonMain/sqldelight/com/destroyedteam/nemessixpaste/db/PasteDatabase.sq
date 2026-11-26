@@ -192,6 +192,16 @@ WHERE hash = :hash AND
         WHERE PasteTagEntity.pasteId = PasteDataEntity.id
     );
 
+-- Full-payload local dedup uses hash/type only as an indexed candidate bucket.
+-- A one-row keyset page bounds allocations and includes favorites/tagged/old rows.
+getLocalLoadedPasteCandidates:
+SELECT * FROM PasteDataEntity
+WHERE hash = :hash AND pasteType = :pasteType AND
+    appInstanceId = :appInstanceId AND remote = 0 AND pasteState = 1 AND
+    id < :beforeId AND id != :excludeId
+ORDER BY id DESC
+LIMIT 1;
+
 -- Keep-first dedup probe: a matching row means the paste being released is a
 -- duplicate of a record collected moments ago (e.g. Windows Snipping Tool writes
 -- the clipboard twice per capture) and should be discarded instead of kept.

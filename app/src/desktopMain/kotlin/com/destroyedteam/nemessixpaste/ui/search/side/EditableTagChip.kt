@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Close
@@ -41,6 +42,8 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.large2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastSelectionTransformation
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,10 +108,10 @@ fun PasteTagScope.TagChip(
         elevation = null,
         colors =
             FilterChipDefaults.filterChipColors(
-                containerColor = AppUIColors.searchFieldBackground,
-                selectedContainerColor = AppUIColors.searchFieldBackground,
-                labelColor = AppUIColors.searchOnSurface,
-                selectedLabelColor = AppUIColors.searchOnSurface,
+                containerColor = AppUIColors.searchControlBackground,
+                selectedContainerColor = LocalSystemContrast.current?.highlight ?: AppUIColors.searchFieldBackground,
+                labelColor = AppUIColors.searchControlForeground,
+                selectedLabelColor = LocalSystemContrast.current?.highlightText ?: AppUIColors.searchOnSurface,
             ),
         shape = CircleShape,
         modifier = modifier.height(xxLarge),
@@ -117,7 +120,7 @@ fun PasteTagScope.TagChip(
 
 @Composable
 fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
-    var name by remember(tag.id) { mutableStateOf(tag.name) }
+    var name by remember(tag.id) { mutableStateOf(TextFieldValue(tag.name)) }
 
     val scope = rememberCoroutineScope()
 
@@ -143,6 +146,7 @@ fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
         label = {
             BasicTextField(
                 value = name,
+                visualTransformation = contrastSelectionTransformation(name.selection, LocalSystemContrast.current),
                 onValueChange = { name = it },
                 modifier =
                     Modifier
@@ -160,7 +164,7 @@ fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
                     KeyboardActions(
                         onDone = {
                             scope.launch {
-                                onEditDone(name)
+                                onEditDone(name.text)
                             }
                         },
                     ),
@@ -176,7 +180,7 @@ fun PasteTagScope.EditableTagChip(onEditDone: suspend (String) -> Unit) {
                         .size(small)
                         .clickable {
                             scope.launch {
-                                onEditDone(name)
+                                onEditDone(name.text)
                             }
                         },
                 tint = AppUIColors.searchSecondary,

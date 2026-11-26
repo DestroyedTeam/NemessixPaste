@@ -112,14 +112,14 @@ fun SearchTrailingIcon() {
             border = BorderStroke(1.dp, AppUIColors.searchDivider),
             colors =
                 ButtonDefaults.outlinedButtonColors(
-                    containerColor = AppUIColors.searchFieldBackground,
-                    contentColor = AppUIColors.searchOnSurface,
+                    containerColor = AppUIColors.searchControlBackground,
+                    contentColor = AppUIColors.searchControlForeground,
                 ),
             contentPadding = PaddingValues(horizontal = tiny2X, vertical = small3X / 2),
         ) {
             Text(
                 text = sortLabel,
-                color = AppUIColors.searchOnSurface,
+                color = AppUIColors.searchControlForeground,
                 style = textStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -148,14 +148,14 @@ fun SearchTrailingIcon() {
                 ),
             colors =
                 ButtonDefaults.outlinedButtonColors(
-                    containerColor = AppUIColors.searchFieldBackground,
-                    contentColor = AppUIColors.searchOnSurface,
+                    containerColor = AppUIColors.searchControlBackground,
+                    contentColor = AppUIColors.searchControlForeground,
                 ),
             contentPadding = PaddingValues(horizontal = tiny2X, vertical = small3X / 2),
         ) {
             Text(
                 text = typeLabel,
-                color = AppUIColors.searchOnSurface,
+                color = AppUIColors.searchControlForeground,
                 style = textStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

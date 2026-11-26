@@ -3,8 +3,12 @@ package com.destroyedteam.nemessixpaste.ui.model
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteTag
+import com.destroyedteam.nemessixpaste.paste.PasteboardCommit
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +23,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,6 +65,31 @@ class PasteSelectionViewModelTest {
     fun tearDown() {
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `selection freezes before dispatch and late completion does not reset newer selection`() =
+        runTest {
+            resultsFlow.value = createMockResults(3)
+            val vm = createVm()
+            vm.clickSelectedIndex(1)
+            val selected = resultsFlow.value[1]
+            var prepared = true
+            every { appWindowManager.createSearchPasteAction(1, any()) } answers {
+                val prepare = secondArg<suspend (Int, PasteboardCommit) -> Boolean>()
+                suspend {
+                    prepared = prepare(0, PasteboardCommit.IMMEDIATE)
+                    Unit
+                }
+            }
+            coEvery { pasteboardService.tryWritePasteboard(selected, true, any(), true, any()) } returns
+                Result.success(null)
+            val action = vm.createPasteAction()
+            verify(exactly = 1) { appWindowManager.createSearchPasteAction(1, any()) }
+            vm.clickSelectedIndex(2)
+            action()
+            assertFalse(prepared)
+            assertEquals(listOf(2), vm.awaitSelectedIndexes())
+        }
 
     @Test
     fun `recall starts with real list focus instead of requiring a first down key`() {

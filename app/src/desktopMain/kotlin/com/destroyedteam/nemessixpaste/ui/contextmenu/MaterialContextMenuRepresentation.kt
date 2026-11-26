@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.ui.contextmenu
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.ContextMenuRepresentation
 import androidx.compose.foundation.ContextMenuState
@@ -28,10 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,11 +54,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.rememberPopupPositionProviderAtPosition
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Chevron_right
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.SystemContrastPalette
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -78,6 +85,10 @@ fun MaterialContextMenuRepresentation(
             text = MaterialTheme.colorScheme.onSurface,
             itemHover = MaterialTheme.colorScheme.primary,
             itemHoverText = MaterialTheme.colorScheme.onPrimary,
+            divider =
+                LocalSystemContrast.current?.windowText ?: MaterialTheme.colorScheme.onSurface.copy(
+                    alpha = 0.12f,
+                ),
         ),
     showScrollbarOnOverflow: Boolean = true,
 ): ContextMenuRepresentation =
@@ -85,10 +96,24 @@ fun MaterialContextMenuRepresentation(
         params =
             ContextMenuParams(
                 measurements = measurements,
-                colors = colors,
+                colors = contrastContextMenuColors(colors, LocalSystemContrast.current),
                 showScrollbarOnOverflow = showScrollbarOnOverflow,
             ),
     )
+
+internal fun contrastContextMenuColors(
+    normal: ContextMenuColors,
+    contrast: SystemContrastPalette?,
+): ContextMenuColors =
+    contrast?.let {
+        normal.copy(
+            surface = it.window,
+            text = it.windowText,
+            itemHover = it.highlight,
+            itemHoverText = it.highlightText,
+            divider = it.windowText,
+        )
+    } ?: normal
 
 @ExperimentalComposeUiApi
 class MaterialContextMenuRepresentation(
@@ -101,6 +126,17 @@ class MaterialContextMenuRepresentation(
     ) {
         val status = state.status
         if (status !is ContextMenuState.Status.Open) return
+
+        val owner = LocalContextMenuPresentation.current
+        val openedIn = remember(state, status) { owner?.identity }
+        if (!contextMenuBelongsToPresentation(openedIn, owner)) {
+            // Invisible Window content can be paused and miss hide events entirely. Reject the
+            // old popup synchronously on a new presentation, then retire only that old state.
+            SideEffect {
+                if (state.status === status) state.status = ContextMenuState.Status.Closed
+            }
+            return
+        }
 
         val popupPositionProvider =
             rememberPopupPositionProviderAtPosition(
@@ -131,7 +167,8 @@ private fun ContextMenuPopup(
         Surface(
             shape = params.measurements.popupShape,
             color = params.colors.surface,
-            shadowElevation = params.measurements.elevation,
+            shadowElevation = if (LocalSystemContrast.current != null) 0.dp else params.measurements.elevation,
+            border = LocalSystemContrast.current?.let { BorderStroke(1.dp, it.windowText) },
         ) {
             val scrollState = rememberScrollState()
             OptionalVerticalScroll(
@@ -243,7 +280,18 @@ private fun MaterialItem(
             horizontalArrangement = Arrangement.spacedBy(params.measurements.iconPadding),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item.leadingIcon?.invoke()
+            CompositionLocalProvider(
+                LocalContentColor provides
+                    (
+                        if (LocalSystemContrast.current !=
+                            null
+                        ) {
+                            textColor
+                        } else {
+                            LocalContentColor.current
+                        }
+                    ),
+            ) { item.leadingIcon?.invoke() }
             Box(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.label,
@@ -251,7 +299,18 @@ private fun MaterialItem(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            item.trailingIcon?.invoke()
+            CompositionLocalProvider(
+                LocalContentColor provides
+                    (
+                        if (LocalSystemContrast.current !=
+                            null
+                        ) {
+                            textColor
+                        } else {
+                            LocalContentColor.current
+                        }
+                    ),
+            ) { item.trailingIcon?.invoke() }
         }
     }
 }

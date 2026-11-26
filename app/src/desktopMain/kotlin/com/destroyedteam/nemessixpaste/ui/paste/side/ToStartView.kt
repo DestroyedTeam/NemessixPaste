@@ -28,6 +28,8 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xLarge
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxLarge
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 import org.koin.compose.koinInject
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
@@ -56,8 +58,14 @@ fun ToStartView(toStartAction: () -> Unit) {
                 },
                 modifier =
                     Modifier
-                        .background(AppUIColors.searchChromeBackground.copy(alpha = transparency), CircleShape)
-                        .onPointerEvent(
+                        .background(
+                            contrastAwareAlpha(
+                                AppUIColors.searchChromeBackground,
+                                transparency,
+                                LocalSystemContrast.current,
+                            ),
+                            CircleShape,
+                        ).onPointerEvent(
                             eventType = PointerEventType.Enter,
                             onEvent = {
                                 transparency = 1.0f

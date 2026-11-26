@@ -11,14 +11,21 @@ import time
 def verify_identity(config):
     section = None
     identities = []
-    for line in Path(config).read_text(encoding="utf-8").splitlines():
+    raw = Path(config).read_bytes().decode("utf-8")
+    # Universal-newline reads would hide a second CR introduced by an installer
+    # writing already-CRLF text with Windows newline translation enabled.
+    if "\r\r\n" in raw:
+        raise ValueError("Malformed CRCRLF launcher configuration; preserve original newline bytes when installing")
+    for line in raw.splitlines():
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
             section = line
         elif section == "[JavaOptions]":
             key, separator, value = line.partition("=")
-            if separator and key.strip() == "java-options" and value.strip().startswith("-DappEnv"):
-                identities.append(value.strip())
+            if separator and key.strip() == "java-options":
+                value = value.strip()
+                if value.startswith("-DappEnv"):
+                    identities.append(value)
     if identities != ["-DappEnv=PRODUCTION"]:
         raise ValueError("Packaged runtime must use exactly one PRODUCTION identity; prerelease versioning must not change the existing data/Keychain namespace")
     return "PRODUCTION"

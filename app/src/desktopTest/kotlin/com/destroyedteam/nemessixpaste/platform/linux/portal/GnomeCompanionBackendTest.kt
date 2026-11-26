@@ -116,8 +116,12 @@ class GnomeCompanionBackendTest {
             val marker = directory.resolve("nemessixpaste/gnome-paste-v1.enabled")
             Files.createDirectories(marker.parent)
             Files.writeString(marker, "1\n")
-            assertTrue(gnomeCompanionOptedIn(env))
-            assertTrue(gnomeCompanionOptedIn(env + ("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME")))
+            // A native Windows temp path is not a valid GNOME/Unix HOME. The
+            // platform guard must stay closed there, even with a marker present.
+            val unixHome = directory.toString().startsWith('/')
+            assertEquals(unixHome, gnomeCompanionOptedIn(env))
+            assertEquals(unixHome, gnomeCompanionOptedIn(env + ("XDG_CURRENT_DESKTOP" to "ubuntu:GNOME")))
+            assertFalse(gnomeCompanionOptedIn(env + ("HOME" to "relative/home")))
             assertFalse(gnomeCompanionOptedIn(env + ("XDG_SESSION_TYPE" to "x11")))
             assertFalse(gnomeCompanionOptedIn(env + ("XDG_CURRENT_DESKTOP" to "KDE")))
             Files.writeString(marker, "0\n")

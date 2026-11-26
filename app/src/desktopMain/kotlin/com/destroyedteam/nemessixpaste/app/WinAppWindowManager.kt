@@ -8,16 +8,30 @@ import com.destroyedteam.nemessixpaste.paste.PasteboardCommit
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.windows.WinAppInfo
 import com.destroyedteam.nemessixpaste.platform.windows.WinAppInfoCaches
+import com.destroyedteam.nemessixpaste.platform.windows.WindowClipboard
 import com.destroyedteam.nemessixpaste.platform.windows.WindowFocusRecorder
 import com.destroyedteam.nemessixpaste.platform.windows.WindowsFocusUtils
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsPasteOwner
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsPastePublication
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsPasteTarget
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsSessionState
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32.Companion.INSTANCE
 import com.destroyedteam.nemessixpaste.platform.windows.api.WndEnumProc
+import com.destroyedteam.nemessixpaste.platform.windows.pasteToWindowsTarget
+import com.destroyedteam.nemessixpaste.platform.windows.publishAndDispatchWindowsPaste
+import com.destroyedteam.nemessixpaste.platform.windows.queryWindowsSessionState
+import com.destroyedteam.nemessixpaste.platform.windows.runWindowsPasteSequence
+import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import com.destroyedteam.nemessixpaste.utils.mainDispatcher
 import com.sun.jna.Native
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinDef.HWND
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 class WinAppWindowManager(
@@ -60,10 +74,30 @@ class WinAppWindowManager(
 
     private val windowFocusRecorder = WindowFocusRecorder(this)
 
-    override fun getPrevAppName(): Flow<String?> =
-        windowFocusRecorder.lastWinAppInfo.map { appInfo ->
-            appInfo?.getAppName(winAppInfoCaches)
+    // The live foreground hook is for discovery, not this presentation's paste destination.
+    // Hiding/activating a tool window can briefly make Progman foreground; do not follow it.
+    private val capturedPasteTarget = MutableStateFlow<WindowsPasteTarget?>(null)
+
+    private val capturedPasteTargetLabel =
+        capturedPasteTarget.resolveWindowsTargetLabels(ioDispatcher) { target ->
+            target?.let { WinAppInfo(it.hwnd).getAppName(winAppInfoCaches) }
         }
+
+    private val pasteOwner = WindowsPasteOwner()
+
+    @Volatile
+    private var lastSessionState: WindowsSessionState? = null
+
+    override fun canHandleUserInteraction(): Boolean {
+        val state = runCatching { queryWindowsSessionState() }.getOrDefault(WindowsSessionState.UNKNOWN)
+        if (lastSessionState != state) {
+            logger.info { "Windows interactive desktop state=$state" }
+            lastSessionState = state
+        }
+        return state == WindowsSessionState.INTERACTIVE
+    }
+
+    override fun getPrevAppName(): Flow<String?> = capturedPasteTargetLabel
 
     /**
      * Resolves the app behind the current clipboard change.
@@ -119,12 +153,14 @@ class WinAppWindowManager(
     }
 
     override fun saveCurrentActiveAppInfo() {
-        // do nothing, the WindowFocusRecorder will update the lastWinAppInfo automatically
+        capturedPasteTarget.value = WindowsPasteTarget.capture(windowFocusRecorder.captureCurrentApp()?.hwnd)
+        logger.info { "Captured Windows paste target=${capturedPasteTarget.value}" }
     }
 
     override suspend fun focusMainWindow(windowTrigger: WindowTrigger) {
         // Wait for the window to be ready, otherwise bringToFront may cause the window to fail to get focus
         delay(500.milliseconds)
+        if (!canHandleUserInteraction()) return
         WindowsFocusUtils.bringToFront(
             windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
             mainHWND,
@@ -132,23 +168,72 @@ class WinAppWindowManager(
     }
 
     override suspend fun hideMainWindowAndPaste(preparePaste: suspend () -> Boolean) {
+        if (!canHandleUserInteraction()) return
         logger.info { "unActive main window" }
-        bringToBack(preparePaste(), mainHWND)
-        hideMainWindow()
+        val target = capturedPasteTarget.value
+        val presentation = getCurrentMainWindowInfo().presentationId
+        val prepared = preparePaste()
+        if (getCurrentMainWindowInfo().presentationId != presentation || !getCurrentMainWindowInfo().show) return
+        bringToBack(prepared, mainHWND, target)
+        hideMainWindowIfPresentation(presentation)
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
-        // Wait for the window to be ready, otherwise bringToFront may cause the window to fail to get focus
-        delay(500.milliseconds)
-        WindowsFocusUtils.bringToFront(
-            windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
-            searchHWND,
-        )
-        return true
-    }
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean =
+        withContext(mainDispatcher) {
+            val presentation = getCurrentSearchWindowInfo()
+            if (!presentation.show || windowTrigger == WindowTrigger.PREVIEW) return@withContext false
+
+            fun isInteractivePresentation(): Boolean {
+                if (canHandleUserInteraction()) return true
+                // Retire only this request, never a newer presentation or another app's focus.
+                hideSearchWindowIfPresentation(presentation.presentationId)
+                return false
+            }
+            val startedAt = System.nanoTime()
+            val confirmed =
+                awaitWindowsRecallFocus(
+                    isCurrent = {
+                        val current = getCurrentSearchWindowInfo()
+                        current.show &&
+                            current.presentationId == presentation.presentationId &&
+                            current.trigger == windowTrigger &&
+                            isInteractivePresentation()
+                    },
+                    acquireReadyWindow = {
+                        searchComposeWindow?.takeIf {
+                            it.isShowing &&
+                                it.isFocusableWindow &&
+                                it.isEnabled &&
+                                windowsRecallContentFocusTarget(it) != null
+                        }
+                    },
+                    isFocused = { window ->
+                        window.isFocused &&
+                            isWindowsRecallContentFocusOwner(window, window.focusOwner) &&
+                            searchHWND?.let { it == INSTANCE.GetForegroundWindow() } == true
+                    },
+                    requestFocus = { window ->
+                        WindowsFocusUtils.bringToFront(
+                            windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
+                            searchHWND,
+                        )
+                        // Request the renderer's ordinary AWT focus, not JFrame focus. Focusing
+                        // ComposeWindow itself can strand Right/Enter at the frame on reopen;
+                        // the global Escape hook still works and masks that failure.
+                        windowsRecallContentFocusTarget(window)?.requestFocus()
+                    },
+                )
+            logger.info {
+                "Windows recall focus confirmed=$confirmed presentation=${presentation.presentationId} " +
+                    "owner=${searchComposeWindow?.focusOwner?.javaClass?.name} " +
+                    "elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
+            }
+            confirmed
+        }
 
     override suspend fun focusBubbleWindow() {
         delay(500.milliseconds)
+        if (!canHandleUserInteraction()) return
         WindowsFocusUtils.bringToFront(
             windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
             bubbleHWND,
@@ -160,25 +245,141 @@ class WinAppWindowManager(
         hideSearchWindow()
     }
 
+    override fun createMainPasteAction(preparePaste: suspend (PasteboardCommit) -> Boolean): suspend () -> Unit =
+        createOwnedPasteAction(false, 1) { _, commit -> preparePaste(commit) }
+
+    override fun createSearchPasteAction(
+        size: Int,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    ): suspend () -> Unit = createOwnedPasteAction(true, size, preparePaste)
+
+    private fun createOwnedPasteAction(
+        search: Boolean,
+        size: Int,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    ): suspend () -> Unit {
+        // This part runs synchronously at submission: no native calls, IO, or publication lock.
+        val target = capturedPasteTarget.value
+        val mainPresentation = getCurrentMainWindowInfo().presentationId
+        val searchPresentation = getCurrentSearchWindowInfo().presentationId
+        val sourceWindow = if (search) getCurrentSearchWindowInfo() else getCurrentMainWindowInfo()
+        val interactiveSource = sourceWindow.show && sourceWindow.trigger != WindowTrigger.PREVIEW
+        val operation = pasteOwner.claim()
+        return {
+            withContext(ioDispatcher) {
+                val jobContext = currentCoroutineContext()
+
+                fun ownsPresentation(): Boolean =
+                    pasteOwner.isCurrent(operation) &&
+                        getCurrentMainWindowInfo().presentationId == mainPresentation &&
+                        getCurrentSearchWindowInfo().presentationId == searchPresentation
+
+                fun isCurrent(allowHidden: Boolean): Boolean =
+                    interactiveSource &&
+                        jobContext.isActive &&
+                        ownsPresentation() &&
+                        (
+                            allowHidden ||
+                                if (search) getCurrentSearchWindowInfo().show else getCurrentMainWindowInfo().show
+                        ) &&
+                        canHandleUserInteraction() &&
+                        target?.isValid() == true
+
+                logger.info {
+                    "Windows paste operation=$operation main=$mainPresentation search=$searchPresentation target=$target"
+                }
+                var nativeHideAttempted = false
+                runWindowsPasteSequence(
+                    size = size,
+                    isCurrent = ::isCurrent,
+                    prepare = preparePaste,
+                    publishAndDispatch = { index, publication ->
+                        WindowsPastePublication.shared.exclusive {
+                            var restoring = index > 0
+                            val keys =
+                                lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]
+                                    ?.map { it.rawCode }
+                                    .orEmpty()
+                            val dispatched =
+                                if (keys.isEmpty()) {
+                                    false
+                                } else {
+                                    publishAndDispatchWindowsPaste(
+                                        isCurrent = {
+                                            isCurrent(restoring) &&
+                                                (index == 0 || INSTANCE.GetForegroundWindow() == target?.hwnd)
+                                        },
+                                        publish = publication,
+                                        ownsClipboard = {
+                                            WindowClipboard.ownsPublication(
+                                                WindowsPastePublication.shared.writeNonce(),
+                                            )
+                                        },
+                                        restore = {
+                                            // Our own native hide may update show=false before SendInput.
+                                            // Presentation/operation, session and immutable target still guard it.
+                                            if (!isCurrent(restoring)) {
+                                                false
+                                            } else if (index == 0) {
+                                                restoring = true
+                                                nativeHideAttempted = true
+                                                WindowsFocusUtils.backToBack(
+                                                    if (search) searchHWND else mainHWND,
+                                                    target?.hwnd,
+                                                )
+                                            } else {
+                                                INSTANCE.GetForegroundWindow() == target?.hwnd
+                                            }
+                                        },
+                                        isTargetForeground = { INSTANCE.GetForegroundWindow() == target?.hwnd },
+                                        dispatch = {
+                                            lazyShortcutKeysListener.value.beginPasteSuppression(
+                                                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+                                            )
+                                            if (!isCurrent(restoring) ||
+                                                INSTANCE.GetForegroundWindow() != target?.hwnd
+                                            ) {
+                                                false
+                                            } else {
+                                                WindowsFocusUtils.paste(keys)
+                                            }
+                                        },
+                                    )
+                                }
+                            logger.info { "Windows paste operation=$operation item=$index nativeEnqueued=$dispatched" }
+                            dispatched
+                        }
+                    },
+                    betweenItems = { delay(1000.milliseconds) },
+                    finish = {
+                        if (nativeHideAttempted && ownsPresentation()) {
+                            if (search) {
+                                hideSearchWindowIfPresentation(
+                                    searchPresentation,
+                                )
+                            } else {
+                                hideMainWindowIfPresentation(mainPresentation)
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
-        logger.info { "unActive search window" }
-        bringToBack(preparePaste(0, PasteboardCommit.IMMEDIATE), searchHWND)
-        for (i in 1 until size) {
-            delay(1000.milliseconds)
-            if (preparePaste(i, PasteboardCommit.IMMEDIATE)) {
-                toPaste()
-            }
-        }
-        hideSearchWindow()
+        createSearchPasteAction(size, preparePaste)()
     }
 
     private fun bringToBack(
         toPaste: Boolean,
         backHWND: HWND?,
+        target: WindowsPasteTarget? = capturedPasteTarget.value,
     ) {
+        if (!canHandleUserInteraction()) return
         if (toPaste) {
             lazyShortcutKeysListener.value.beginPasteSuppression(
                 ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
@@ -187,17 +388,25 @@ class WinAppWindowManager(
                 lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]?.let {
                     it.map { key -> key.rawCode }
                 } ?: listOf()
-            WindowsFocusUtils.bringToBackAndPaste(
-                backHWND,
-                windowFocusRecorder.lastWinAppInfo.value?.hwnd,
-                keyCodes,
-            )
+            val pasted =
+                pasteToWindowsTarget(
+                    target = target,
+                    isValid = { canHandleUserInteraction() && it.isValid() },
+                    restore = { WindowsFocusUtils.backToBack(backHWND, it?.hwnd) },
+                    isForeground = { INSTANCE.GetForegroundWindow() == it.hwnd },
+                    paste = { WindowsFocusUtils.paste(keyCodes) },
+                )
+            logger.info { "Windows paste target=$target dispatched=$pasted" }
         } else {
-            WindowsFocusUtils.backToBack(backHWND, windowFocusRecorder.lastWinAppInfo.value?.hwnd)
+            WindowsFocusUtils.backToBack(
+                backHWND,
+                target?.takeIf { it.isValid() }?.hwnd,
+            )
         }
     }
 
     override suspend fun toPaste() {
+        if (!canHandleUserInteraction()) return
         val keyCodes =
             lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]?.let {
                 it.map { key -> key.rawCode }

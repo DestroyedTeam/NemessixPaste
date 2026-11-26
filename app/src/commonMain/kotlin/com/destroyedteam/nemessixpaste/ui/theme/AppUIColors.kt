@@ -58,15 +58,31 @@ internal object DirectionBSearchColors {
         )
 }
 
+internal fun resolveSearchShelfColors(
+    dark: Boolean,
+    contrast: SystemContrastPalette?,
+): SearchShelfColors {
+    val normal = if (dark) DirectionBSearchColors.dark else DirectionBSearchColors.light
+    val colors = contrast ?: return normal
+    return normal.copy(
+        shelf = colors.window,
+        chrome = colors.window,
+        field = colors.window,
+        card = colors.window,
+        primary = colors.highlight,
+        onPrimary = colors.highlightText,
+        onSurface = colors.windowText,
+        secondary = colors.windowText,
+        success = colors.windowText,
+        error = colors.windowText,
+        divider = colors.windowText,
+    )
+}
+
 object AppUIColors {
     private val searchShelfColors: SearchShelfColors
         @Composable @ReadOnlyComposable
-        get() =
-            if (LocalThemeState.current.isCurrentThemeDark) {
-                DirectionBSearchColors.dark
-            } else {
-                DirectionBSearchColors.light
-            }
+        get() = resolveSearchShelfColors(LocalThemeState.current.isCurrentThemeDark, LocalSystemContrast.current)
 
     val appBackground: Color
         @Composable @ReadOnlyComposable
@@ -78,7 +94,7 @@ object AppUIColors {
 
     val lightBorderColor: Color
         @Composable @ReadOnlyComposable
-        get() = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f)
+        get() = contrastAwareAlpha(MaterialTheme.colorScheme.outline, 0.1f, LocalSystemContrast.current)
 
     val importantColor: Color
         @Composable @ReadOnlyComposable
@@ -138,11 +154,25 @@ object AppUIColors {
     val searchFieldSecondary: Color
         @Composable @ReadOnlyComposable
         get() =
-            if (LocalThemeState.current.isCurrentThemeDark) {
+            if (LocalSystemContrast.current != null) {
+                searchShelfColors.secondary
+            } else if (LocalThemeState.current.isCurrentThemeDark) {
                 DirectionBSearchColors.dark.secondary
             } else {
                 DirectionBSearchColors.lightFieldSecondary
             }
+
+    val searchControlBackground: Color
+        @Composable @ReadOnlyComposable
+        get() = LocalSystemContrast.current?.buttonFace ?: searchFieldBackground
+
+    val searchControlForeground: Color
+        @Composable @ReadOnlyComposable
+        get() = LocalSystemContrast.current?.buttonText ?: searchOnSurface
+
+    val searchDisabledForeground: Color
+        @Composable @ReadOnlyComposable
+        get() = LocalSystemContrast.current?.grayText ?: searchSecondary
 
     val searchError: Color
         @Composable @ReadOnlyComposable

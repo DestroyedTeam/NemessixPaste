@@ -12,6 +12,13 @@ interface MacosApi : Library {
     /** Caller owns the returned strdup allocation. Null means no matching URL snapshot. */
     fun copyPasteboardUrl(expectedChangeCount: Int): Pointer?
 
+    /** malloc-owned raw bytes; size < 0 means changed/ambiguous/oversized, not an absent format. */
+    fun copyPasteboardBinary(
+        expectedChangeCount: Int,
+        nativeType: String,
+        size: IntByReference,
+    ): Pointer?
+
     fun getPasteboardChangeCount(
         currentChangeCount: Int,
         remote: IntByReference,

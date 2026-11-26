@@ -4,8 +4,9 @@ Original artwork for NemessixPaste, copyright 2026 DestroyedTeam, under the
 repository's AGPL-3.0 license. Existing upstream notices remain unchanged.
 
 The owner selected **B / Tile N** on 2026-09-07: a rounded tile with a genuinely
-transparent N cutout. This is tray-only artwork; launcher, window and About icons
-are deliberately separate.
+transparent N cutout. On 2026-09-09 the owner also selected this identity for
+launcher, window and About icons. Their packaging exports are documented in
+`../README.md`; the native tray assets themselves remain unchanged.
 
 - macOS loads `nemessixpaste-mac-tray.png`: the approved 40 px black-alpha export
   of `tile-n-template.svg`, displayed at the existing 20 pt size. AppKit's

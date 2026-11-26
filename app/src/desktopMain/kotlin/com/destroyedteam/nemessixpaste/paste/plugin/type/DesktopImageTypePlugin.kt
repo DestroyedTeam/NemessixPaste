@@ -4,6 +4,8 @@ import com.destroyedteam.nemessixpaste.app.AppFileType
 import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.image.ImageHandler
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteDataFlavor
+import com.destroyedteam.nemessixpaste.paste.DesktopReadTransferable
+import com.destroyedteam.nemessixpaste.paste.MacosNativeTransferable
 import com.destroyedteam.nemessixpaste.paste.PasteCollector
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavors
@@ -22,6 +24,7 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.utils.FileNameNormalizer
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.noOptionParent
 import com.fleeksoft.ksoup.Ksoup
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.io.asSource
@@ -30,6 +33,7 @@ import okio.Path.Companion.toOkioPath
 import java.awt.Image
 import java.awt.datatransfer.DataFlavor
 import java.awt.image.BufferedImage
+import java.awt.image.MultiResolutionImage
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -46,6 +50,7 @@ class DesktopImageTypePlugin(
         const val X_JAVA_IMAGE = "image/x-java-image"
         const val IMAGE_PNG = "image/png"
         const val IMAGE_JPEG = "image/jpeg"
+        const val IMAGE_TIFF = "image/tiff"
         const val IMAGE = "image"
     }
 
@@ -55,7 +60,7 @@ class DesktopImageTypePlugin(
 
     override fun getPasteType(): PasteType = PasteType.IMAGE_TYPE
 
-    override fun getIdentifiers(): List<String> = listOf(X_JAVA_IMAGE, IMAGE_PNG, IMAGE_JPEG, IMAGE)
+    override fun getIdentifiers(): List<String> = listOf(X_JAVA_IMAGE, IMAGE_PNG, IMAGE_JPEG, IMAGE_TIFF, IMAGE)
 
     override fun createPrePasteItem(
         itemIndex: Int,
@@ -82,19 +87,27 @@ class DesktopImageTypePlugin(
         pasteTransferable: PasteTransferable,
         pasteCollector: PasteCollector,
     ) {
-        // FILE_LIST_IDIf FILE_LIST_ID exists
-        // then the image is the icon corresponding to the file type
-        // we do not need to save
-        if (dataFlavorMap.keys.contains(FILE_LIST_ID)) {
+        // Legacy AWT images accompanying files are often file icons. A generation-pinned
+        // native image from a distinct pasteboard item is not such an icon and must survive.
+        val nativeSource = (pasteTransferable as? DesktopReadTransferable)?.transferable as? MacosNativeTransferable
+        val frozenImage =
+            (dataFlavor as? DesktopPasteDataFlavor)?.dataFlavor?.let { nativeSource?.isFrozenImage(it) } == true
+        if (dataFlavorMap.keys.contains(FILE_LIST_ID) && !frozenImage) {
             return
         }
 
         var image: BufferedImage? = null
+        var pngBytes: ByteArray? = null
 
         if (transferData is Image) {
             image = toBufferedImage(img = transferData)
         } else if (transferData is InputStream) {
-            image = imageHandler.readImage(transferData.asSource().buffered())
+            if ((dataFlavor as? DesktopPasteDataFlavor)?.dataFlavor?.isMimeTypeEqual(IMAGE_PNG) == true) {
+                pngBytes = transferData.use { it.readBytes() }
+                image = imageHandler.readImage(pngBytes.inputStream().asSource().buffered())
+            } else {
+                image = imageHandler.readImage(transferData.asSource().buffered())
+            }
         }
 
         image?.let {
@@ -103,28 +116,41 @@ class DesktopImageTypePlugin(
                     tryGetImageName(dataFlavorMap, pasteTransferable)
                         ?: fileUtils.createRandomFileName(ext = "png"),
                 )
+            if (pngBytes != null && fileUtils.getImageExtFromFileName(name) != "png") name += ".png"
             val ext =
                 fileUtils.getImageExtFromFileName(name) ?: run {
                     name += ".png"
                     "png"
                 }
-            val relativePath =
+            val coordinate = PasteCoordinate(id = pasteId, appInstanceId = appInfo.appInstanceId)
+            val requestedRelativePath =
                 fileUtils.createPasteRelativePath(
-                    pasteCoordinate =
-                        PasteCoordinate(
-                            id = pasteId,
-                            appInstanceId = appInfo.appInstanceId,
-                        ),
+                    pasteCoordinate = coordinate,
                     fileName = name,
                 )
-            val imagePath =
+            val requestedPath =
                 fileUtils.createPastePath(
-                    relativePath,
+                    requestedRelativePath,
                     isFile = true,
                     AppFileType.IMAGE,
                     userDataPathProvider,
                 )
-            if (imageHandler.writeImage(image, ext, imagePath)) {
+            // Browsers offer PNG and Java-image flavors for the same HTML image.
+            // Each representation owns its file: otherwise a later write overwrites
+            // the earlier one, and MultiImagesPlugin deletes the retained file while
+            // discarding the alternate flavor. Collection is sequential per paste id.
+            name = fileUtils.resolveNonConflictFileName(requestedPath.noOptionParent, name)
+            val relativePath = fileUtils.createPasteRelativePath(coordinate, name)
+            val imagePath = requestedPath.noOptionParent / name
+            val written =
+                if (pngBytes != null) {
+                    imagePath.toFile().parentFile.mkdirs()
+                    imagePath.toFile().writeBytes(pngBytes)
+                    true
+                } else {
+                    imageHandler.writeImage(image, ext, imagePath)
+                }
+            if (written) {
                 val fileTree = fileUtils.getFileInfoTree(imagePath)
 
                 val update: (PasteItem) -> PasteItem = { pasteItem ->
@@ -188,21 +214,27 @@ class DesktopImageTypePlugin(
     }
 
     private fun toBufferedImage(img: Image): BufferedImage {
-        if (img is BufferedImage) {
-            return img
+        val pixels =
+            (img as? MultiResolutionImage)
+                ?.resolutionVariants
+                ?.filter { it.getWidth(null) > 0 && it.getHeight(null) > 0 }
+                ?.maxByOrNull { it.getWidth(null).toLong() * it.getHeight(null) }
+                ?: img
+        if (pixels is BufferedImage) {
+            return pixels
         }
 
         // Create a buffered image with transparency
         val bufferedImage =
             BufferedImage(
-                img.getWidth(null),
-                img.getHeight(null),
+                pixels.getWidth(null),
+                pixels.getHeight(null),
                 BufferedImage.TYPE_INT_ARGB,
             )
 
         // Draw the image on to the buffered image
         val bGr = bufferedImage.createGraphics()
-        bGr.drawImage(img, 0, 0, null)
+        bGr.drawImage(pixels, 0, 0, null)
         bGr.dispose()
 
         // Return the buffered image
@@ -219,6 +251,9 @@ class DesktopImageTypePlugin(
         val fileList: List<File> = filePaths.map { it.toFile() }
 
         if (fileList.size == 1) {
+            if (platform.isMacos() && fileList[0].extension.equals("png", ignoreCase = true)) {
+                map[MacosNativeTransferable.PNG_FLAVOR.toPasteDataFlavor()] = fileList[0].inputStream()
+            }
             runCatching {
                 val start = System.currentTimeMillis()
                 val image: BufferedImage? = imageHandler.readImage(fileList[0].toOkioPath())
@@ -242,13 +277,15 @@ class DesktopImageTypePlugin(
                             it.absolutePath
                         }.encodeToByteArray(),
                 )
-            map[DataFlavor.stringFlavor.toPasteDataFlavor()] =
+            map.putIfAbsent(
+                DataFlavor.stringFlavor.toPasteDataFlavor(),
                 fileList.joinToString(separator = "\n") {
                     it.name
-                }
+                },
+            )
 
             if (fileList.size == 1) {
-                map[URL_FLAVOR.toPasteDataFlavor()] = fileList[0].toURI().toURL()
+                map.putIfAbsent(URL_FLAVOR.toPasteDataFlavor(), fileList[0].toURI().toURL())
             }
         }
 

@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.platform.windows
 
 import com.destroyedteam.nemessixpaste.platform.windows.api.Kernel32
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
+import com.sun.jna.WString
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.awt.datatransfer.Transferable
 import java.nio.charset.Charset
@@ -14,6 +15,18 @@ object WindowClipboard {
 
     private val user32 = User32.INSTANCE
     private val kernel32 = Kernel32.INSTANCE
+
+    /** Read the private nonce without keeping the native clipboard open during focus/input. */
+    fun ownsPublication(expectedNonce: ByteArray?): Boolean {
+        if (expectedNonce == null) return false
+        val format = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
+        if (format == 0 || !user32.OpenClipboard(null)) return false
+        return try {
+            matchesClipboardOwnershipNonce(expectedNonce, readClipboardData(format))
+        } finally {
+            user32.CloseClipboard()
+        }
+    }
 
     /** Captures text formats before AWT can normalize their native CRLF representation. */
     fun withFidelitySnapshot(delegate: Transferable): Transferable {
@@ -55,12 +68,12 @@ object WindowClipboard {
     ) {
         if (unicodeText == null && html == null && ansiText == null) return
 
-        val ownershipFormat = user32.RegisterClipboardFormatA(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT)
+        val ownershipFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
         if (ownershipFormat == 0) {
             logger.error { "Failed to register clipboard ownership format; skipping native overlay" }
             return
         }
-        val htmlFormat = html?.let { user32.RegisterClipboardFormatA(CF_HTML_NAME) }
+        val htmlFormat = html?.let { user32.RegisterClipboardFormatW(WString(CF_HTML_NAME)) }
         if (html != null && htmlFormat == 0) {
             logger.error { "Failed to register $CF_HTML_NAME clipboard format" }
         }
@@ -176,7 +189,7 @@ object WindowClipboard {
     }
 
     private fun readCfHtml(): String? {
-        val htmlFormat = user32.RegisterClipboardFormatA(CF_HTML_NAME)
+        val htmlFormat = user32.RegisterClipboardFormatW(WString(CF_HTML_NAME))
         if (htmlFormat == 0 || !user32.IsClipboardFormatAvailable(htmlFormat)) return null
         return readClipboardData(htmlFormat)?.let(::decodeCfHtmlClipboardPayload)
     }

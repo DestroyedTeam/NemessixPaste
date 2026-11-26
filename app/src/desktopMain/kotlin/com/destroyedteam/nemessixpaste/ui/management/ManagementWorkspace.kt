@@ -34,6 +34,8 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.*
 import com.destroyedteam.nemessixpaste.ui.settings.*
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastSelectionTransformation
 import org.koin.compose.koinInject
 
 private data class ManagementSearchHit(
@@ -407,11 +409,28 @@ fun ManagementSidebar(
                     ManagementIcon(
                         destination.icon,
                         Modifier.size(18.dp),
-                        if (isSelected) palette.action else palette.secondary,
+                        if (isSelected &&
+                            palette.isHighContrast
+                        ) {
+                            palette.onSelection
+                        } else if (isSelected) {
+                            palette.action
+                        } else {
+                            palette.secondary
+                        },
                     )
                     Text(
                         text(destination.titleKey),
-                        color = if (isSelected) palette.link else palette.text,
+                        color =
+                            if (isSelected &&
+                                palette.isHighContrast
+                            ) {
+                                palette.onSelection
+                            } else if (isSelected) {
+                                palette.link
+                            } else {
+                                palette.text
+                            },
                         fontSize = 13.sp,
                         lineHeight = if (large) 15.5.sp else 20.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -452,6 +471,7 @@ internal fun ManagementSearchField(
                     if (focused) palette.focus else palette.controlBoundary,
                     RoundedCornerShape(palette.controlRadius),
                 ).heightIn(min = if (large) 48.dp else 36.dp),
+        visualTransformation = contrastSelectionTransformation(value.selection, LocalSystemContrast.current),
         textStyle = TextStyle(color = palette.text, fontSize = 13.sp, lineHeight = 20.sp),
         cursorBrush = SolidColor(palette.action),
         decorationBox = { inner ->

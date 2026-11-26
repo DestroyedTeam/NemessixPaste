@@ -71,8 +71,18 @@ fun ManagementAction(
             .testTag(id)
             .onFocusChanged { focused = it.hasFocus }
             .clip(shape)
-            .background(if (primary) palette.action else palette.card, shape)
-            .border(
+            .background(
+                if (palette.isHighContrast &&
+                    !enabled
+                ) {
+                    palette.buttonFace
+                } else if (primary) {
+                    palette.action
+                } else {
+                    palette.buttonFace
+                },
+                shape,
+            ).border(
                 BorderStroke(
                     if (focused) 2.dp else 1.dp,
                     if (focused) {
@@ -91,7 +101,18 @@ fun ManagementAction(
     ) {
         Text(
             label,
-            color = (if (primary) Color.White else palette.text).copy(alpha = if (enabled) 1f else 0.45f),
+            color =
+                if (palette.isHighContrast) {
+                    if (!enabled) {
+                        palette.disabledText
+                    } else if (primary) {
+                        palette.onAction
+                    } else {
+                        palette.buttonText
+                    }
+                } else {
+                    (if (primary) Color.White else palette.text).copy(alpha = if (enabled) 1f else 0.45f)
+                },
             fontSize = 13.sp,
             fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
         )
@@ -111,6 +132,7 @@ fun ManagementCardRow(
     minimumHeight: Int = 76,
 ) {
     val palette = LocalManagementPalette.current
+    val selectedContrast = selected && palette.isHighContrast
     val shape = RoundedCornerShape(palette.groupRadius)
     var focused by remember { mutableStateOf(false) }
     Row(
@@ -129,17 +151,27 @@ fun ManagementCardRow(
     ) {
         if (icon != null) {
             Box(
-                Modifier.size(38.dp).background(palette.sidebar, RoundedCornerShape(10.dp)),
+                Modifier
+                    .size(
+                        38.dp,
+                    ).background(
+                        if (selectedContrast) palette.selection else palette.sidebar,
+                        RoundedCornerShape(10.dp),
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                ManagementIcon(icon, Modifier.size(24.dp), palette.action)
+                ManagementIcon(
+                    icon,
+                    Modifier.size(24.dp),
+                    if (selectedContrast) palette.onSelection else palette.action,
+                )
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(
                 title,
                 Modifier.testTag("$id.title"),
-                color = palette.text,
+                color = if (selectedContrast) palette.onSelection else palette.text,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -147,12 +179,18 @@ fun ManagementCardRow(
                 Text(
                     subtitle,
                     Modifier.testTag("$id.subtitle"),
-                    color = palette.secondary,
+                    color = if (selectedContrast) palette.onSelection else palette.secondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                 )
             }
         }
-        trailingText?.let { Text(it, color = palette.link, fontSize = 12.sp) }
+        trailingText?.let {
+            Text(
+                it,
+                color = if (selectedContrast) palette.onSelection else palette.link,
+                fontSize = 12.sp,
+            )
+        }
     }
 }

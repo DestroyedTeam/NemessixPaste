@@ -14,10 +14,12 @@ object DesktopRtfUtils : RtfUtils {
 
     private val logger = KotlinLogging.logger {}
 
-    override fun getText(rtf: String): String? =
+    override fun getText(rtf: String): String? = getText(rtf.encodeToByteArray())
+
+    fun getText(bytes: ByteArray): String? =
         runCatching {
             val doc = DefaultStyledDocument()
-            RTFEditorKit().read(ByteArrayInputStream(rtf.encodeToByteArray()), doc, 0)
+            RTFEditorKit().read(ByteArrayInputStream(bytes), doc, 0)
             doc.getText(0, doc.length)
         }.onFailure { e ->
             logger.error(e) { "Failed to parse RTF text" }

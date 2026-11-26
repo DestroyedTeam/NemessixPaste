@@ -19,10 +19,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -35,13 +38,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,11 +76,14 @@ import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
 import com.destroyedteam.nemessixpaste.ui.search.side.shelfRuntimeTag
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfStrokes
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.awt.event.MouseEvent
 
 internal fun shouldPrepareDragTransferable(
     isHovered: Boolean,
@@ -85,6 +100,126 @@ internal fun shouldSelectSidePasteItem(
     key: Key,
 ): Boolean = eventType == KeyEventType.KeyDown && key == Key.Spacebar
 
+private const val NATIVE_DOUBLE_CLICK_MAX_SLOP_PX = 24f
+
+private class SidePastePointerGestureState {
+    var lastPressShiftPressed: Boolean = false
+    var pendingNativeDoubleClick: Boolean = false
+    var nativeDoubleClickPressPosition: Offset? = null
+    var lastReleaseUptimeMillis: Long? = null
+    var nativeDoubleTapHandledUptimeMillis: Long? = null
+}
+
+/**
+ * A stable card keeps its recognizer across selection recompositions, but its callbacks must not
+ * retain the recall chord's old Shift state or a previous render's action. Keying on the callbacks
+ * would cancel a double tap when its first press selects the card; update their State instead.
+ *
+ * Shift state for mouse clicks is read directly from the live [PointerEvent.keyboardModifiers] so
+ * a residual Shift from the global recall shortcut (e.g. Shift+Cmd+V) can never wedge clicks into
+ * multi-select or silently suppress double-click paste. On desktop AWT, native primary-button
+ * `clickCount == 2` is also honored (deduplicated against Compose's 40..300ms recognizer) so OS
+ * double-click speeds outside Compose's narrow Android window work reliably.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun Modifier.sidePasteItemGestures(
+    itemKey: Long,
+    onPress: (shiftPressed: Boolean) -> Unit,
+    onDoubleTap: (shiftPressed: Boolean) -> Unit,
+    trace: ShelfGestureTraceRecorder? = ShelfGestureDiagnostics.recorder,
+): Modifier {
+    val currentOnPress by rememberUpdatedState(onPress)
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val traceToken = remember(itemKey, trace) { trace?.nextCardToken() ?: 0L }
+    val gestureState = remember(itemKey, trace) { SidePastePointerGestureState() }
+    val observed =
+        onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+            val shiftPressed = event.keyboardModifiers.isShiftPressed
+            gestureState.lastPressShiftPressed = shiftPressed
+            gestureState.nativeDoubleTapHandledUptimeMillis = null
+            val native = event.nativeEvent as? MouseEvent
+            if (
+                native != null &&
+                native.button == MouseEvent.BUTTON1 &&
+                native.clickCount == 2 &&
+                !shiftPressed
+            ) {
+                gestureState.pendingNativeDoubleClick = true
+                gestureState.nativeDoubleClickPressPosition = event.changes.firstOrNull()?.position
+            } else {
+                gestureState.pendingNativeDoubleClick = false
+                gestureState.nativeDoubleClickPressPosition = null
+            }
+            trace?.recordPointer(ShelfGestureStage.POINTER_PRESS, traceToken, event)
+        }.onPointerEvent(PointerEventType.Release, PointerEventPass.Initial) { event ->
+            val releaseUptime = event.changes.maxOfOrNull { it.uptimeMillis }
+            gestureState.lastReleaseUptimeMillis = releaseUptime
+            trace?.recordPointer(ShelfGestureStage.POINTER_RELEASE, traceToken, event)
+            if (gestureState.pendingNativeDoubleClick) {
+                val pressPos = gestureState.nativeDoubleClickPressPosition
+                val releasePos = event.changes.firstOrNull()?.position
+                gestureState.pendingNativeDoubleClick = false
+                gestureState.nativeDoubleClickPressPosition = null
+                val withinSlop =
+                    pressPos == null ||
+                        releasePos == null ||
+                        (releasePos - pressPos).getDistance() <= NATIVE_DOUBLE_CLICK_MAX_SLOP_PX
+                if (withinSlop && !event.keyboardModifiers.isShiftPressed) {
+                    gestureState.nativeDoubleTapHandledUptimeMillis = releaseUptime ?: Long.MIN_VALUE
+                    trace?.recordStage(ShelfGestureStage.DOUBLE_TAP, traceToken)
+                    currentOnDoubleTap(false)
+                }
+            }
+        }
+    return observed.pointerInput(itemKey, trace) {
+        trace?.record(
+            ShelfGestureTraceSample(
+                stage = ShelfGestureStage.CONFIG,
+                cardToken = traceToken,
+                effectiveDoubleTapMinMillis = viewConfiguration.doubleTapMinTimeMillis,
+                effectiveDoubleTapTimeoutMillis = viewConfiguration.doubleTapTimeoutMillis,
+            ),
+        )
+        try {
+            detectTapGestures(
+                onPress = {
+                    trace?.recordStage(ShelfGestureStage.GESTURE_PRESS, traceToken)
+                    currentOnPress(gestureState.lastPressShiftPressed)
+                    val released = tryAwaitRelease()
+                    trace?.recordStage(
+                        if (released) ShelfGestureStage.PRESS_RELEASED else ShelfGestureStage.PRESS_CANCELLED,
+                        traceToken,
+                    )
+                },
+                onDoubleTap = {
+                    val handledUptime = gestureState.nativeDoubleTapHandledUptimeMillis
+                    val alreadyHandledByNative =
+                        handledUptime != null &&
+                            (
+                                handledUptime == Long.MIN_VALUE ||
+                                    handledUptime == gestureState.lastReleaseUptimeMillis
+                            )
+                    gestureState.nativeDoubleTapHandledUptimeMillis = null
+                    if (!alreadyHandledByNative) {
+                        trace?.recordStage(ShelfGestureStage.DOUBLE_TAP, traceToken)
+                        currentOnDoubleTap(gestureState.lastPressShiftPressed)
+                    }
+                },
+                onTap =
+                    if (trace != null) {
+                        { trace.recordStage(ShelfGestureStage.SINGLE_TAP, traceToken) }
+                    } else {
+                        null
+                    },
+            )
+        } catch (cancelled: CancellationException) {
+            trace?.recordStage(ShelfGestureStage.RECOGNIZER_CANCELLED, traceToken)
+            throw cancelled
+        }
+    }
+}
+
 internal val LocalSidePasteCardSelected = staticCompositionLocalOf { false }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -93,11 +228,13 @@ fun PasteDataScope.SidePasteItemView(
     index: Int,
     itemCount: Int,
     selected: Boolean,
+    isSearchWindowVisible: Boolean,
+    isCurrentItemVisible: Boolean,
     requestFocus: Boolean,
     focusRequestEpoch: Int,
     onFocused: () -> Unit,
-    onPress: () -> Unit,
-    onDoubleTap: () -> Unit,
+    onPress: (shiftPressed: Boolean) -> Unit,
+    onDoubleTap: (shiftPressed: Boolean) -> Unit,
     pasteContent: @Composable PasteData.() -> Unit,
 ) {
     val configManager = koinInject<CommonConfigManager>()
@@ -107,6 +244,14 @@ fun PasteDataScope.SidePasteItemView(
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val runtimeTarget = LocalShelfRuntimeTarget.current
+    val macDecision = LocalMacShelfPasteDecisionController.current
+    var macDecisionAnchor by remember(pasteData.id) { mutableStateOf<Rect?>(null) }
+
+    if (runtimeTarget == "macos" && macDecision != null) {
+        DisposableEffect(macDecision, SidePastePreviewIdentity(pasteData)) {
+            onDispose { macDecision.cardDisposed(pasteData) }
+        }
+    }
 
     val dragInteractionSource = remember { MutableInteractionSource() }
     val isHovered by dragInteractionSource.collectIsHoveredAsState()
@@ -115,6 +260,22 @@ fun PasteDataScope.SidePasteItemView(
     }
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
+    val contrast = LocalSystemContrast.current
+    val previewIdentity = SidePastePreviewIdentity(pasteData.pasteAppearItem)
+    val exposePreview =
+        shouldExposeSidePasteAccessiblePreview(isSearchWindowVisible, isCurrentItemVisible, pasteData.pasteState)
+    val accessiblePreview =
+        remember(
+            pasteData.id,
+            pasteData.hash,
+            pasteData.size,
+            pasteData.pasteAppearItem?.hash,
+            pasteData.pasteAppearItem?.size,
+            previewIdentity,
+            exposePreview,
+        ) {
+            mutableStateOf("")
+        }
     val placeholderColor = AppUIColors.searchCardBackground
     val localizedType = copywriter.getText(pasteData.getTypeName())
     val displayTitle =
@@ -127,7 +288,7 @@ fun PasteDataScope.SidePasteItemView(
             localizedType,
             "${index + 1}",
             "$itemCount",
-            displayTitle,
+            sidePasteAccessibleTitle(displayTitle, if (exposePreview) accessiblePreview.value else ""),
         )
     val fidelityTag =
         when (index) {
@@ -189,8 +350,13 @@ fun PasteDataScope.SidePasteItemView(
     Row(
         modifier =
             Modifier
-                .hoverable(dragInteractionSource)
-                .then(dragSourceModifier)
+                .then(
+                    if (runtimeTarget == "macos" && macDecision != null) {
+                        Modifier.onGloballyPositioned { macDecisionAnchor = it.boundsInWindow() }
+                    } else {
+                        Modifier
+                    },
+                ).hoverable(dragInteractionSource)
                 .size(appSizeValue.sidePasteSize)
                 .clip(SearchShelfShapes.card)
                 .testTag(shelfRuntimeTag("card", runtimeTarget))
@@ -199,12 +365,12 @@ fun PasteDataScope.SidePasteItemView(
                     contentDescription = accessibleName
                     role = Role.Button
                     onClick(label = accessibleName) {
-                        onPress()
+                        onPress(false)
                         true
                     }
                 }.onKeyEvent { event ->
                     if (shouldSelectSidePasteItem(event.type, event.key)) {
-                        onPress()
+                        onPress(event.isShiftPressed)
                         true
                     } else {
                         false
@@ -214,17 +380,12 @@ fun PasteDataScope.SidePasteItemView(
                     if (focusState.isFocused && !isFocused) onFocused()
                     isFocused = focusState.isFocused
                 }.focusable()
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onPress = {
-                            onPress()
-                            tryAwaitRelease()
-                        },
-                        onDoubleTap = {
-                            onDoubleTap()
-                        },
-                    )
-                }.border(
+                // Keep tap/double-tap recognition upstream of the asynchronously attached
+                // dragAndDropSource so hover-time transferable preparation cannot detach or
+                // cancel an in-flight double click between tap 1 and tap 2.
+                .sidePasteItemGestures(pasteData.id, onPress, onDoubleTap)
+                .then(dragSourceModifier)
+                .border(
                     when {
                         isFocused -> SearchShelfStrokes.cardFocused
                         selected -> 2.dp
@@ -265,7 +426,7 @@ fun PasteDataScope.SidePasteItemView(
                         Modifier
                             .fillMaxSize()
                             .background(
-                                if (selected) {
+                                if (selected && contrast == null) {
                                     AppUIColors.searchPrimary.copy(alpha = 0.10f)
                                 } else {
                                     Color.Transparent
@@ -275,8 +436,13 @@ fun PasteDataScope.SidePasteItemView(
                     PasteContextMenuView(
                         items = pasteMenuService.sidePasteMenuItemsProvider(this@SidePasteItemView),
                     ) {
-                        CompositionLocalProvider(LocalSidePasteCardSelected provides selected) {
-                            pasteData.pasteContent()
+                        CompositionLocalProvider(
+                            LocalSidePasteCardSelected provides selected,
+                            LocalSidePasteAccessiblePreview provides accessiblePreview.takeIf { exposePreview },
+                        ) {
+                            key(pasteData.id, pasteData.hash, pasteData.size, previewIdentity) {
+                                pasteData.pasteContent()
+                            }
                         }
                     }
                 }
@@ -304,5 +470,8 @@ fun PasteDataScope.SidePasteItemView(
                 }
             }
         }
+    }
+    if (runtimeTarget == "macos" && macDecision != null) {
+        MacShelfDecisionPopupForCard(pasteData, macDecisionAnchor) { focusRequester.requestFocus() }
     }
 }

@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.paste.plugin.type
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.destroyedteam.nemessixpaste.paste.MacosNativeTransferable
 import com.destroyedteam.nemessixpaste.paste.PasteCollector
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
 import com.destroyedteam.nemessixpaste.paste.PasteTransferable
@@ -12,6 +13,7 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItem.Companion.updateExtr
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemProperties.BACKGROUND
 import com.destroyedteam.nemessixpaste.paste.item.RtfPasteItem
 import com.destroyedteam.nemessixpaste.paste.toPasteDataFlavor
+import com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
 import com.destroyedteam.nemessixpaste.utils.HtmlColorUtils
 import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
 import com.destroyedteam.nemessixpaste.utils.getRtfUtils
@@ -20,7 +22,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import javax.swing.text.rtf.RTFEditorKit
 
 class DesktopRtfTypePlugin : RtfTypePlugin {
 
@@ -38,6 +42,24 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
          * byte-exact.
          */
         const val RAW_RTF_BASE64_V1 = "rawRtfBase64V1"
+        const val RAW_RTFD_BASE64_V1 = "rawRtfdBase64V1"
+        const val RTFD_PREVIEW_HASH_V1 = "rtfdPreviewHashV1"
+        const val RTFD_PLAIN_V1 = "rtfdPlainV1"
+
+        internal fun resolveRtfdBytes(pasteItem: RtfPasteItem): ByteArray? =
+            runCatching {
+                val info = pasteItem.extraInfo ?: return null
+                val encoded = info[RAW_RTFD_BASE64_V1]?.jsonPrimitive?.contentOrNull ?: return null
+                // Retained metadata must not resurrect attachments after a content edit.
+                if (info[RTFD_PREVIEW_HASH_V1]?.jsonPrimitive?.contentOrNull !=
+                    codecsUtils.hash(pasteItem.rtf.encodeToByteArray())
+                ) {
+                    return null
+                }
+                codecsUtils.base64Decode(encoded).takeIf {
+                    it.size.toLong() == pasteItem.size && codecsUtils.hash(it) == pasteItem.hash
+                }
+            }.getOrNull()
 
         val RTF_DATA_FLAVOR =
             DataFlavor(
@@ -83,7 +105,7 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
 
     override fun getPasteType(): PasteType = PasteType.RTF_TYPE
 
-    override fun getIdentifiers(): List<String> = listOf(RTF_ID)
+    override fun getIdentifiers(): List<String> = listOf(RTF_ID, MacosNativeTransferable.RTFD_ID)
 
     override fun createPrePasteItem(
         itemIndex: Int,
@@ -109,6 +131,40 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
         pasteTransferable: PasteTransferable,
         pasteCollector: PasteCollector,
     ) {
+        if (identity == MacosNativeTransferable.RTFD_ID && transferData is InputStream) {
+            val raw = transferData.use { it.readBytes() }
+            val plain =
+                runCatching {
+                    pasteTransferable.getTransferData(DataFlavor.stringFlavor.toPasteDataFlavor()) as? String
+                }.getOrNull()
+            val kit = RTFEditorKit()
+            val document = kit.createDefaultDocument()
+            document.insertString(0, plain.orEmpty(), null)
+            val preview =
+                ByteArrayOutputStream()
+                    .also {
+                        kit.write(
+                            it,
+                            document,
+                            0,
+                            document.length,
+                        )
+                    }.toString(Charsets.UTF_8)
+            pasteCollector.updateCollectItem(itemIndex, this::class) { item ->
+                createRtfPasteItem(
+                    identifiers = item.identifiers,
+                    rtf = preview,
+                    rawBytes = raw,
+                    extraInfo =
+                        updateExtraInfo(item.extraInfo) {
+                            put(RAW_RTFD_BASE64_V1, codecsUtils.base64Encode(raw))
+                            put(RTFD_PREVIEW_HASH_V1, codecsUtils.hash(preview.encodeToByteArray()))
+                            plain?.let { put(RTFD_PLAIN_V1, it) }
+                        },
+                )
+            }
+            return
+        }
         if (transferData is InputStream) {
             val rtfBytes = transferData.use { it.readBytes() }
             val rtf = rtfBytes.toString(Charsets.UTF_8)
@@ -155,7 +211,17 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
         map: MutableMap<PasteDataFlavor, Any>,
     ) {
         pasteItem as RtfPasteItem
-        map[RTF_DATA_FLAVOR.toPasteDataFlavor()] =
-            resolveTransportBytes(pasteItem).inputStream()
+        resolveRtfdBytes(pasteItem)?.let { bytes ->
+            map[MacosNativeTransferable.RTFD_FLAVOR.toPasteDataFlavor()] = bytes.inputStream()
+            pasteItem.extraInfo?.get(RTFD_PLAIN_V1)?.jsonPrimitive?.contentOrNull?.let { plain ->
+                map.putIfAbsent(DataFlavor.stringFlavor.toPasteDataFlavor(), plain)
+            }
+        }
+        val rawBytes = resolveTransportBytes(pasteItem)
+        map[RTF_DATA_FLAVOR.toPasteDataFlavor()] = rawBytes.inputStream()
+        val plainTextFlavor = DataFlavor.stringFlavor.toPasteDataFlavor()
+        if (!map.containsKey(plainTextFlavor)) {
+            DesktopRtfUtils.getText(rawBytes)?.let { map[plainTextFlavor] = it }
+        }
     }
 }

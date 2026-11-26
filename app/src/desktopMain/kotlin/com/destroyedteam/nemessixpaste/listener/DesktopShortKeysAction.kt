@@ -46,16 +46,20 @@ class DesktopShortKeysAction(
 
     override val action: (String, NativeKeyEvent) -> Unit = { actionName, event ->
         this.event = event
-        when (actionName) {
-            PASTE_PLAIN_TEXT -> pastePlainText()
-            PASTE_PRIMARY_TYPE -> pastePrimaryType()
-            PASTE_LOCAL_LAST -> pasteLast(true)
-            PASTE_REMOTE_LAST -> pasteLast(false)
-            SHOW_MAIN -> showMainWindow()
-            SHOW_SEARCH -> switchSearchWindow()
-            HIDE_WINDOW -> hideWindow()
-            TOGGLE_PASTEBOARD_MONITORING -> togglePasteboardMonitoring()
-            TOGGLE_ENCRYPT -> toggleEncrypt()
+        if (!appWindowManager.canHandleUserInteraction()) {
+            logger.info { "Ignored shortcut $actionName: desktop is not interactive" }
+        } else {
+            when (actionName) {
+                PASTE_PLAIN_TEXT -> pastePlainText()
+                PASTE_PRIMARY_TYPE -> pastePrimaryType()
+                PASTE_LOCAL_LAST -> pasteLast(true)
+                PASTE_REMOTE_LAST -> pasteLast(false)
+                SHOW_MAIN -> showMainWindow()
+                SHOW_SEARCH -> switchSearchWindow()
+                HIDE_WINDOW -> hideWindow()
+                TOGGLE_PASTEBOARD_MONITORING -> togglePasteboardMonitoring()
+                TOGGLE_ENCRYPT -> toggleEncrypt()
+            }
         }
     }
 
@@ -65,6 +69,11 @@ class DesktopShortKeysAction(
         action: suspend () -> Unit,
     ) {
         mainCoroutineDispatcher.launch {
+            // Check again after dispatch: the desktop can lock while this action is queued.
+            if (!appWindowManager.canHandleUserInteraction()) {
+                logger.info { "Ignored queued shortcut $actionName: desktop is not interactive" }
+                return@launch
+            }
             runCatching {
                 actioning = true
                 logger.info { actionLogMessage }

@@ -37,9 +37,8 @@ fun QuickPasteView() {
                     .wrapContentSize()
                     .clip(tinyRoundedCornerShape)
                     .clickable {
-                        mainCoroutineDispatcher.launch {
-                            pasteSelectionViewModel.toPaste()
-                        }
+                        val pasteAction = pasteSelectionViewModel.createPasteAction()
+                        mainCoroutineDispatcher.launch { pasteAction() }
                     },
         ) {
             KeyboardView(key = enter)
@@ -53,9 +52,8 @@ fun QuickPasteView() {
                     .wrapContentSize()
                     .clip(tinyRoundedCornerShape)
                     .clickable {
-                        mainCoroutineDispatcher.launch {
-                            pasteSelectionViewModel.toPaste()
-                        }
+                        val pasteAction = pasteSelectionViewModel.createPasteAction()
+                        mainCoroutineDispatcher.launch { pasteAction() }
                     },
         ) {
             KeyboardView(key = copywriter.getText("double_click"))

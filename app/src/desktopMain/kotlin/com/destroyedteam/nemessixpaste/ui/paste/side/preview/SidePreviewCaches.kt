@@ -2,14 +2,19 @@ package com.destroyedteam.nemessixpaste.ui.paste.side.preview
 
 import androidx.compose.ui.unit.IntSize
 import com.destroyedteam.nemessixpaste.image.ImageHandler
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteType
+import com.destroyedteam.nemessixpaste.paste.item.HtmlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
 import com.destroyedteam.nemessixpaste.utils.FileUtils
+import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.github.benmanes.caffeine.cache.Cache
 import com.github.benmanes.caffeine.cache.Caffeine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -124,6 +129,19 @@ internal object SidePreviewCaches {
 
     private val previewWorkers = Semaphore(2)
 
+    /** Compatibility preparation shares the exact same two permits as visible/prefetched previews. */
+    internal suspend fun <T> withMacShelfPreparation(block: suspend () -> T): T =
+        previewWorkers.withPermit { withContext(ioDispatcher) { block() } }
+
+    /** Same permits as visible/prefetched rich previews; no extra pool or retained metadata cache. */
+    suspend fun getMacShelfContentSummary(data: PasteData): MacShelfContentSummary =
+        previewWorkers.withPermit {
+            withContext(ioDispatcher) {
+                val context = currentCoroutineContext()
+                summarizeMacShelfContent(data) { context.ensureActive() }
+            }
+        }
+
     private val richTextPreviewCache: Cache<RichTextPreviewCacheKey, RichTextPreview> =
         Caffeine
             .newBuilder()
@@ -146,7 +164,15 @@ internal object SidePreviewCaches {
         previewWorkers.withPermit {
             withContext(ioDispatcher) {
                 richTextPreviewCache.get(richTextPreviewCacheKey(pasteItem)) {
-                    val text = pasteItemReader.getText(pasteItem)
+                    // The search reader returns sanitized HTML, with entities still encoded.
+                    // BasicText needs actual text nodes instead. Keep this conversion inside
+                    // the bounded IO preview cache; never replace the stored HTML payload.
+                    val text =
+                        if (pasteItem is HtmlPasteItem) {
+                            getHtmlUtils().getPlainTextForPaste(pasteItem.html)
+                        } else {
+                            pasteItemReader.getText(pasteItem)
+                        }
                     RichTextPreview(
                         charCount = text.length,
                         previewText = text.take(RICH_PREVIEW_TEXT_LIMIT),

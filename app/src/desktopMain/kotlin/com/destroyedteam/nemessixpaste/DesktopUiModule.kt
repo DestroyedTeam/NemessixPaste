@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste
 
 import coil3.PlatformContext
+import com.destroyedteam.nemessixpaste.app.AppExitService
 import com.destroyedteam.nemessixpaste.app.AppFileChooser
 import com.destroyedteam.nemessixpaste.app.AppSize
 import com.destroyedteam.nemessixpaste.app.AppTokenApi
@@ -58,7 +59,9 @@ import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionPreferenceReader
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopThemeDetector
 import com.destroyedteam.nemessixpaste.ui.theme.ReducedMotionPreferenceReader
+import com.destroyedteam.nemessixpaste.ui.theme.SystemContrastSource
 import com.destroyedteam.nemessixpaste.ui.theme.ThemeDetector
+import com.destroyedteam.nemessixpaste.ui.theme.createDesktopSystemContrastSource
 import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
 import com.github.kwhat.jnativehook.mouse.NativeMouseListener
 import org.koin.core.module.Module
@@ -124,7 +127,12 @@ fun desktopUiModule(): Module =
         single<SmartImageDisplayStrategy> { SmartImageDisplayStrategy() }
         single<StoragePathManager> { DesktopStoragePathManager() }
         single<SyncScopeFactory> { DesktopSyncScopeFactory() }
-        single<ThemeDetector> { DesktopThemeDetector(get()) }
+        single<SystemContrastSource> {
+            createDesktopSystemContrastSource(get()).also { source ->
+                if (source is AutoCloseable) get<AppExitService>().beforeExitList.add { source.close() }
+            }
+        }
+        single<ThemeDetector> { DesktopThemeDetector(get(), get()) }
         single<ReducedMotionPreferenceReader> { DesktopReducedMotionPreferenceReader(get()) }
         single { DesktopReducedMotionDetector(get()) }
         single<UISupport> {

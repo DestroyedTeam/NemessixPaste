@@ -7,6 +7,9 @@ interface ThemeDetector {
 
     val themeConfig: StateFlow<ThemeConfig>
 
+    val systemContrast: StateFlow<SystemContrastPalette?>
+        get() = NoSystemContrastSource.palette
+
     fun setThemeConfig(
         isFollowSystem: Boolean,
         isUserInDark: Boolean = false,

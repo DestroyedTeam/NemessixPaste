@@ -15,6 +15,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 
 /** No perpetual shimmer/frame loop, including when Reduce Motion is enabled. */
 @Composable
@@ -28,7 +30,10 @@ internal fun PreviewLoadingLines() {
                 Modifier
                     .fillMaxWidth(width)
                     .height(8.dp)
-                    .background(AppUIColors.searchSecondary.copy(alpha = 0.14f), RoundedCornerShape(4.dp)),
+                    .background(
+                        contrastAwareAlpha(AppUIColors.searchSecondary, 0.14f, LocalSystemContrast.current),
+                        RoundedCornerShape(4.dp),
+                    ),
             )
         }
     }

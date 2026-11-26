@@ -15,10 +15,13 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TextFieldDefaults.contentPaddingWithLabel
 import androidx.compose.material3.TextFieldDefaults.contentPaddingWithoutLabel
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -26,6 +29,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastSelectionTransformation
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,16 +71,30 @@ fun CustomTextField(
             colors.textColor(enabled, isError, interactionSource).value
         }
     val mergedTextStyle = textStyle.merge(TextStyle(color = textColor))
+    // Keep one editing node across OS theme changes, so an active IME composition is not remounted.
+    val stringState = remember { StringTextFieldState(value) }
+    var editorValue by remember { mutableStateOf(stringState.editorValue) }
+    val resolvedValue = stringState.synchronize(value, editorValue)
+    SideEffect {
+        if (resolvedValue.selection != editorValue.selection || resolvedValue.composition != editorValue.composition) {
+            editorValue = resolvedValue
+        }
+    }
+    val paintTransformation =
+        contrastSelectionTransformation(resolvedValue.selection, LocalSystemContrast.current, visualTransformation)
 
     BasicTextField(
-        value = value,
+        value = resolvedValue,
         modifier =
             modifier
                 .defaultMinSize(
                     minWidth = TextFieldDefaults.MinWidth,
                     minHeight = TextFieldDefaults.MinHeight,
                 ),
-        onValueChange = onValueChange,
+        onValueChange = {
+            editorValue = it
+            if (stringState.accept(it)) onValueChange(it.text)
+        },
         enabled = enabled,
         readOnly = readOnly,
         textStyle = mergedTextStyle,
@@ -87,7 +106,7 @@ fun CustomTextField(
                     colors.cursorColor
                 },
             ),
-        visualTransformation = visualTransformation,
+        visualTransformation = paintTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         interactionSource = interactionSource,

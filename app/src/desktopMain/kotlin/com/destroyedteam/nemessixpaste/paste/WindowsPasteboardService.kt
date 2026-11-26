@@ -9,6 +9,7 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.windows.WindowClipboard
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsPastePublication
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
 import com.destroyedteam.nemessixpaste.platform.windows.tagWindowsClipboardWrite
 import com.destroyedteam.nemessixpaste.sound.SoundService
@@ -265,6 +266,36 @@ class WindowsPasteboardService(
         return User32.INSTANCE.DefWindowProc(hWnd, uMsg, uParam, lParam).toInt()
     }
 
+    override suspend fun tryWritePasteboard(
+        id: Long?,
+        pasteItem: PasteItem,
+        localOnly: Boolean,
+        updateCreateTime: Boolean,
+    ): Result<Unit?> =
+        withContext(ioDispatcher) {
+            super.tryWritePasteboard(id, pasteItem, localOnly, updateCreateTime)
+        }
+
+    override suspend fun tryWritePasteboard(
+        pasteData: PasteData,
+        localOnly: Boolean,
+        primary: Boolean,
+        updateCreateTime: Boolean,
+        commit: PasteboardCommit?,
+    ): Result<Unit?> =
+        withContext(ioDispatcher) {
+            super.tryWritePasteboard(pasteData, localOnly, primary, updateCreateTime, commit)
+        }
+
+    override fun publishClipboard(
+        commit: PasteboardCommit?,
+        publish: () -> Unit,
+    ): Boolean =
+        WindowsPastePublication.shared.exclusive {
+            // Rich production and post-commit DAO work are outside this publication boundary.
+            super.publishClipboard(commit, publish)
+        }
+
     override fun writePasteboard(
         pasteItem: PasteItem,
         transferable: DesktopWriteTransferable,
@@ -277,9 +308,10 @@ class WindowsPasteboardService(
             } else {
                 null
             }
-        val expectedOwnershipNonce = prepareFidelityWrite(transferable, unicodeText, html, legacyText)
+        val expectedOwnershipNonce = prepareWindowsWrite(transferable)
 
         super.writePasteboard(pasteItem, transferable)
+        WindowsPastePublication.shared.recordWrite(expectedOwnershipNonce)
         if (expectedOwnershipNonce == null) return
 
         WindowClipboard.supplementFidelityFormats(
@@ -299,9 +331,10 @@ class WindowsPasteboardService(
         val text = (pasteAppearItems.firstOrNull { it is PasteText } as? PasteText)?.text
         val html = (pasteAppearItems.firstOrNull { it is PasteHtml } as? PasteHtml)?.html
         val ansiText = text.takeIf { desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility }
-        val expectedOwnershipNonce = prepareFidelityWrite(transferable, text, html, ansiText)
+        val expectedOwnershipNonce = prepareWindowsWrite(transferable)
 
         super.writePasteboard(pasteData, transferable)
+        WindowsPastePublication.shared.recordWrite(expectedOwnershipNonce)
         if (expectedOwnershipNonce == null) return
 
         WindowClipboard.supplementFidelityFormats(
@@ -313,19 +346,12 @@ class WindowsPasteboardService(
         )
     }
 
-    private fun prepareFidelityWrite(
-        transferable: DesktopWriteTransferable,
-        unicodeText: String?,
-        html: String?,
-        ansiText: String?,
-    ): ByteArray? {
-        if (unicodeText == null && html == null && ansiText == null) return null
-        return runCatching {
+    private fun prepareWindowsWrite(transferable: DesktopWriteTransferable): ByteArray? =
+        runCatching {
             tagWindowsClipboardWrite(transferable)
         }.onFailure { error ->
             logger.error(error) {
                 "Failed to attach clipboard ownership nonce; publishing AWT payload without native overlay"
             }
         }.getOrNull()
-    }
 }

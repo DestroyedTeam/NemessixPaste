@@ -17,6 +17,7 @@ import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
 import com.destroyedteam.nemessixpaste.test.IntegrationTest
+import com.sun.jna.platform.win32.Advapi32Util
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -25,6 +26,11 @@ import kotlinx.serialization.json.Json
 import okio.Path.Companion.toOkioPath
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -34,6 +40,26 @@ import kotlin.test.assertTrue
 /** Real local UDS transport; success only proves the GUI callback was queued. */
 @IntegrationTest
 class CliReopenClientTest {
+    private fun createPrivateDirectory(path: Path): Path =
+        Files.createDirectories(path).also {
+            // Windows service-account temp directories can inherit broad grants.
+            // The success fixture must meet the production trust boundary; never
+            // weaken endpoint validation to accommodate the build user's TEMP.
+            Files.getFileAttributeView(path, AclFileAttributeView::class.java)?.let { view ->
+                val user = path.fileSystem.userPrincipalLookupService.lookupPrincipalByName(Advapi32Util.getUserName())
+                view.acl =
+                    listOf(
+                        AclEntry
+                            .newBuilder()
+                            .setType(AclEntryType.ALLOW)
+                            .setPrincipal(user)
+                            .setPermissions(AclEntryPermission.entries.toSet())
+                            .setFlags(AclEntryFlag.DIRECTORY_INHERIT, AclEntryFlag.FILE_INHERIT)
+                            .build(),
+                    )
+            }
+        }
+
     private fun writeOwnerPid(
         path: Path,
         pid: Long,
@@ -100,9 +126,9 @@ class CliReopenClientTest {
     @Test
     fun `existing socket rejects missing GUI and mismatched instance then queues reopen`() =
         runBlocking {
-            val data = Files.createTempDirectory("reopen-data")
+            val data = createPrivateDirectory(Files.createTempDirectory("reopen-data"))
             val sockets = Path.of(System.getProperty("java.io.tmpdir"), "ro-${(100000..999999).random()}")
-            Files.createDirectories(sockets)
+            createPrivateDirectory(sockets)
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
             writeOwnerPid(pidPath, ProcessHandle.current().pid())
@@ -152,9 +178,9 @@ class CliReopenClientTest {
     @Test
     fun `stale endpoint and unsafe permissions never send a reopen`() =
         runBlocking {
-            val data = Files.createTempDirectory("reopen-data")
+            val data = createPrivateDirectory(Files.createTempDirectory("reopen-data"))
             val sockets = Path.of(System.getProperty("java.io.tmpdir"), "ro-${(100000..999999).random()}")
-            Files.createDirectories(sockets)
+            createPrivateDirectory(sockets)
             val (server, file) = createServer(data, sockets)
             val pidPath = data.resolve("owner.pid")
             writeOwnerPid(pidPath, ProcessHandle.current().pid())

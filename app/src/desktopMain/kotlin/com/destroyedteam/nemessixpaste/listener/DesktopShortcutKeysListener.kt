@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 
 class DesktopShortcutKeysListener(
-    platform: Platform,
+    private val platform: Platform,
     private val shortcutKeys: ShortcutKeys,
     private val nativeInputEventSuppressor: NativeInputEventSuppressor = ReflectiveNativeInputEventSuppressor,
     private val portalShortcuts: Boolean = false,
@@ -236,7 +236,10 @@ class DesktopShortcutKeysListener(
             PasteInjectionEvent.INACTIVE -> Unit
         }
 
-        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
+        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode) && !platform.isMacos()) {
+            // On macOS, swallowing KeyUp inside the CGEventTap can leave the primary key stuck
+            // down in kCGEventSourceStateHIDSystemState while KeyDown + repeats are already
+            // blocked. Let KeyUp propagate on macOS so OS HID state always releases cleanly.
             nativeInputEventSuppressor.suppress(nativeEvent)
         }
     }

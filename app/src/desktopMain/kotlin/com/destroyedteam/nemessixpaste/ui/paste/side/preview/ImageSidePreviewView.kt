@@ -34,6 +34,8 @@ import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.base.SmartImageDisplayStrategy
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.side.LocalSidePasteCardSelected
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
+import com.destroyedteam.nemessixpaste.ui.paste.side.isCurrentSidePreviewRequest
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
@@ -45,6 +47,7 @@ import org.koin.compose.koinInject
 import java.awt.image.BufferedImage
 
 private data class ImagePreviewSource(
+    val requestToken: Any,
     val paths: List<okio.Path>,
     val isInDownloads: Boolean,
 )
@@ -66,10 +69,10 @@ fun PasteDataScope.ImageSidePreviewView(
 
     val imagePasteItem = getPasteItem(PasteImages::class)
     val imageCount = remember(pasteData.id) { imagePasteItem.getDirectChildrenCount() }
+    val requestToken = remember(imagePasteItem, userDataPathProvider) { Any() }
     val imagePreviewSourceState by produceState<ImagePreviewSource?>(
         initialValue = null,
-        key1 = imagePasteItem,
-        key2 = userDataPathProvider,
+        key1 = requestToken,
     ) {
         value = null
         value =
@@ -77,12 +80,19 @@ fun PasteDataScope.ImageSidePreviewView(
                 // Resolving app-owned paths may create storage directories, and Linux resolves the
                 // Downloads directory from disk. Neither belongs on the Compose render thread.
                 ImagePreviewSource(
+                    requestToken = requestToken,
                     paths = imagePasteItem.getFilePaths(userDataPathProvider),
                     isInDownloads = imagePasteItem.isInDownloads(),
                 )
             }
     }
-    val imagePreviewSource = imagePreviewSourceState
+    val imagePreviewSource =
+        imagePreviewSourceState?.takeIf {
+            isCurrentSidePreviewRequest(
+                requestToken,
+                it.requestToken,
+            )
+        }
     if (imagePreviewSource == null) {
         ImagePreviewFallback()
         return
@@ -160,8 +170,11 @@ fun PasteDataScope.ImageSidePreviewView(
             imageProperties.takeIf(String::isNotEmpty),
         )
 
+    val visibleMetadata = normalizeSidePasteMetadata(metadata)
+    ReportSidePasteAccessiblePreview(visibleMetadata.joinToString("\n"))
+
     SidePasteLayoutView(
-        metadata = metadata,
+        metadata = visibleMetadata,
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -202,6 +215,7 @@ fun PasteDataScope.ImageSidePreviewView(
 
 @Composable
 private fun PasteDataScope.ImagePreviewFallback() {
+    ReportSidePasteAccessiblePreview("")
     SidePasteLayoutView {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(

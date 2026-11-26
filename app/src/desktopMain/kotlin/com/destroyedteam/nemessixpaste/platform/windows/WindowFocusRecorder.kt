@@ -28,6 +28,10 @@ class WindowFocusRecorder(
 
     val lastWinAppInfo: StateFlow<WinAppInfo?> = _lastWinAppInfo
 
+    fun captureCurrentApp(): WinAppInfo? =
+        INSTANCE.GetForegroundWindow()?.takeIf(::isValidWindow)?.let(WinAppInfo::createWinAppInfo)
+            ?: _lastWinAppInfo.value?.takeIf { isValidWindow(it.hwnd) }
+
     private val scope = namedScope(ioDispatcher, "WindowFocusRecorder")
 
     fun start() {
@@ -100,13 +104,7 @@ class WindowFocusRecorder(
         INSTANCE.GetClassNameW(hwnd, buffer, 512)
         val className = Native.toString(buffer).trim()
 
-        val ignoredClasses =
-            setOf(
-                "Shell_TrayWnd",
-                "Shell_SecondaryTrayWnd",
-            )
-
-        val isValidWindow = className !in ignoredClasses
+        val isValidWindow = !isWindowsNotificationSurface(className)
 
         if (isValidWindow) {
             logger.debug { "Active window changed: title=${title ?: ""}, className=$className" }

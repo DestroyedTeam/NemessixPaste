@@ -18,28 +18,41 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.MacAppWindowManager
 import com.destroyedteam.nemessixpaste.app.MacWindowFocusGenerationSource
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
+import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
+import com.destroyedteam.nemessixpaste.platform.windows.api.Dwmapi
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.SearchWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.SearchRequestFingerprint
+import com.destroyedteam.nemessixpaste.ui.paste.side.LocalMacShelfPasteDecisionController
+import com.destroyedteam.nemessixpaste.ui.paste.side.SidePastePreviewIdentity
 import com.destroyedteam.nemessixpaste.ui.search.side.SearchNavigationDirection
 import com.destroyedteam.nemessixpaste.ui.search.side.SearchShelfSessionState
 import com.destroyedteam.nemessixpaste.ui.search.side.SideSearchWindowContent
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
+import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import com.sun.jna.Memory
+import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.WinDef
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.awt.GraphicsDevice
+import java.awt.GraphicsEnvironment
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.awt.geom.Path2D
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -58,6 +71,7 @@ fun SearchWindow(windowIcon: Painter?) {
     val resolvedRequestFingerprint by pasteSearchViewModel.resolvedRequestFingerprint.collectAsState()
 
     val isMac = remember { platform.isMacos() }
+    val macPasteDecisionController = if (isMac) koinInject<MacShelfPasteDecisionController>() else null
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
     val macAppWindowManager =
         remember(isMac, appWindowManager) {
@@ -127,6 +141,19 @@ fun SearchWindow(windowIcon: Painter?) {
             pasteSearchViewModel.currentRequestFingerprint()
         }
 
+    if (macPasteDecisionController != null) {
+        val decisionEntries by pasteSearchViewModel.searchResults.collectAsState()
+        val decisionSelection by pasteSelectionViewModel.selectedIndexes.collectAsState()
+        LaunchedEffect(
+            SidePastePreviewIdentity(decisionEntries),
+            decisionSelection,
+            requestFingerprint,
+            searchWindowInfo.show,
+            searchWindowInfo.presentationId,
+            macFocusGeneration,
+        ) { macPasteDecisionController.revalidate() }
+    }
+
     // Prime this while the search window is hidden, then refresh whenever its visibility
     // changes so a system accessibility change is applied by the next interactive frame.
     LaunchedEffect(searchWindowInfo.show, searchWindowInfo.presentationId) {
@@ -152,7 +179,8 @@ fun SearchWindow(windowIcon: Painter?) {
         if (
             !searchShelfSessionState.isCurrent(expectedSessionId) ||
             !appWindowManager.getCurrentSearchWindowInfo().show ||
-            appWindowManager.isBubbleWindowVisible()
+            appWindowManager.isBubbleWindowVisible() ||
+            macPasteDecisionController?.hasOwnedPopupFocus(expectedGeneration) == true
         ) {
             return
         }
@@ -219,7 +247,9 @@ fun SearchWindow(windowIcon: Painter?) {
             }
             delay(1000.milliseconds)
             val deferredPassiveLoss = focusLossStartupGate.disarmAndConsumePassiveLoss(openSessionId)
-            val currentWindowFocused = appWindowManager.searchComposeWindow?.isFocused == true
+            val currentWindowFocused =
+                appWindowManager.searchComposeWindow?.isFocused == true ||
+                    macPasteDecisionController?.hasOwnedPopupFocus(macFocusGeneration) == true
             if (
                 deferredPassiveLoss &&
                 shouldFinishDeferredSearchFocusLoss(
@@ -278,9 +308,9 @@ fun SearchWindow(windowIcon: Painter?) {
         icon = windowIcon,
         alwaysOnTop = true,
         undecorated = true,
-        // macOS owns one native structural material below the transparent Compose surface.
-        // Windows/Linux remain opaque and keep their platform-native solid shelf treatment.
-        transparent = isMac,
+        // Alpha is needed for the outer rounded corners on every platform. Windows/Linux
+        // still paint a solid shelf inside that outline; this does not enable a blur effect.
+        transparent = true,
         resizable = false,
         // During an appearance preview the window must not steal focus from the
         // settings window (AWT setVisible would otherwise auto-request focus)
@@ -290,6 +320,12 @@ fun SearchWindow(windowIcon: Painter?) {
             MacNativeShelfMaterialEffect(
                 window = this.window,
                 isDark = isCurrentThemeDark,
+                refreshKey = searchWindowInfo.show,
+            )
+        } else {
+            NonMacShelfWindowShapeEffect(
+                window = this.window,
+                isWindows = platform.isWindows(),
                 refreshKey = searchWindowInfo.show,
             )
         }
@@ -309,6 +345,16 @@ fun SearchWindow(windowIcon: Painter?) {
 
                     override fun windowLostFocus(e: WindowEvent) {
                         val lostSessionId = searchShelfSessionState.currentSessionId()
+                        val lostGeneration = activeMacFocusGeneration.get()
+                        if (macPasteDecisionController?.keepOwnedPopupFocus(
+                                lostGeneration,
+                                window,
+                                e.oppositeWindow,
+                                onExternalLoss = { requestPassiveSearchFocusLoss(lostSessionId, lostGeneration) },
+                            ) == true
+                        ) {
+                            return
+                        }
                         if (focusLossStartupGate.deferPassiveLoss(lostSessionId)) {
                             logger.info { "Deferred focus loss during startup grace period" }
                             return
@@ -331,7 +377,10 @@ fun SearchWindow(windowIcon: Painter?) {
         }
 
         SearchWindowContext(searchWindowInfo) {
-            CompositionLocalProvider(LocalSearchShelfReducedMotion provides reducedMotion) {
+            CompositionLocalProvider(
+                LocalSearchShelfReducedMotion provides reducedMotion,
+                LocalMacShelfPasteDecisionController provides macPasteDecisionController,
+            ) {
                 SideSearchWindowContent(
                     sessionState = searchShelfSessionState,
                     openSessionId = openSessionId,
@@ -545,6 +594,93 @@ fun MacNativeShelfMaterialEffect(
             }
         }
     }
+}
+
+/**
+ * Ensures Windows and Linux recall shelves preserve platform-adapted top rounded corners instead
+ * of rendering inside an opaque square AWT frame. Uses transparent compositing + Windows DWM
+ * rounded-corner preference where supported, and falls back to an explicit AWT window shape on
+ * non-composited X11/RDP sessions.
+ */
+@Composable
+private fun NonMacShelfWindowShapeEffect(
+    window: ComposeWindow,
+    isWindows: Boolean,
+    refreshKey: Boolean,
+) {
+    val target = if (isWindows) "windows" else "linux-generic"
+    val topRadiusDp = SearchShelfShapes.windowCornerRadius(target).value.toDouble()
+
+    LaunchedEffect(window, isWindows, refreshKey) {
+        snapshotFlow { window.isDisplayable }
+            .first { it }
+        val device =
+            runCatching {
+                window.graphicsConfiguration?.device
+                    ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
+            }.getOrNull()
+        val supportsTranslucent =
+            device?.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT) == true
+        if (supportsTranslucent) {
+            runCatching { window.background = java.awt.Color(0, 0, 0, 0) }
+        }
+        if (isWindows) {
+            runCatching {
+                val hwnd = WinDef.HWND(Native.getWindowPointer(window))
+                val cornerPreference = Memory(4).apply { setInt(0, Dwmapi.DWMWCP_ROUND) }
+                Dwmapi.INSTANCE.DwmSetWindowAttribute(
+                    hwnd,
+                    Dwmapi.DWMWA_WINDOW_CORNER_PREFERENCE,
+                    cornerPreference,
+                    4,
+                )
+            }
+        }
+        if (!supportsTranslucent &&
+            device?.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT) == true
+        ) {
+            applyTopRoundedWindowShape(window, topRadiusDp)
+        }
+    }
+
+    DisposableEffect(window, isWindows) {
+        val listener =
+            object : ComponentAdapter() {
+                override fun componentResized(e: ComponentEvent?) {
+                    val device = window.graphicsConfiguration?.device ?: return
+                    val supportsTranslucent =
+                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)
+                    if (!supportsTranslucent &&
+                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)
+                    ) {
+                        applyTopRoundedWindowShape(window, topRadiusDp)
+                    }
+                }
+            }
+        window.addComponentListener(listener)
+        onDispose { window.removeComponentListener(listener) }
+    }
+}
+
+private fun applyTopRoundedWindowShape(
+    window: java.awt.Window,
+    topRadius: Double,
+) {
+    val width = window.width.toDouble()
+    val height = window.height.toDouble()
+    if (width <= 0.0 || height <= 0.0) return
+    val r = minOf(topRadius, width / 2.0, height)
+    val path =
+        Path2D.Double().apply {
+            moveTo(0.0, height)
+            lineTo(0.0, r)
+            quadTo(0.0, 0.0, r, 0.0)
+            lineTo(width - r, 0.0)
+            quadTo(width, 0.0, width, r)
+            lineTo(width, height)
+            closePath()
+        }
+    runCatching { window.shape = path }
 }
 
 /** Bubble-window compatibility: it needs popup level only and never installs the shelf material. */

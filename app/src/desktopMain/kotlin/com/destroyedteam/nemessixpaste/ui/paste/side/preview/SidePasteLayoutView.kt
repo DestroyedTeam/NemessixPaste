@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 
 internal const val SIDE_PASTE_REFERENCE_CARD_SIZE_DP = 226f
 
@@ -117,7 +119,7 @@ fun PasteDataScope.SidePasteLayoutView(
         HorizontalDivider(
             modifier = Modifier.fillMaxWidth().offset(y = layout.titleHeightDp.dp),
             thickness = 1.dp,
-            color = AppUIColors.searchDivider.copy(alpha = 0.72f),
+            color = contrastAwareAlpha(AppUIColors.searchDivider, 0.72f, LocalSystemContrast.current),
         )
 
         Box(

@@ -1,9 +1,13 @@
 package com.destroyedteam.nemessixpaste.paste
 
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.config.TestAppConfig
+import com.destroyedteam.nemessixpaste.config.TestConfigManager
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createHtmlPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.TextPasteItem
@@ -33,6 +37,12 @@ class DesktopPasteMenuServiceTest {
     private val jsonUtils = getJsonUtils()
 
     private val windowManager = mockk<DesktopAppWindowManager>(relaxed = true)
+
+    init {
+        every { windowManager.createSearchPasteAction(any(), any()) } answers { callOriginal() }
+        every { windowManager.createMainPasteAction(any()) } answers { callOriginal() }
+    }
+
     private val pasteboard = mockk<PasteboardService>()
     private val notifications = mockk<NotificationManager>(relaxed = true)
     private val copywriter = mockk<GlobalCopywriter> { every { getText(any()) } answers { firstArg() } }
@@ -57,12 +67,48 @@ class DesktopPasteMenuServiceTest {
         )
 
     @Test
-    fun `both history menus place plain text directly after Copy only for loaded Link and HTML`() =
+    fun `regular main and shelf paste reject a producer with no writable payload`() =
+        runTest {
+            var prepared: Boolean? = null
+            every { pasteboard.configManager } returns TestConfigManager(TestAppConfig())
+            coEvery { pasteboard.tryWritePasteboard(any<PasteData>(), any(), any(), any(), any()) } returns
+                Result.success(null)
+            coEvery { windowManager.hideSearchWindowAndPaste(1, any()) } coAnswers {
+                prepared = secondArg<suspend (Int, PasteboardCommit) -> Boolean>()(0, PasteboardCommit.IMMEDIATE)
+            }
+            coEvery { windowManager.hideMainWindowAndPaste(any()) } coAnswers {
+                prepared = firstArg<suspend () -> Boolean>()()
+            }
+            val service = service(this)
+            service.quickPasteFromSearchWindow(link())
+            verify(exactly = 1) { windowManager.createSearchPasteAction(1, any()) }
+            assertEquals(null, prepared)
+            advanceUntilIdle()
+            assertEquals(false, prepared)
+            prepared = null
+            service.quickPasteFromMainWindow(link())
+            verify(exactly = 1) { windowManager.createMainPasteAction(any()) }
+            assertEquals(null, prepared)
+            advanceUntilIdle()
+            assertEquals(false, prepared)
+        }
+
+    @Test
+    fun `both history menus place plain text after Copy only for loaded convertible content`() =
         runTest {
             val service = service(this)
-            for (type in listOf(PasteType.URL_TYPE, PasteType.HTML_TYPE, PasteType.TEXT_TYPE, PasteType.RTF_TYPE)) {
+            val rtf = history(createRtfPasteItem(rtf = "{\\rtf1 fixture}"))
+            val fixtures =
+                listOf(
+                    link() to true,
+                    history(createHtmlPasteItem(html = "<b>fixture</b>")) to true,
+                    history(createTextPasteItem(text = " \tfixture\r\n")) to true,
+                    rtf.copy(pasteCollection = PasteCollection(listOf(createTextPasteItem(text = "fixture")))) to true,
+                    rtf to false,
+                )
+            for ((fixture, convertible) in fixtures) {
                 for (state in listOf(PasteState.LOADED, PasteState.LOADING)) {
-                    val data = link().copy(pasteType = type.type, pasteState = state)
+                    val data = fixture.copy(pasteState = state)
                     val menus =
                         listOf(
                             service.mainPasteMenuItemsProvider(data)(),
@@ -71,13 +117,29 @@ class DesktopPasteMenuServiceTest {
                     for (items in menus) {
                         val labels = items.map { it.label }
                         assertEquals("copy", labels.first())
-                        if (state == PasteState.LOADED && (type.isUrl() || type.isHtml())) {
+                        if (state == PasteState.LOADED && convertible) {
                             assertEquals("paste_plain_text", labels[1])
                             assertEquals(1, labels.count { it == "paste_plain_text" })
                         } else {
                             assertFalse("paste_plain_text" in labels)
                         }
                     }
+                }
+            }
+            coVerify(exactly = 0) { pasteboard.tryWritePasteboard(any<PasteData>(), any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `a declared type cannot authorize a different primary representation`() =
+        runTest {
+            val service = service(this)
+            for (type in listOf(PasteType.HTML_TYPE, PasteType.TEXT_TYPE, PasteType.RTF_TYPE)) {
+                val invalid = link().copy(pasteType = type.type)
+                for (items in listOf(
+                    service.mainPasteMenuItemsProvider(invalid)(),
+                    service.sidePasteMenuItemsProvider(scope(invalid))(),
+                )) {
+                    assertFalse("paste_plain_text" in items.map { it.label })
                 }
             }
             coVerify(exactly = 0) { pasteboard.tryWritePasteboard(any<PasteData>(), any(), any(), any(), any()) }

@@ -39,10 +39,38 @@ class DesktopShortcutKeysListenerTest {
     }
 
     @Test
-    fun `exclusive hotkey suppresses press repeats and release but dispatches once`() {
+    fun `exclusive hotkey suppresses press repeats and clears latch on release on macos without swallowing keyup`() {
         val shortcutKeys = RecordingShortcutKeys(suppress = true)
         val suppressor = RecordingSuppressor()
         val listener = listener(shortcutKeys, suppressor)
+
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+
+        assertEquals(1, shortcutKeys.acceptCount)
+        assertEquals(
+            listOf(
+                NativeKeyEvent.NATIVE_KEY_PRESSED,
+                NativeKeyEvent.NATIVE_KEY_PRESSED,
+            ),
+            suppressor.eventIds,
+        )
+
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        assertEquals(2, shortcutKeys.acceptCount, "release must clear the repeat latch")
+    }
+
+    @Test
+    fun `exclusive hotkey suppresses press repeats and release on non macos`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        val listener =
+            DesktopShortcutKeysListener(
+                platform = Platform(Platform.WINDOWS, "amd64", 64, "11"),
+                shortcutKeys = shortcutKeys,
+                nativeInputEventSuppressor = suppressor,
+            )
 
         listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
         listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
@@ -57,9 +85,6 @@ class DesktopShortcutKeysListenerTest {
             ),
             suppressor.eventIds,
         )
-
-        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
-        assertEquals(2, shortcutKeys.acceptCount, "release must clear the repeat latch")
     }
 
     @Test
@@ -124,10 +149,16 @@ class DesktopShortcutKeysListenerTest {
         )
 
         listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
         assertEquals(
-            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            2,
+            shortcutKeys.acceptCount,
+            "the later physical V release must finish the exclusive latch so a subsequent press dispatches",
+        )
+        assertEquals(
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_PRESSED),
             suppressor.eventIds,
-            "the later physical V release must finish the exclusive latch",
+            "macOS lets KeyUp propagate to avoid sticking V in HID state while suppressing both KeyDown presses",
         )
     }
 
@@ -183,9 +214,9 @@ class DesktopShortcutKeysListenerTest {
 
         assertEquals(1, shortcutKeys.acceptCount)
         assertEquals(
-            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED),
             suppressor.eventIds,
-            "only the original physical chord may be consumed",
+            "only the original physical press may be consumed on macOS",
         )
 
         listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
@@ -247,7 +278,7 @@ class DesktopShortcutKeysListenerTest {
 
         listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
         assertEquals(
-            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED),
             suppressor.eventIds,
         )
     }
@@ -284,18 +315,19 @@ class DesktopShortcutKeysListenerTest {
         pressRecallPaste(listener, includeShiftPress = true)
 
         // A's already-posted synthetic V release must complete only A's matcher. It must not
-        // release B's physical recall latch, whose own later key-up is still exclusive.
+        // release B's physical recall latch, so a repeat before physical release is still suppressed.
         listener.nativeKeyReleased(
             vEvent(
                 id = NativeKeyEvent.NATIVE_KEY_RELEASED,
                 modifiers = 0,
             ),
         )
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
         listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
 
         assertEquals(1, shortcutKeys.recallCount)
         assertEquals(
-            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_RELEASED),
+            listOf(NativeKeyEvent.NATIVE_KEY_PRESSED, NativeKeyEvent.NATIVE_KEY_PRESSED),
             suppressor.eventIds,
         )
     }

@@ -14,9 +14,12 @@ import com.destroyedteam.nemessixpaste.paste.PasteState
 import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.side.LocalSidePasteCardSelected
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
 import com.destroyedteam.nemessixpaste.ui.search.side.shelfRuntimeTag
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 
 private val EXPENSIVE_SIDE_PREVIEW_TYPES =
     setOf(
@@ -58,6 +61,17 @@ fun PasteDataScope.SidePreviewView(
             PreSidePreviewView()
         } else {
             val pasteType = pasteData.getType()
+            val loadMacMetadata =
+                shouldLoadMacShelfMetadata(
+                    runtimeTarget,
+                    pasteData.pasteState,
+                    isSearchWindowVisible,
+                    isCurrentItemVisible,
+                    pasteType,
+                )
+            // This branch only schedules work. No paths, representations or file trees are walked in render.
+            val macMetadata = if (loadMacMetadata) rememberMacShelfMetadata(pasteData) else null
+            val macSummary = macMetadata?.summary
             if (
                 !shouldComposeExpensiveSidePreview(
                     pasteType = pasteType,
@@ -68,6 +82,13 @@ fun PasteDataScope.SidePreviewView(
                 )
             ) {
                 DeferredSidePreviewView()
+            } else if (loadMacMetadata && macMetadata == null) {
+                ReportSidePasteAccessiblePreview("")
+                DeferredSidePreviewView()
+            } else if (loadMacMetadata && macSummary == null) {
+                MacShelfMetadataUnavailableView()
+            } else if (macSummary != null && shouldUseMacShelfContentPreview(runtimeTarget, macSummary)) {
+                MacShelfContentPreview(macSummary)
             } else {
                 when (pasteType) {
                     PasteType.TEXT_TYPE -> TextSidePreviewView()
@@ -103,7 +124,7 @@ private fun PasteDataScope.DeferredSidePreviewView() {
                 imageVector = MaterialSymbols.Rounded.Content_paste,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(0.22f),
-                tint = AppUIColors.searchSecondary.copy(alpha = 0.55f),
+                tint = contrastAwareAlpha(AppUIColors.searchSecondary, 0.55f, LocalSystemContrast.current),
             )
         }
     }

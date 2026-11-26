@@ -168,11 +168,13 @@ class DesktopFilesTypePlugin(
                         .joinToString(separator = "\n") { it.absolutePath }
                         .encodeToByteArray(),
                 )
-            map[DataFlavor.stringFlavor.toPasteDataFlavor()] =
-                fileList.joinToString(separator = "\n") { it.name }
+            map.putIfAbsent(
+                DataFlavor.stringFlavor.toPasteDataFlavor(),
+                fileList.joinToString(separator = "\n") { it.name },
+            )
 
             if (fileList.size == 1) {
-                map[URL_FLAVOR.toPasteDataFlavor()] = fileList[0].toURI().toURL()
+                map.putIfAbsent(URL_FLAVOR.toPasteDataFlavor(), fileList[0].toURI().toURL())
             }
         }
 

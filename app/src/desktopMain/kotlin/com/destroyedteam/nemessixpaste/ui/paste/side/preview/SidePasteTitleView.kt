@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -53,7 +54,10 @@ import com.destroyedteam.nemessixpaste.ui.base.PasteTooltipAreaView
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.LocalSidePasteCardSelected
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastSelectionTransformation
 import com.destroyedteam.nemessixpaste.utils.getDateUtils
 import kotlinx.coroutines.CoroutineScope
 import org.koin.compose.koinInject
@@ -161,23 +165,32 @@ fun PasteDataScope.SidePasteTitleView(
         listOfNotNull(kind, relativeLabel, pasteData.source?.takeIf(String::isNotBlank))
             .joinToString("  ·  ")
     val iconData = pasteData.getType().getIconData()
+    val contrast = LocalSystemContrast.current
+    val selectedContrast = contrast != null && LocalSidePasteCardSelected.current
+    val headerBackground = if (selectedContrast) contrast!!.highlight else Color.Transparent
+    val headerForeground = if (selectedContrast) contrast!!.highlightText else AppUIColors.searchOnSurface
 
     Row(
-        modifier = modifier.height(headerHeight).padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier =
+            modifier
+                .height(
+                    headerHeight,
+                ).background(headerBackground)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier =
                 Modifier
                     .size(32.dp)
-                    .background(iconData.bgColor, RoundedCornerShape(9.dp)),
+                    .background(if (selectedContrast) headerBackground else iconData.bgColor, RoundedCornerShape(9.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = iconData.imageVector,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = iconData.color,
+                tint = if (selectedContrast) headerForeground else iconData.color,
             )
         }
 
@@ -211,7 +224,7 @@ fun PasteDataScope.SidePasteTitleView(
                                 .focusProperties { canFocus = false }
                                 .clickable(enabled = pasteItem != null) { isEditing = true },
                         text = editedTextValue.text,
-                        color = AppUIColors.searchOnSurface,
+                        color = headerForeground,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = 18.sp,
@@ -223,7 +236,7 @@ fun PasteDataScope.SidePasteTitleView(
                 Text(
                     modifier = Modifier.fillMaxWidth().height(16.dp),
                     text = subtitle,
-                    color = AppUIColors.searchSecondary,
+                    color = if (selectedContrast) headerForeground else AppUIColors.searchSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Normal,
                     lineHeight = 14.sp,
@@ -251,13 +264,14 @@ private fun PasteDataScope.EditableSidePasteTitle(
     copywriter: GlobalCopywriter,
 ) {
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
+    val contrast = LocalSystemContrast.current
     val onBackground = AppUIColors.searchOnSurface
     var hadFocus by remember(pasteData.id) { mutableStateOf(false) }
     val customTextSelectionColors =
-        remember(onBackground) {
+        remember(onBackground, contrast) {
             TextSelectionColors(
-                handleColor = onBackground,
-                backgroundColor = onBackground.copy(alpha = 0.3f),
+                handleColor = contrast?.highlight ?: onBackground,
+                backgroundColor = contrast?.highlight ?: onBackground.copy(alpha = 0.3f),
             )
         }
     val committer =
@@ -302,9 +316,11 @@ private fun PasteDataScope.EditableSidePasteTitle(
     CompositionLocalProvider(LocalTextSelectionColors provides customTextSelectionColors) {
         BasicTextField(
             value = editedTextValue,
+            visualTransformation = contrastSelectionTransformation(editedTextValue.selection, contrast),
             onValueChange = onEditedTextValueChange,
             modifier =
                 modifier
+                    .then(if (contrast != null) Modifier.background(contrast.window) else Modifier)
                     .focusRequester(focusRequester)
                     .onFocusChanged { state ->
                         if (state.isFocused) {

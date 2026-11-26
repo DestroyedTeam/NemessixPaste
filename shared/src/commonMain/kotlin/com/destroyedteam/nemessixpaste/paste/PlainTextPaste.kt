@@ -1,13 +1,31 @@
 package com.destroyedteam.nemessixpaste.paste
 
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
 import com.destroyedteam.nemessixpaste.paste.item.PasteHtml
+import com.destroyedteam.nemessixpaste.paste.item.PasteRtf
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.paste.item.PasteUrl
 import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
 
-fun PasteData.supportsPlainTextPaste(): Boolean =
-    pasteState == PasteState.LOADED && (getType().isUrl() || getType().isHtml())
+/** Cheap menu predicate: never parse HTML, read files, run OCR or query another application here. */
+fun PasteData.supportsPlainTextPaste(): Boolean {
+    if (pasteState != PasteState.LOADED) return false
+    val primary = pasteAppearItem ?: return false
+    if (primary.getPasteType() != getType()) return false
+    return when (primary) {
+        is PasteUrl -> primary.url.isNotEmpty()
+        is PasteText -> primary.text.isNotEmpty()
+        is PasteHtml -> true // Empty HTML still fails closed during actual preparation.
+        is PasteRtf, is PasteFiles ->
+            getPasteAppearItems().any {
+                (it is PasteText && it.text.isNotEmpty()) ||
+                    (it is PasteUrl && it.url.isNotEmpty()) ||
+                    it is PasteHtml
+            }
+        else -> false
+    }
+}
 
 /**
  * An ephemeral clipboard payload, never a replacement for the stored history item. Retaining the
@@ -17,14 +35,22 @@ fun PasteData.supportsPlainTextPaste(): Boolean =
 fun PasteData.asPlainTextPaste(): PasteData? {
     if (!supportsPlainTextPaste()) return null
     val items = getPasteAppearItems()
+    val capturedText = items.filterIsInstance<PasteText>().firstOrNull { it.text.isNotEmpty() }?.text
+
+    fun htmlFallback(): String? =
+        items.filterIsInstance<PasteHtml>().firstOrNull()?.html?.let {
+            getHtmlUtils().getPlainTextForPaste(it)
+        }
     val text =
-        when (getType()) {
-            PasteType.URL_TYPE -> items.filterIsInstance<PasteUrl>().firstOrNull()?.url
-            PasteType.HTML_TYPE ->
-                items.filterIsInstance<PasteText>().firstOrNull { it.text.isNotEmpty() }?.text
-                    ?: items.filterIsInstance<PasteHtml>().firstOrNull()?.html?.let {
-                        getHtmlUtils().getPlainTextForPaste(it)
-                    }
+        when (val primary = pasteAppearItem) {
+            is PasteUrl -> primary.url
+            is PasteText -> primary.text
+            is PasteHtml -> capturedText ?: htmlFallback()
+            // These are explicitly supplied text representations, never fabricated file names,
+            // RTF control words or automatic OCR. Distinct text alternatives are not concatenated:
+            // legacy history does not retain the provenance required to infer their order.
+            is PasteRtf, is PasteFiles ->
+                capturedText ?: items.filterIsInstance<PasteUrl>().firstOrNull()?.url ?: htmlFallback()
             else -> null
         } ?: return null
     // Whitespace-only text is meaningful; do not trim, normalize or use preview/search content.

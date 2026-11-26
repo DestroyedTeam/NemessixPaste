@@ -161,6 +161,7 @@ abstract class DesktopAppWindowManager(
         }
 
     fun showBubbleWindow(pasteId: Long) {
+        if (!canHandleUserInteraction()) return
         _bubbleWindowInfo.value = BubbleWindowInfo(show = true, pasteId = pasteId)
     }
 
@@ -176,6 +177,9 @@ abstract class DesktopAppWindowManager(
 
     abstract fun stopWindowService()
 
+    /** A locked/disconnected desktop must not queue activation or paste for a later unlock. */
+    open fun canHandleUserInteraction(): Boolean = true
+
     fun getCurrentMainWindowInfo(): WindowInfo = _mainWindowInfo.value
 
     fun getCurrentSearchWindowInfo(): WindowInfo = _searchWindowInfo.value
@@ -190,11 +194,13 @@ abstract class DesktopAppWindowManager(
     var managementReopenHandler: ((WindowTrigger) -> Unit)? = null
 
     fun requestManagementWindow(windowTrigger: WindowTrigger) {
+        if (!canHandleUserInteraction()) return
         val reopen = managementReopenHandler
         if (reopen == null) showMainWindow(windowTrigger) else reopen(windowTrigger)
     }
 
     fun showMainWindow(windowTrigger: WindowTrigger) {
+        if (!canHandleUserInteraction()) return
         // Navigation has been applied by the management actor for named/reopen requests.
         // Presentation never resets geometry or restores a legacy route-specific window size.
         _mainWindowInfo.update { current ->
@@ -205,6 +211,7 @@ abstract class DesktopAppWindowManager(
             )
         }
         mainCoroutineDispatcher.launch {
+            if (!canHandleUserInteraction()) return@launch
             // AWT-level bring-to-front handles the already-visible case via the JVM's
             // platform window APIs; focusMainWindow then runs the platform-specific
             // aggressive activation (handles tray-menu focus race / app activation policy).
@@ -232,6 +239,12 @@ abstract class DesktopAppWindowManager(
     fun hideSearchWindow() {
         hideBubbleWindow()
         _searchWindowInfo.value = _searchWindowInfo.value.copy(show = false)
+    }
+
+    internal fun hideSearchWindowIfPresentation(presentationId: Long) {
+        _searchWindowInfo.update { current ->
+            if (current.presentationId == presentationId) current.copy(show = false) else current
+        }
     }
 
     /**
@@ -271,6 +284,7 @@ abstract class DesktopAppWindowManager(
         windowTrigger: WindowTrigger,
         saveCurrentActiveAppInfo: () -> Unit,
     ) {
+        if (!canHandleUserInteraction()) return
         val currentShow = _searchWindowInfo.value.show
         if (currentShow) {
             // Invoking the same shortcut again is an explicit dismissal. Restore the
@@ -290,6 +304,7 @@ abstract class DesktopAppWindowManager(
     }
 
     fun showSearchWindow(windowTrigger: WindowTrigger) {
+        if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
         _searchWindowInfo.update { current ->
             current.copy(
@@ -306,6 +321,7 @@ abstract class DesktopAppWindowManager(
     }
 
     fun showSearchWindowPreview() {
+        if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
         _searchWindowInfo.update { current ->
             current.copy(
@@ -332,7 +348,7 @@ abstract class DesktopAppWindowManager(
     /**
      * Requests platform focus for the recall shelf and reports whether content
      * focus may be requested. macOS and Linux wait for native confirmation;
-     * Windows preserves its dispatched-focus behavior.
+     * Windows also requires the native foreground and AWT keyboard owner to agree.
      */
     abstract suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean
 
@@ -343,6 +359,24 @@ abstract class DesktopAppWindowManager(
     abstract fun getCurrentActiveAppName(): String?
 
     abstract fun getRunningAppNames(): List<String>
+
+    // Factories are called at action submission, before the UI queues work. Platforms may freeze
+    // destination/presentation here without moving production or native IO to the event thread.
+    open fun createMainPasteAction(preparePaste: suspend (PasteboardCommit) -> Boolean): suspend () -> Unit =
+        {
+            hideMainWindowAndPaste { preparePaste(PasteboardCommit.IMMEDIATE) }
+        }
+
+    open fun createSearchPasteAction(
+        size: Int,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    ): suspend () -> Unit = { hideSearchWindowAndPaste(size, preparePaste) }
+
+    internal fun hideMainWindowIfPresentation(presentationId: Long) {
+        _mainWindowInfo.update { current ->
+            if (current.presentationId == presentationId) current.copy(show = false) else current
+        }
+    }
 
     abstract suspend fun hideMainWindowAndPaste(preparePaste: suspend () -> Boolean = { false })
 

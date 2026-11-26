@@ -6,6 +6,7 @@ import com.destroyedteam.nemessixpaste.utils.namedScope
 import com.sun.jna.Function
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
+import com.sun.jna.WString
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinDef.LPARAM
 import com.sun.jna.platform.win32.WinDef.WPARAM
@@ -86,7 +87,7 @@ class WindowsLazyClipboard : AutoCloseable {
 
                 user32.SetWindowLongPtr(hwnd, User32.GWL_WNDPROC, wndProc)
 
-                nemessixPasteFormatId = user32.RegisterClipboardFormatA("NemessixPaste")
+                nemessixPasteFormatId = user32.RegisterClipboardFormatW(WString("NemessixPaste"))
                 logger.info { "Registered NemessixPaste clipboard format: $nemessixPasteFormatId" }
 
                 ready.complete(Unit)

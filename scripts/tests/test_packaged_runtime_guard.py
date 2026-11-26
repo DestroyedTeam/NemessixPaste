@@ -34,6 +34,24 @@ class PackagedRuntimeGuardTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.verify_identity(config)
 
+    def test_double_translated_windows_newlines_fail_before_identity_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "NemessixPaste.cfg"
+            config.write_bytes(b"[JavaOptions]\r\r\njava-options=-DappEnv=PRODUCTION\r\r\n")
+            with self.assertRaisesRegex(ValueError, "CRCRLF"):
+                guard.verify_identity(config)
+
+    def test_separate_and_combined_module_options_with_valid_newlines_are_allowed(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "NemessixPaste.cfg"
+                config.write_bytes(newline.join([
+                    "[JavaOptions]", "java-options=-DappEnv=PRODUCTION",
+                    "java-options=--add-opens", "java-options=java.desktop/sun.awt=ALL-UNNAMED",
+                    "java-options=--add-opens=java.desktop/java.awt.peer=ALL-UNNAMED",
+                ]).encode())
+                self.assertEqual("PRODUCTION", guard.verify_identity(config))
+
     def test_stale_pid_never_invokes_the_cli(self):
         with patch.object(guard, "endpoint_pid", return_value=99), patch.object(guard.subprocess, "run") as run:
             self.assertFalse(guard.ready_for_pid("cli", "data", 42))
