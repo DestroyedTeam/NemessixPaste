@@ -49,7 +49,7 @@ class WinAppWindowManager(
     val mainHWND: HWND?
         get() {
             if (_cachedMainHWND == null) {
-                _cachedMainHWND = WindowsFocusUtils.findPasteWindow(mainWindowTitle)
+                _cachedMainHWND = WindowsFocusUtils.findPasteWindow(mainWindowTitle, hideFromTaskbar = false)
             }
             return _cachedMainHWND
         }

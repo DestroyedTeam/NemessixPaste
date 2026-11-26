@@ -191,18 +191,23 @@ object WindowsFocusUtils {
         return complete
     }
 
-    fun findPasteWindow(windowTitle: String): HWND? =
+    fun findPasteWindow(
+        windowTitle: String,
+        hideFromTaskbar: Boolean = true,
+    ): HWND? =
         user32.FindWindow(null, windowTitle)?.also { hwnd ->
-            // Set the window icon not to be displayed on the taskbar
-            val style =
-                user32.GetWindowLong(
+            if (hideFromTaskbar) {
+                // Keep ephemeral recall/bubble surfaces off the taskbar and Alt+Tab.
+                val style =
+                    user32.GetWindowLong(
+                        hwnd,
+                        WinUser.GWL_EXSTYLE,
+                    )
+                user32.SetWindowLong(
                     hwnd,
                     WinUser.GWL_EXSTYLE,
+                    style or 0x00000080,
                 )
-            user32.SetWindowLong(
-                hwnd,
-                WinUser.GWL_EXSTYLE,
-                style or 0x00000080,
-            )
+            }
         }
 }

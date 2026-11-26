@@ -21,7 +21,7 @@ import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
-import com.destroyedteam.nemessixpaste.platform.windows.api.Dwmapi
+import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.SearchWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -36,10 +36,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
-import com.sun.jna.Memory
-import com.sun.jna.Native
 import com.sun.jna.Pointer
-import com.sun.jna.platform.win32.WinDef
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -71,6 +68,7 @@ fun SearchWindow(windowIcon: Painter?) {
     val resolvedRequestFingerprint by pasteSearchViewModel.resolvedRequestFingerprint.collectAsState()
 
     val isMac = remember { platform.isMacos() }
+    val isWindows = remember { platform.isWindows() }
     val macPasteDecisionController = if (isMac) koinInject<MacShelfPasteDecisionController>() else null
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
     val macAppWindowManager =
@@ -308,9 +306,11 @@ fun SearchWindow(windowIcon: Painter?) {
         icon = windowIcon,
         alwaysOnTop = true,
         undecorated = true,
-        // Alpha is needed for the outer rounded corners on every platform. Windows/Linux
-        // still paint a solid shelf inside that outline; this does not enable a blur effect.
-        transparent = true,
+        // macOS needs alpha for AppKit NSVisualEffectView; Linux uses alpha for top-rounded
+        // shelf corners. Windows stays opaque and uses native DWM rounded corners (DWMWCP_ROUND),
+        // because WS_EX_LAYERED transparent ComposeWindows render completely invisible on Skiko
+        // OpenGL/software fallback on Windows.
+        transparent = !isWindows,
         resizable = false,
         // During an appearance preview the window must not steal focus from the
         // settings window (AWT setVisible would otherwise auto-request focus)
@@ -325,7 +325,8 @@ fun SearchWindow(windowIcon: Painter?) {
         } else {
             NonMacShelfWindowShapeEffect(
                 window = this.window,
-                isWindows = platform.isWindows(),
+                isWindows = isWindows,
+                isDark = isCurrentThemeDark,
                 refreshKey = searchWindowInfo.show,
             )
         }
@@ -606,14 +607,19 @@ fun MacNativeShelfMaterialEffect(
 private fun NonMacShelfWindowShapeEffect(
     window: ComposeWindow,
     isWindows: Boolean,
+    isDark: Boolean,
     refreshKey: Boolean,
 ) {
     val target = if (isWindows) "windows" else "linux-generic"
     val topRadiusDp = SearchShelfShapes.windowCornerRadius(target).value.toDouble()
 
-    LaunchedEffect(window, isWindows, refreshKey) {
+    LaunchedEffect(window, isWindows, isDark, refreshKey) {
         snapshotFlow { window.isDisplayable }
             .first { it }
+        if (isWindows) {
+            applyWindowsDwmWindowChrome(window, isDark = isDark)
+            return@LaunchedEffect
+        }
         val device =
             runCatching {
                 window.graphicsConfiguration?.device
@@ -624,18 +630,6 @@ private fun NonMacShelfWindowShapeEffect(
         if (supportsTranslucent) {
             runCatching { window.background = java.awt.Color(0, 0, 0, 0) }
         }
-        if (isWindows) {
-            runCatching {
-                val hwnd = WinDef.HWND(Native.getWindowPointer(window))
-                val cornerPreference = Memory(4).apply { setInt(0, Dwmapi.DWMWCP_ROUND) }
-                Dwmapi.INSTANCE.DwmSetWindowAttribute(
-                    hwnd,
-                    Dwmapi.DWMWA_WINDOW_CORNER_PREFERENCE,
-                    cornerPreference,
-                    4,
-                )
-            }
-        }
         if (!supportsTranslucent &&
             device?.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT) == true
         ) {
@@ -643,22 +637,24 @@ private fun NonMacShelfWindowShapeEffect(
         }
     }
 
-    DisposableEffect(window, isWindows) {
-        val listener =
-            object : ComponentAdapter() {
-                override fun componentResized(e: ComponentEvent?) {
-                    val device = window.graphicsConfiguration?.device ?: return
-                    val supportsTranslucent =
-                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)
-                    if (!supportsTranslucent &&
-                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)
-                    ) {
-                        applyTopRoundedWindowShape(window, topRadiusDp)
+    if (!isWindows) {
+        DisposableEffect(window) {
+            val listener =
+                object : ComponentAdapter() {
+                    override fun componentResized(e: ComponentEvent?) {
+                        val device = window.graphicsConfiguration?.device ?: return
+                        val supportsTranslucent =
+                            device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)
+                        if (!supportsTranslucent &&
+                            device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)
+                        ) {
+                            applyTopRoundedWindowShape(window, topRadiusDp)
+                        }
                     }
                 }
-            }
-        window.addComponentListener(listener)
-        onDispose { window.removeComponentListener(listener) }
+            window.addComponentListener(listener)
+            onDispose { window.removeComponentListener(listener) }
+        }
     }
 }
 

@@ -16,12 +16,12 @@ object SearchShelfShapes {
     /**
      * Platform-adapted top corner radius for the bottom-docked recall shelf.
      * Every desktop OS keeps rounded top corners matching its native chrome
-     * language (macOS 22dp, Windows 12dp, Linux 16dp) and never drops to 0dp.
+     * language (macOS 22dp, Windows 11 DWM 8dp, Linux 16dp) and never drops to 0dp.
      */
     fun windowCornerRadius(target: String): Dp =
         when (target) {
             "macos" -> 22.dp
-            "windows" -> 12.dp
+            "windows" -> 8.dp
             else -> 16.dp
         }
 

@@ -40,7 +40,7 @@ class SearchShelfTokensTest {
         val cases =
             listOf(
                 "macos" to 22f,
-                "windows" to 12f,
+                "windows" to 8f,
                 "linux-generic" to 16f,
             )
         for ((target, expectedTop) in cases) {

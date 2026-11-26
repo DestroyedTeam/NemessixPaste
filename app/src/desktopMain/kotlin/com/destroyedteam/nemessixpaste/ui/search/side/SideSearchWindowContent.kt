@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -50,6 +51,7 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.paste.side.SidePasteboardContentView
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -148,21 +150,33 @@ internal fun SideSearchWindowContent(
         typography = shelfTypography,
         shapes = parentShapes,
     ) {
+        val isWindows = runtimeTarget == "windows"
+        val isHighContrast = LocalSystemContrast.current != null
         val windowShape = remember(runtimeTarget) { SearchShelfShapes.windowForTarget(runtimeTarget) }
+        val windowsChromeShape =
+            remember {
+                RoundedCornerShape(SearchShelfShapes.windowCornerRadius("windows"))
+            }
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .clip(windowShape)
+                    // Windows uses an opaque window clipped natively by DWM (DWMWCP_ROUND = 8dp);
+                    // painting full-bleed avoids exposing unclipped AWT corner pixels, while DWM
+                    // supplies the native 1px border in Light/Dark and Compose adds a matching 8dp
+                    // border in Windows High Contrast mode.
+                    .then(if (isWindows) Modifier else Modifier.clip(windowShape))
                     // macOS owns the single structural material layer in AppKit. Keeping the
                     // Compose foundation transparent lets that material (or its opaque Reduce
                     // Transparency fallback) remain visible without stacking a second blur.
                     .background(if (isMacos) Color.Transparent else AppUIColors.searchShelfBackground)
                     .then(
-                        if (isMacos) {
-                            Modifier
-                        } else {
-                            Modifier.border(1.dp, AppUIColors.searchDivider, windowShape)
+                        when {
+                            isMacos -> Modifier
+                            isWindows && isHighContrast ->
+                                Modifier.border(1.dp, AppUIColors.searchDivider, windowsChromeShape)
+                            isWindows -> Modifier
+                            else -> Modifier.border(1.dp, AppUIColors.searchDivider, windowShape)
                         },
                     ).testTag(shelfRuntimeTag("surface", runtimeTarget))
                     .onPointerEvent(PointerEventType.Enter, PointerEventPass.Initial) { syncPointerModifiers(it) }
