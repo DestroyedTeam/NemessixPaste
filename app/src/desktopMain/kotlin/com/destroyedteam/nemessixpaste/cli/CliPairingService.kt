@@ -246,9 +246,15 @@ class CliPairingService(
                     "Device is already paired.",
                 )
 
-            nearby != null -> syncManager.updateSyncInfo(nearby)
+            nearby != null -> {
+                syncManager.ignoreVerify(appInstanceId)
+                syncManager.updateSyncInfo(nearby)
+            }
 
-            existing != null -> syncManager.refresh(listOf(appInstanceId))
+            existing != null -> {
+                syncManager.ignoreVerify(appInstanceId)
+                syncManager.refresh(listOf(appInstanceId))
+            }
 
             else ->
                 return InitiateOutcome.DeviceNotFound(
@@ -273,6 +279,13 @@ class CliPairingService(
                         "check it in the NemessixPaste app and retry.",
                 )
         }
+
+        // Re-apply after awaitPairableState in case realTimeSyncRuntimeInfos pruned
+        // ignoreVerifySet before the newly persisted row arrived: CLI owns this
+        // verification flow, so suppress the desktop modal TrustDeviceDialog before
+        // resolving V3_PIN (otherwise PairingV3TrustDeviceDialog mounts and sends a
+        // competing PairingIntentV3 that cancels this CLI session on the peer).
+        syncManager.ignoreVerify(appInstanceId)
 
         val credentialType =
             when (val result = syncManager.refreshPairingCredentialType(appInstanceId)) {

@@ -88,6 +88,7 @@ class CliPairingServiceTest {
         val syncManager =
             mockk<SyncManager> {
                 every { realTimeSyncRuntimeInfos } returns runtimeInfos
+                every { ignoreVerify(any()) } just Runs
                 every { updateSyncInfo(any()) } just Runs
                 every { refresh(any(), any()) } just Runs
                 every { exchangeKeysForPairing(any()) } just Runs
@@ -923,6 +924,36 @@ class CliPairingServiceTest {
             assertTrue(fixture.service.cancel(session.sessionId))
 
             verify(exactly = 1) { fixture.pairingV3UiController.cancelDetached("v3-session") }
+        }
+
+    @Test
+    fun `initiate suppresses desktop TrustDeviceDialog before resolving v3 pairing`() =
+        runTest {
+            val fixture = Fixture(localPairingVersion = 3)
+            fixture.nearbySyncInfos.value = listOf(syncInfo(pairingVersion = 3))
+            every { fixture.syncManager.updateSyncInfo(any()) } answers {
+                fixture.runtimeInfos.value = listOf(runtimeInfo(SyncState.UNVERIFIED))
+            }
+            coEvery { fixture.syncManager.refreshPairingCredentialType(PEER_ID) } returns
+                PairingCredentialRefreshResult.Resolved(PairingCredentialType.V3_PIN)
+            coEvery { fixture.pairingV3UiController.startPairing(PEER_ID) } returns
+                PairingV3UiResult.SessionReady(
+                    sessionId = "v3-session",
+                    tokenGeneration = 1L,
+                    pinExpiresAt = 456L,
+                    peerKeyFingerprintDisplay = "AB:CD",
+                )
+
+            val outcome = fixture.service.initiate(PEER_ID)
+
+            assertIs<CliPairingService.InitiateOutcome.Started>(outcome)
+            io.mockk.coVerifyOrder {
+                fixture.syncManager.ignoreVerify(PEER_ID)
+                fixture.syncManager.updateSyncInfo(any())
+                fixture.syncManager.ignoreVerify(PEER_ID)
+                fixture.syncManager.refreshPairingCredentialType(PEER_ID)
+                fixture.pairingV3UiController.startPairing(PEER_ID)
+            }
         }
 
     // endregion

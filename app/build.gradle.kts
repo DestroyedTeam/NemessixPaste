@@ -655,6 +655,12 @@ compose.desktop {
                 windows {
                     targetFormats(TargetFormat.Msi)
                     iconFile.set(layout.projectDirectory.file("src/desktopMain/resources/branding/NemessixPaste.ico"))
+                    menu = true
+                    menuGroup = "NemessixPaste"
+                    shortcut = true
+                    dirChooser = true
+                    perUserInstall = true
+                    upgradeUuid = "8d3e4f9a-6b2c-51e7-9a40-3c8f1d7e2b65"
 
                     val architecture = System.getProperty("os.arch")
 

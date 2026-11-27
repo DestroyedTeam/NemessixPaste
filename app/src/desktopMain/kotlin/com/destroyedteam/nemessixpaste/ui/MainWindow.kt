@@ -29,6 +29,7 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.MainWindowContext
+import com.destroyedteam.nemessixpaste.ui.base.RecallBrandMark
 import com.destroyedteam.nemessixpaste.ui.management.*
 import com.destroyedteam.nemessixpaste.ui.settings.GrantAccessibilityDialog
 import com.destroyedteam.nemessixpaste.ui.settings.InstallCliDialog
@@ -114,54 +115,24 @@ fun MainWindow(windowIcon: Painter?) {
                 val palette = LocalManagementPalette.current
                 Column(Modifier.fillMaxSize().background(palette.window).testTag("management.window")) {
                     val title: @Composable () -> Unit = {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(if (isMac) 52.dp else 46.dp)
-                                .testTag("management.titlebar"),
-                        ) {
-                            Text(
-                                windows.mainWindowTitle,
-                                Modifier
-                                    .align(if (isMac) Alignment.Center else Alignment.CenterStart)
-                                    .padding(start = if (isMac) 0.dp else 16.dp),
-                                color = palette.text,
-                                fontSize = 13.sp,
-                            )
-                            if (!isMac) {
-                                Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
-                                    ManagementWindowButton(
-                                        "minimize-management",
-                                        "minimize",
-                                        text.getText("management_minimize"),
-                                    ) {
-                                        info.state.isMinimized =
-                                            true
+                        ManagementWindowTitlebar(
+                            isMac = isMac,
+                            title = windows.mainWindowTitle,
+                            palette = palette,
+                            minimizeLabel = text.getText("management_minimize"),
+                            maximizeLabel = text.getText("management_maximize"),
+                            hideLabel = text.getText("hide_window"),
+                            onMinimize = { info.state.isMinimized = true },
+                            onToggleZoom = {
+                                info.state.placement =
+                                    if (info.state.placement == WindowPlacement.Maximized) {
+                                        WindowPlacement.Floating
+                                    } else {
+                                        WindowPlacement.Maximized
                                     }
-                                    ManagementWindowButton(
-                                        "zoom-management",
-                                        "maximize",
-                                        text.getText("management_maximize"),
-                                    ) {
-                                        info.state.placement =
-                                            if (info.state.placement ==
-                                                WindowPlacement.Maximized
-                                            ) {
-                                                WindowPlacement.Floating
-                                            } else {
-                                                WindowPlacement.Maximized
-                                            }
-                                    }
-                                    ManagementWindowButton(
-                                        "hide-management",
-                                        "close",
-                                        text.getText("hide_window"),
-                                        windows::hideMainWindow,
-                                    )
-                                }
-                            }
-                            HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = palette.border)
-                        }
+                            },
+                            onHide = windows::hideMainWindow,
+                        )
                     }
                     if (isMac) {
                         title()
@@ -193,6 +164,73 @@ fun MainWindow(windowIcon: Painter?) {
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ManagementWindowTitlebar(
+    isMac: Boolean,
+    title: String,
+    palette: ManagementPalette,
+    minimizeLabel: String,
+    maximizeLabel: String,
+    hideLabel: String,
+    onMinimize: () -> Unit,
+    onToggleZoom: () -> Unit,
+    onHide: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(if (isMac) 52.dp else 46.dp)
+            .testTag("management.titlebar"),
+    ) {
+        if (isMac) {
+            Text(
+                title,
+                Modifier.align(Alignment.Center),
+                color = palette.text,
+                fontSize = 13.sp,
+            )
+        } else {
+            Row(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RecallBrandMark(Modifier.size(20.dp))
+                Text(
+                    title,
+                    color = palette.text,
+                    fontSize = 13.sp,
+                )
+            }
+        }
+        if (!isMac) {
+            Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
+                ManagementWindowButton(
+                    "minimize-management",
+                    "minimize",
+                    minimizeLabel,
+                    onMinimize,
+                )
+                ManagementWindowButton(
+                    "zoom-management",
+                    "maximize",
+                    maximizeLabel,
+                    onToggleZoom,
+                )
+                ManagementWindowButton(
+                    "hide-management",
+                    "close",
+                    hideLabel,
+                    onHide,
+                )
+            }
+        }
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = palette.border)
     }
 }
 
