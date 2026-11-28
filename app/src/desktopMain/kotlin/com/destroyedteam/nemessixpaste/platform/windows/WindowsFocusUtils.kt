@@ -180,7 +180,10 @@ object WindowsFocusUtils {
 
         val pressed = user32.SendInput(DWORD(inputs.size.toLong()), inputs, inputs[0].size()).toInt()
 
+        // Release chord keys in reverse order (primary key before modifier) so the
+        // foreground target never observes a stray primary key-up after Ctrl lifts.
         for (i in keyCodes.indices) {
+            inputs[i].input.ki.wVk = WORD(keyCodes[keyCodes.lastIndex - i].toLong())
             inputs[i].input.ki.dwFlags = DWORD(2) // keyup
         }
 

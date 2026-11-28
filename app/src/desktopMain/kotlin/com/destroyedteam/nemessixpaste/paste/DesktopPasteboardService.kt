@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.paste
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.SyncManager
@@ -19,6 +20,7 @@ fun getDesktopPasteboardService(
     soundService: SoundService,
     sourceExclusionService: DesktopSourceExclusionService,
     syncManager: SyncManager,
+    userDataPathProvider: UserDataPathProvider,
 ): AbstractPasteboardService =
     if (platform.isMacos()) {
         MacosPasteboardService(
@@ -45,6 +47,7 @@ fun getDesktopPasteboardService(
             platform,
             soundService,
             sourceExclusionService,
+            userDataPathProvider,
         )
     } else if (platform.isLinux()) {
         LinuxPasteboardService(

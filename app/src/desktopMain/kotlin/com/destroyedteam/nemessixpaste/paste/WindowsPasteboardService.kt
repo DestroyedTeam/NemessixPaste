@@ -4,13 +4,18 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.item.ImagesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteHtml
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
+import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.windows.WINDOWS_MAX_NATIVE_PNG_BYTES
 import com.destroyedteam.nemessixpaste.platform.windows.WindowClipboard
 import com.destroyedteam.nemessixpaste.platform.windows.WindowsPastePublication
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
+import com.destroyedteam.nemessixpaste.platform.windows.isValidPngPayload
 import com.destroyedteam.nemessixpaste.platform.windows.tagWindowsClipboardWrite
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.utils.cpuDispatcher
@@ -44,6 +49,7 @@ class WindowsPasteboardService(
     private val platform: Platform,
     override val soundService: SoundService,
     override val sourceExclusionService: DesktopSourceExclusionService,
+    private val userDataPathProvider: UserDataPathProvider,
 ) : AbstractPasteboardService(),
     User32.WNDPROC {
     override val logger: KLogger = KotlinLogging.logger {}
@@ -302,6 +308,7 @@ class WindowsPasteboardService(
     ) {
         val unicodeText = (pasteItem as? PasteText)?.text
         val html = (pasteItem as? PasteHtml)?.html
+        val pngBytes = resolveSinglePngBytes(pasteItem)
         val legacyText =
             if (desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility) {
                 unicodeText
@@ -320,6 +327,7 @@ class WindowsPasteboardService(
             unicodeText = unicodeText,
             html = html,
             ansiText = legacyText,
+            pngBytes = pngBytes,
         )
     }
 
@@ -330,6 +338,7 @@ class WindowsPasteboardService(
         val pasteAppearItems = pasteData.getPasteAppearItems()
         val text = (pasteAppearItems.firstOrNull { it is PasteText } as? PasteText)?.text
         val html = (pasteAppearItems.firstOrNull { it is PasteHtml } as? PasteHtml)?.html
+        val pngBytes = resolveSinglePngBytes(pasteAppearItems.firstOrNull { it is ImagesPasteItem })
         val ansiText = text.takeIf { desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility }
         val expectedOwnershipNonce = prepareWindowsWrite(transferable)
 
@@ -343,7 +352,22 @@ class WindowsPasteboardService(
             unicodeText = text,
             html = html,
             ansiText = ansiText,
+            pngBytes = pngBytes,
         )
+    }
+
+    private fun resolveSinglePngBytes(pasteItem: PasteItem?): ByteArray? {
+        val imagesItem = pasteItem as? ImagesPasteItem ?: return null
+        val file =
+            imagesItem
+                .getFilePaths(userDataPathProvider)
+                .singleOrNull()
+                ?.toFile()
+                ?: return null
+        if (!file.isFile || !file.extension.equals("png", ignoreCase = true)) return null
+        val size = file.length()
+        if (size <= 0L || size > WINDOWS_MAX_NATIVE_PNG_BYTES) return null
+        return runCatching { file.readBytes() }.getOrNull()?.takeIf(::isValidPngPayload)
     }
 
     private fun prepareWindowsWrite(transferable: DesktopWriteTransferable): ByteArray? =

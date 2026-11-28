@@ -18,8 +18,8 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
 | Artifact | Size (Bytes) | SHA-256 Digest |
 | :--- | ---: | :--- |
 | `NemessixPaste.exe` | `443,392` | `66879fee42357e675840a6d7a9ca245a0113bc60ba8ba893d950fa25fa1a03ff` |
-| `app-desktop-0.0.1-b8cdcba7f9b9b447a1a12769eec4e7.jar` | `9,781,529` | `8dc9f984c5dbc3443e7d073956ad33998ddeeeb5de26527823cb467c605b4818` |
-| `NemessixPaste-0.0.1.msi` | `230,037,738` | `9fc759ebfb1e7659cdcd9f82ce9798f4d362223e0ea9f22469a10bd6fdd0d888` |
+| `app-desktop-0.0.1-ce34b51593ffc9885fdc847cf95a9e2.jar` | `9,784,924` | `314014ea0d5a3971f6e6a590bfcdf7dc40f1c821f8e9435551467100fa077766` |
+| `NemessixPaste-0.0.1.msi` | `230,041,834` | `752b8b74132b960e1feaed8e160b39bd0288d9d7ef86945559832c254033eb9e` |
 
 ---
 
@@ -41,6 +41,14 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
    - *Symptom*: Initiating SPAKE2 v3 pairing via CLI (`/cli/pair/initiate`) while `MainWindow` was visible on screen caused `syncManager.updateSyncInfo(nearby)` to emit an `UNVERIFIED` runtime record into `NemessixPasteMainWindowContent`, which automatically mounted `PairingV3TrustDeviceDialog` and sent a second `PairingIntentV3` ~480 ms later—cancelling the CLI's in-flight v3 session on the acceptor (`PAIRING_CANCELLED`).
    - *Fix*: Called `syncManager.ignoreVerify(appInstanceId)` inside `CliPairingService.initiateLocked` before persisting/refreshing the peer and again immediately before resolving `PairingCredentialType.V3_PIN`, keeping CLI-initiated verification isolated from the desktop modal dialog while preserving explicit GUI verification (`syncManager.toVerify`).
    - Covered by `CliPairingServiceTest` (`initiate suppresses desktop TrustDeviceDialog before resolving v3 pairing`).
+6. **Real-Device Bug Fix #4 — Windows Native Lossless `"PNG"` Clipboard Capture & Replay + Reverse-Order Paste Key Release (`WindowClipboard.kt`, `WindowsClipboardPayloads.kt`, `WindowsPasteboardService.kt`, `WindowsFocusUtils.kt`)**:
+   - *Symptom (caught during macOS-to-Windows parity audit)*: Unlike macOS (`MacosNativeTransferable`), Windows previously captured and wrote images solely through AWT `CF_DIB`, discarding alpha transparency and altering original PNG bytes; `WindowsFocusUtils.paste` also released paste chord keys in press order rather than reverse order (primary key before modifier).
+   - *Fix*: Added native registered `"PNG"` clipboard capture in `WindowClipboard.withFidelitySnapshot` (skipped when `CF_HDROP` is present so file icons are never misclassified as standalone images; capped at 64 MiB), repeatable `image/png` stream exposure in `WindowsFidelityTransferable` (suppressing lossy AWT `CF_DIB` alternates when native PNG is present), nonce-guarded native `"PNG"` overlay in `WindowClipboard.supplementFidelityFormats` / `WindowsPasteboardService`, and reverse-order key release in `WindowsFocusUtils.paste`.
+   - Covered by `WindowsClipboardPayloadsTest` (including PNG signature validation and repeatable lossless `image/png` transfer reads).
+7. **Zero-Cost Open-Source Digital Signing & Build Provenance Standard (`doc/en/OpenSourceSigningPolicy.md`, `scripts/preview-package.py`, `.github/workflows/build-preview.yml`)**:
+   - Benchmarked against open-source desktop peers (`mihomo-party-org/clash-party` ships unsigned Windows/Linux installers with per-artifact `.sha256` checksums) and modern GitHub Sigstore/SLSA standards.
+   - Documented NemessixPaste's zero-cost OSS signing policy across macOS (certificate-free ad-hoc deep signing + `xattr -cr` guidance + optional `-PmacSigningIdentity`), Windows (unsigned `.msi` / `.zip` with optional future SignPath Foundation OSS HSM signing once public), and Linux (`.tar.gz` / `.deb`).
+   - Extended `scripts/preview-package.py` (`--installer <path>`) and `.github/workflows/build-preview.yml` to build Windows `.msi`, emit per-artifact `.sha256` + consolidated `SHA256SUMS-<tag>-<target>.txt` + `BUILD-INFO.json` manifest, and generate GitHub Artifact Build Provenance Attestations (`actions/attest-build-provenance@v2`).
 
 ---
 
@@ -89,6 +97,21 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
   - Launched installed `NemessixPaste.exe` under an isolated QA home and verified `nemessixpaste-cli.exe --json --no-start status` (`running: true`, `pasteboardListening: true`).
 - Executed clean uninstallation (`msiexec /x ... /qn` -> `ExitCode = 0`): verified Desktop shortcut, Start Menu folder, and `%LOCALAPPDATA%\NemessixPaste` were completely removed while the pre-existing `NemessixPaste (Preview).lnk` remained byte-for-byte intact (`SHA-256 = 3adc7f3a6bd4c29643c9ef4ef7978a70099df1c1709ec8da7100acd4bf145f69`).
 
+### 4.5 Mac-Issues-on-Windows Real-Device Parity Matrix (All Historical macOS Bug Classes)
+
+Every historical macOS clipboard/UI/sync regression tracked in `doc/zh/ClipboardReliability-20261019.md` and `codex/mac-clipboard-reliability` was audited and explicitly verified live on `win11-vm` via RWI (`0.4.0-m3a.7`) against the updated `app-desktop-0.0.1-ce34b51593ffc9885fdc847cf95a9e2.jar` build:
+
+| Historical macOS Bug Class | Live Windows 11 Verification & Evidence | Result |
+| :--- | :--- | :---: |
+| **1. Transparent RGBA PNG Fidelity & Double-Read at HiDPI** | Seeded a `128 × 128` RGBA PNG (`a0=0`, `a1=128`, `a2=255`, `10,111` bytes, `SHA-256 = 388a000ac58d4365670b34612c11bf47f901e51a069aebe4bfa71bd7e846fb96`) at `200%` DPI, overwrote the clipboard, and replayed it twice consecutively via `/cli/paste/{id}/copy`. Both rounds returned exact `bytes=10111`, identical SHA-256, `128 × 128`, and exact alpha channels (`a0=0`, `a1=128`, `a2=255`). | **PASS** |
+| **2. Full-Payload Dedup (`> 6.5s`) + Non-Merge on Different Alternates + URL Dedup** | After sleeping `6.5s` (`> 5s` image dedup window), re-copying identical UTF-8 text (`WIN_DEDUP_TEXT_6S_中文_🔍`), PNG, and URL reused existing IDs (`text_dedup_count=1`, `text_id_preserved=True`, `text_time_moved_forward=True`, `png_id_preserved=True`, `png_readable_after_dedup=True`, `url_dedup_count=1`). Copying the same PNG paired with distinct text alternates (`ALT_TEXT_ALPHA`, `ALT_TEXT_BETA`) created separate entries (`same_png_diff_html_not_merged_count=3`). | **PASS** |
+| **3. UTF-8 Chinese/Emoji `CF_HTML` (Zero NUL) & Plain-Text Fallback** | Seeded native UTF-8 `CF_HTML` (`<b>中文加粗_99</b> <i>🚀斜体_88</i> <code>\tval = 1  </code>`), replayed richly and read raw Win32 `"HTML Format"` (`cf_html_has_null=False`, UTF-8 tags intact), then RWI double-clicked Card 2 into plain-text-only `Notepad.exe` (`中文加粗_99 🚀斜体_88 \tval = 1  `). | **PASS** |
+| **4. Non-First Link Item RWI Native Double-Click** | Seeded `https://nemessix.example.invalid/dblclick?k=a%20b+c#anchor` at Card 2 behind a sentinel and executed RWI `computer.click` (`click_count=2`): pasted intact into `Notepad.exe` with query string, `%20`, `+`, and `#anchor` preserved. | **PASS** |
+| **5. Double-Read RTF Stream Exhaustion** | Copied RTF (`\b PARITY_RTF_BOLD_1`, `\i PARITY_RTF_ITALIC_2`), overwrote clipboard with a plain sentinel before each round, and pasted twice into WinForms `RichTextBox`: `RTF_DOUBLE pass1=True pass2=True`. | **PASS** |
+| **6. Special-Character `CF_HDROP` Multi-File Recall & Paste** | Copied `测试 #1 + literal%20file 🚀.txt` and `Sub Space & Copy (2).bin` via `CF_HDROP` and recalled/pasted into File Explorer: `f1Match=True f2Match=True leakedDesktop=False`. | **PASS** |
+| **7. `Shift`-Released-Outside Selection Reset & Zero Stuck Keys** | Held `VK_LSHIFT`, clicked Card 1 & Card 2, dismissed shelf with `Esc` while Shift remained held, released Shift outside, reopened shelf, and plain-clicked Card 3. RWI snapshot visually confirmed single selection on Card 3 (`3 / 26 · Rich Text`, single blue border/check) and `GetAsyncKeyState` confirmed `shift=False ctrl=False win=False v=False`. | **PASS** |
+| **8. Real Windows GUI Clipboard UTF-8/Emoji ↔ Mac E2EE Sync, `> 6.5s` Re-Copy Re-Sync & Restart Persistence** | Verified exact byte-for-byte UTF-8 + `CRLF` + tab + trailing spaces in both directions (`WIN_TO_MAC_GUI_E2EE_中文回传_🚀_2026\r\n第二行\tTab  ` via real Win32 GUI clipboard -> Mac; `MAC_TO_WIN_E2EE_双向验证_🔐_2026\r\nSecondLine\tOK  ` Mac -> Windows), verified `> 6.5s` re-copy on Windows re-synced to the top of Mac history (`RECOPY_6S_RESYNC_TO_MAC=True`), and verified history count (`8 -> 8`), paired device count (`1 -> 1`), UTF-8 entry, and exact SHA-256 PNG asset replay survived process termination and restart (`persisted_ok=True`). | **PASS** |
+
 ---
 
 ## 5. Automated Verification Gates
@@ -97,17 +120,18 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
   - `./gradlew ktlintFormat ktlintCheck` — **PASS**
   - `./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :app:createDistributable -PappEnv=PRODUCTION --no-daemon` — **PASS**
   - `python3 scripts/check-product-identity.py` — **PASS**
-  - `python3 -m unittest discover -s scripts/tests` (`29/29` tests) — **PASS**
+  - `bash .github/scripts/check-fork-release-isolation.sh` — **PASS**
+  - `python3 -m unittest discover -s scripts/tests` (`30/30` tests) — **PASS**
 - **Windows 11 VM Gates (`win11-vm`)**:
-  - `.\gradlew.bat ktlintCheck :app:desktopTest --tests "com.destroyedteam.nemessixpaste.app.Windows*" --tests "com.destroyedteam.nemessixpaste.ui.MainWindowTitlebarTest" --tests "com.destroyedteam.nemessixpaste.ui.base.RecallBrandMarkTest" --tests "com.destroyedteam.nemessixpaste.cli.CliPairingServiceTest" :app:createDistributable :app:packageMsi -PappEnv=PRODUCTION --no-daemon` — **PASS**
-  - `python.exe -m unittest discover -s scripts\tests` (`29/29` tests) — **PASS**
+  - `.\gradlew.bat ktlintCheck :app:desktopTest --tests "com.destroyedteam.nemessixpaste.app.Windows*" --tests "com.destroyedteam.nemessixpaste.platform.windows.*" --tests "com.destroyedteam.nemessixpaste.ui.MainWindowTitlebarTest" --tests "com.destroyedteam.nemessixpaste.ui.base.RecallBrandMarkTest" --tests "com.destroyedteam.nemessixpaste.cli.CliPairingServiceTest" :app:createDistributable :app:packageMsi -PappEnv=PRODUCTION --no-daemon` — **PASS**
+  - `python.exe -m unittest discover -s scripts\tests` (`30/30` tests) — **PASS**
   - `python.exe scripts\preview-package.py verify --target windows-x64` — **PASS**
-  - `python.exe scripts\preview-package.py smoke --target windows-x64` (`readySeconds: 8.735`, `rawTextCases: ["lf", "crlf", "mixed"]`, `rawTextRoundTrip: true`, `passed: true`) — **PASS**
+  - `python.exe scripts\preview-package.py smoke --target windows-x64` (`readySeconds: 6.547`, `rawTextCases: ["lf", "crlf", "mixed"]`, `rawTextRoundTrip: true`, `passed: true`) — **PASS**
 
 ---
 
 ## 6. Environment Boundaries & Known Constraints
 
-1. **Architecture Emulation Scope**: `windows-x64` binaries (`NemessixPaste.exe`, bundled x64 JBR 21, JNA/OpenSSL natives, and `nemessixpaste-cli.exe`) were built and accepted on Windows 11 ARM64 (`win11-vm`) under Microsoft's x64 emulation layer. Native `windows-arm64` packaging, bare-metal physical `x64` hardware, and Windows 10 (`DWMWCP_ROUND` graceful fallback on pre-22000 builds) remain outside this VM's hardware/OS boundary.
+1. **Architecture Emulation Scope (`windows-x64` vs. `windows-arm64`)**: `windows-x64` binaries (`NemessixPaste.exe`, bundled x64 JBR 21, JNA/OpenSSL natives, and `nemessixpaste-cli.exe`) were built and accepted on Windows 11 ARM64 (`win11-vm`) under Microsoft's x64 emulation layer. Native `windows-arm64` packaging is currently blocked by upstream toolchain/dependency gaps (`cli/build.gradle.kts` relies on Kotlin/Native `mingwX64()` as Kotlin/Native does not provide a `mingwArm64` target, `app/openssl.yaml` does not ship `windows-arm64` `libcrypto`, and `gradle/libs.versions.toml` / `conveyor.conf` define `windows-x64` desktop natives only). Bare-metal physical `x64` hardware and Windows 10 (`DWMWCP_ROUND` graceful fallback on pre-22000 builds) remain outside this VM's hardware/OS boundary.
 2. **Parallels Display Scaling Boundary**: On this Parallels Desktop guest (`Win8DpiScaling = 1`), live OS-wide DPI changes require a Windows sign-out/sign-in cycle (which would terminate Session-1 `rwi-agent.exe`); `200%` (`192 DPI`) was verified natively at the OS level and `250%` (`2.5x`) was verified in Session 1 via JVM/Skiko UI scale (`-Dsun.java2d.uiScale=2.5`).
-3. **Code Signing**: `NemessixPaste.exe` and `NemessixPaste-0.0.1.msi` are unsigned preview artifacts (`Publisher = Unknown` in Windows Installer metadata); Authenticode signing is deferred to production release credentials.
+3. **Open-Source Digital Signing Policy**: Following the zero-cost open-source desktop standard documented in [OpenSourceSigningPolicy.md](OpenSourceSigningPolicy.md) (benchmarked against `mihomo-party-org/clash-party`), Windows `.msi` and `.zip` releases are intentionally unsigned (`Publisher = Unknown`) and verified via per-artifact `.sha256` files, consolidated `SHA256SUMS-<tag>-<target>.txt`, `BUILD-INFO.json`, and GitHub Artifact Build Provenance Attestations (`actions/attest-build-provenance`). Free OSS Authenticode signing via SignPath Foundation can be layered in once the repository is public.

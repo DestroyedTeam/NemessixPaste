@@ -151,7 +151,31 @@ class PreviewPackageTest(unittest.TestCase):
                 self.assertEqual(revision, manifest["sourceCommit"])
                 self.assertEqual(set(paths), set(manifest["files"]))
                 self.assertEqual(1, len(list(output.glob("*.sha256"))))
+                self.assertTrue((output / f"SHA256SUMS-v0.0.1-preview.2-{target}.txt").is_file())
                 self.assertFalse((output / "verify-extracted").exists())
+
+    def test_package_with_installer_emits_checksums_and_manifest_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "NemessixPaste"
+            paths = preview.layout(image, "windows-x64")
+            for file in paths.values():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic test payload")
+            installer = Path(directory) / "NemessixPaste-0.0.1.msi"
+            installer.write_bytes(b"synthetic-msi-payload")
+            output = Path(directory) / "output"
+            revision = "b" * 40
+            with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value=revision):
+                preview.package(image, "windows-x64", "v0.0.1-preview.2", output, installer=installer)
+            packaged_msi = output / "NemessixPaste-v0.0.1-preview.2-windows-x64.msi"
+            self.assertTrue(packaged_msi.is_file())
+            self.assertTrue((output / f"{packaged_msi.name}.sha256").is_file())
+            manifest = json.loads((output / "NemessixPaste-v0.0.1-preview.2-windows-x64.json").read_text())
+            self.assertEqual(packaged_msi.name, manifest["installer"]["filename"])
+            self.assertEqual(preview.digest(installer), manifest["installer"]["sha256"])
+            sums = (output / "SHA256SUMS-v0.0.1-preview.2-windows-x64.txt").read_text()
+            self.assertIn("NemessixPaste-v0.0.1-preview.2-windows-x64.zip", sums)
+            self.assertIn(packaged_msi.name, sums)
 
 
 if __name__ == "__main__":

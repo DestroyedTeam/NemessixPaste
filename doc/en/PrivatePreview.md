@@ -18,7 +18,10 @@ of shared Kotlin code is **not** proof of equivalent platform behavior.
 - A maintainer publishes a versioned **pre-release** only after inspecting the
   exact source commit, test results, package manifest and checksums. Never move
   an existing preview tag to different code. `BUILD-INFO.json` records the source
-  SHA and the packaged launcher, runtime, CLI and OpenSSL digests.
+  SHA and the packaged launcher, runtime, CLI and OpenSSL digests. See
+  [Open-Source Signing & Supply-Chain Verification Policy](OpenSourceSigningPolicy.md)
+  for the zero-cost SHA-256, ad-hoc macOS signing, and GitHub SLSA attestation
+  verification standards.
 
 ## Portable packages
 

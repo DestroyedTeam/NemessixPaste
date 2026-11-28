@@ -269,7 +269,7 @@ def smoke(image, target, output, gui=False):
     print(json.dumps(report))
 
 
-def package(image, target, tag, output):
+def package(image, target, tag, output, installer=None):
     validate_tag(tag)
     paths = verify(image, target)
     output = Path(output)
@@ -293,7 +293,20 @@ def package(image, target, tag, output):
     (archive_root / "BUILD-INFO.json").write_text(json.dumps(manifest, indent=2) + "\n")
     # Portable archives include the full app runtime, not just a launcher.
     archive = Path(shutil.make_archive(str(output / stem), "zip" if target.startswith("windows-") else "gztar", archive_root.parent, archive_root.name))
-    (output / f"{stem}.sha256").write_text(f"{digest(archive)}  {archive.name}\n")
+    archive_sha = digest(archive)
+    (output / f"{stem}.sha256").write_text(f"{archive_sha}  {archive.name}\n")
+    checksum_lines = [f"{archive_sha}  {archive.name}"]
+    if installer is not None:
+        installer_src = Path(installer).resolve()
+        if not installer_src.is_file() or not installer_src.stat().st_size:
+            raise ValueError(f"Missing or empty installer package: {installer_src}")
+        installer_dst = output / f"{stem}{installer_src.suffix}"
+        shutil.copy2(installer_src, installer_dst)
+        installer_sha = digest(installer_dst)
+        (output / f"{installer_dst.name}.sha256").write_text(f"{installer_sha}  {installer_dst.name}\n")
+        manifest["installer"] = {"filename": installer_dst.name, "size": installer_dst.stat().st_size, "sha256": installer_sha}
+        checksum_lines.append(f"{installer_sha}  {installer_dst.name}")
+    (output / f"SHA256SUMS-{tag}-{target}.txt").write_text("\n".join(checksum_lines) + "\n")
     (output / f"{stem}.json").write_text(json.dumps(manifest, indent=2) + "\n")
     # Verify extraction too: tar must preserve CLI execution permissions.
     extracted = output / "verify-extracted"
@@ -316,6 +329,7 @@ if __name__ == "__main__":
     parser.add_argument("--target", required=True, choices=TARGETS)
     parser.add_argument("--tag", default=default_tag())
     parser.add_argument("--image", type=Path, default=None)
+    parser.add_argument("--installer", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=ROOT / "build/preview")
     parser.add_argument("--gui", action="store_true")
     args = parser.parse_args()
@@ -328,4 +342,4 @@ if __name__ == "__main__":
     elif args.command == "smoke":
         smoke(args.image, args.target, args.output, args.gui)
     else:
-        package(args.image, args.target, args.tag, args.output)
+        package(args.image, args.target, args.tag, args.output, args.installer)
