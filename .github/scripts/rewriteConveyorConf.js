@@ -216,6 +216,10 @@ const config = {
             section: 'app.inputs'
         },
         {
+            pattern: 'javacpp-.*-windows-arm64.jar',
+            section: 'app.inputs'
+        },
+        {
             pattern: 'leptonica-.*-android-.*.jar',
             section: 'app.inputs'
         },
