@@ -107,7 +107,11 @@ class MacShelfPasteChoiceTest {
                             "text=${layout.layoutInput.text} label=${label.boundsInRoot} confirm=${confirm.boundsInRoot}",
                     )
                     repeat(layout.lineCount) { i ->
-                        println("CI_DIAG line$i start=${layout.getLineStart(i)} end=${layout.getLineEnd(i)} right=${layout.getLineRight(i)}")
+                        println(
+                            "CI_DIAG line$i start=${layout.getLineStart(
+                                i,
+                            )} end=${layout.getLineEnd(i)} right=${layout.getLineRight(i)}",
+                        )
                     }
                     assertFalse(layout.hasVisualOverflow)
                     assertTrue(layout.lineCount > 1)
