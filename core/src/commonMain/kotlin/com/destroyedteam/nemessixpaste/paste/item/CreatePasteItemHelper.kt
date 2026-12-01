@@ -74,8 +74,9 @@ object CreatePasteItemHelper {
         identifiers: List<String> = listOf(),
         html: String,
         extraInfo: JsonObject? = null,
+        rawBytes: ByteArray? = null,
     ): HtmlPasteItem {
-        val htmlBytes = html.encodeToByteArray()
+        val htmlBytes = rawBytes ?: html.encodeToByteArray()
         val hash = codecsUtils.hash(htmlBytes)
         val size = htmlBytes.size.toLong()
         return HtmlPasteItem(

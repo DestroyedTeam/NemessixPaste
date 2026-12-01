@@ -8,6 +8,8 @@ import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.utils.getControlUtils
+import com.sun.jna.Native
+import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -49,7 +51,13 @@ class MacosPasteboardService(
 
     private var job: Job? = null
 
+    private val captureConsumer =
+        BoundedClipboardConsumer(serviceScope) { error ->
+            logger.error(error) { "Failed to consume captured macOS clipboard" }
+        }
+
     init {
+        MacosNativeTransferable.registerNativeFormats()
         startRemotePasteboardListener()
     }
 
@@ -115,6 +123,24 @@ class MacosPasteboardService(
                                     if (contents != ownerTransferable) {
                                         contents?.let {
                                             ownerTransferable = it
+                                            // Capture before launching the asynchronous consumer. The native
+                                            // method rejects a clipboard generation changed during AWT loading.
+                                            val nativeUrlPointer = MacosApi.INSTANCE.copyPasteboardUrl(changeCount)
+                                            val urlContents =
+                                                if (nativeUrlPointer != null) {
+                                                    try {
+                                                        MacosUrlTransferable(it, nativeUrlPointer.getString(0, "UTF-8"))
+                                                    } finally {
+                                                        Native.free(Pointer.nativeValue(nativeUrlPointer))
+                                                    }
+                                                } else {
+                                                    it
+                                                }
+                                            val capturedContents =
+                                                MacosNativeTransferable.capture(
+                                                    urlContents,
+                                                    changeCount,
+                                                )
                                             val targetAppInstanceIds =
                                                 if (remote.value != 0) {
                                                     syncManager
@@ -125,8 +151,8 @@ class MacosPasteboardService(
                                                 } else {
                                                     null
                                                 }
-                                            launch(CoroutineName("MacPasteboardServiceConsumer")) {
-                                                val pasteTransferable = DesktopReadTransferable(it)
+                                            captureConsumer.submit {
+                                                val pasteTransferable = DesktopReadTransferable(capturedContents)
                                                 pasteConsumer.consume(
                                                     pasteTransferable,
                                                     PasteSourceContext(
@@ -168,5 +194,10 @@ class MacosPasteboardService(
     override fun stop() {
         job?.cancel()
         configManager.updateConfig("lastPasteboardChangeCount", changeCount)
+    }
+
+    override suspend fun shutdown() {
+        stop()
+        captureConsumer.close()
     }
 }

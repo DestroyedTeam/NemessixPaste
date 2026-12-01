@@ -15,6 +15,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIFont
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxxLarge
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 
 @Composable
 fun BottomGradient(
@@ -29,14 +30,19 @@ fun BottomGradient(
                 .background(
                     Brush.verticalGradient(
                         colors =
-                            listOf(
-                                backgroundColor.copy(alpha = 0.2f),
-                                backgroundColor.copy(alpha = 0.8f),
-                                backgroundColor.copy(alpha = 0.9f),
-                                backgroundColor,
-                                backgroundColor,
-                                backgroundColor,
-                            ),
+                            if (LocalSystemContrast.current != null) {
+                                // An opaque metadata strip, never a gradient over the retained payload preview.
+                                listOf(AppUIColors.searchCardBackground, AppUIColors.searchCardBackground)
+                            } else {
+                                listOf(
+                                    backgroundColor.copy(alpha = 0.2f),
+                                    backgroundColor.copy(alpha = 0.8f),
+                                    backgroundColor.copy(alpha = 0.9f),
+                                    backgroundColor,
+                                    backgroundColor,
+                                    backgroundColor,
+                                )
+                            },
                     ),
                 ).padding(horizontal = medium),
         contentAlignment = Alignment.Center,

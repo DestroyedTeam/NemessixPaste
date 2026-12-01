@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.ui.management
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -13,6 +15,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.SystemContrastPalette
 
 /** D4 frozen semantic colors and per-target native profile, scoped to management only. */
 data class ManagementPalette(
@@ -30,11 +34,18 @@ data class ManagementPalette(
     val focus: Color,
     val groupRadius: Dp,
     val controlRadius: Dp,
+    val onAction: Color = Color.White,
+    val onSelection: Color = text,
+    val buttonFace: Color = card,
+    val buttonText: Color = text,
+    val disabledText: Color = text.copy(alpha = 0.45f),
+    val isHighContrast: Boolean = false,
 )
 
 fun managementPalette(
     target: String,
     dark: Boolean,
+    contrast: SystemContrastPalette? = null,
 ): ManagementPalette =
     ManagementPalette(
         window = Color(if (dark) 0xFF252830 else 0xFFF8FAFD),
@@ -93,7 +104,32 @@ fun managementPalette(
                 "linux-generic" -> 9.dp
                 else -> 10.dp
             },
-    )
+    ).let { normal ->
+        if (target != "windows" || contrast == null) {
+            normal
+        } else {
+            normal.copy(
+                window = contrast.window,
+                sidebar = contrast.window,
+                card = contrast.window,
+                text = contrast.windowText,
+                secondary = contrast.windowText,
+                action = contrast.highlight,
+                link = contrast.hotlight,
+                border = contrast.windowText,
+                danger = contrast.windowText,
+                selection = contrast.highlight,
+                controlBoundary = contrast.windowText,
+                focus = contrast.highlight,
+                onAction = contrast.highlightText,
+                onSelection = contrast.highlightText,
+                buttonFace = contrast.buttonFace,
+                buttonText = contrast.buttonText,
+                disabledText = contrast.grayText,
+                isHighContrast = true,
+            )
+        }
+    }
 
 val LocalManagementPalette = staticCompositionLocalOf { managementPalette("macos", false) }
 val LocalManagementPaneVisible = staticCompositionLocalOf { true }
@@ -104,7 +140,8 @@ fun ManagementTheme(
     target: String,
     content: @Composable () -> Unit,
 ) {
-    val palette = managementPalette(target, MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+    val palette =
+        managementPalette(target, MaterialTheme.colorScheme.surface.luminance() < 0.5f, LocalSystemContrast.current)
     CompositionLocalProvider(
         LocalManagementPalette provides palette,
         LocalManagementTarget provides target,
@@ -115,13 +152,13 @@ fun ManagementTheme(
             colorScheme =
                 MaterialTheme.colorScheme.copy(
                     primary = palette.action,
-                    onPrimary = Color.White,
+                    onPrimary = palette.onAction,
                     primaryContainer = palette.selection,
-                    onPrimaryContainer = palette.text,
+                    onPrimaryContainer = palette.onSelection,
                     secondary = palette.action,
-                    onSecondary = Color.White,
+                    onSecondary = palette.onAction,
                     secondaryContainer = palette.selection,
-                    onSecondaryContainer = palette.text,
+                    onSecondaryContainer = palette.onSelection,
                     surface = palette.window,
                     background = palette.window,
                     surfaceContainer = palette.card,
@@ -161,7 +198,22 @@ fun ManagementTheme(
                     large = RoundedCornerShape(palette.groupRadius),
                     extraLarge = RoundedCornerShape(palette.groupRadius),
                 ),
-            content = content,
+            content = {
+                CompositionLocalProvider(
+                    LocalTextSelectionColors provides
+                        (
+                            if (palette.isHighContrast) {
+                                TextSelectionColors(
+                                    palette.selection,
+                                    palette.selection,
+                                )
+                            } else {
+                                LocalTextSelectionColors.current
+                            }
+                        ),
+                    content = content,
+                )
+            },
         )
     }
 }

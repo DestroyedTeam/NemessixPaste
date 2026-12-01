@@ -13,7 +13,6 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.app.generated.resources.Res
 import com.destroyedteam.nemessixpaste.app.generated.resources.application_icon
-import com.destroyedteam.nemessixpaste.app.generated.resources.nemessixpaste
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
@@ -53,16 +52,14 @@ fun ApplicationScope.NemessixPasteWindows(
     val isLinux = remember { platform.isLinux() }
 
     val windowIcon: Painter? =
-        if (isMacos) {
+        if (isMacos || isWindows || isLinux) {
             painterResource(Res.drawable.application_icon)
-        } else if (isWindows || isLinux) {
-            painterResource(Res.drawable.nemessixpaste)
         } else {
             null
         }
 
     if (!exiting && windowIcon != null) {
-        TrayView(windowIcon)
+        TrayView()
     }
 
     val appLaunch = koinInject<DesktopAppLaunch>()

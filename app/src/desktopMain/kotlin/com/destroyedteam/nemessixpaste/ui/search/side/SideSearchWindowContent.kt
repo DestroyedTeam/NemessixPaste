@@ -1,11 +1,13 @@
 package com.destroyedteam.nemessixpaste.ui.search.side
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -13,18 +15,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -39,6 +51,8 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.paste.side.SidePasteboardContentView
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import java.awt.event.KeyEvent.VK_1
@@ -52,6 +66,7 @@ internal fun shelfRuntimeTag(
     target: String,
 ): String = "nemessix.shelf.$semantic.$target"
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun SideSearchWindowContent(
     sessionState: SearchShelfSessionState,
@@ -81,6 +96,7 @@ internal fun SideSearchWindowContent(
     var isShiftPressed by remember { mutableStateOf(false) }
     val windowInfo = LocalWindowInfo.current
     val recallFocusRequester = remember { FocusRequester() }
+    val focusedElement by viewModel.focusedElement.collectAsState()
 
     LaunchedEffect(openSessionId) {
         viewModel.uiEvent.collect { event ->
@@ -91,11 +107,39 @@ internal fun SideSearchWindowContent(
         }
     }
 
-    LaunchedEffect(searchWindowInfo.show) {
-        if (searchWindowInfo.show) {
-            isPrimaryModifierPressed = false
-            isShiftPressed = false
+    // A hidden Window pauses its content. The non-replaying UI event may have
+    // arrived before this collector resumed, or before the Windows peer became
+    // keyboard-focused. Reconcile from current state after a visible frame, not
+    // from another fixed delay. Do not reclaim search, a command or an editor.
+    LaunchedEffect(openSessionId, windowInfo.isWindowFocused, focusedElement) {
+        if (platform.isWindows()) {
+            withFrameNanos { }
+            if (
+                shouldRestoreWindowsRecallContentFocus(
+                    isCurrentSession = sessionState.isCurrent(openSessionId),
+                    isWindowFocused = windowInfo.isWindowFocused,
+                    interactionMode = sessionState.interactionMode.value,
+                    focusedElement = viewModel.focusedElement.value,
+                )
+            ) {
+                viewModel.requestPasteListFocus()
+            }
         }
+    }
+
+    LaunchedEffect(openSessionId, windowInfo.isWindowFocused) {
+        isPrimaryModifierPressed = false
+        isShiftPressed = false
+    }
+
+    val syncPointerModifiers: (androidx.compose.ui.input.pointer.PointerEvent) -> Unit = { event ->
+        isPrimaryModifierPressed =
+            isPlatformPrimaryModifierPressed(
+                isMacos = isMacos,
+                isCtrlPressed = event.keyboardModifiers.isCtrlPressed,
+                isMetaPressed = event.keyboardModifiers.isMetaPressed,
+            )
+        isShiftPressed = event.keyboardModifiers.isShiftPressed
     }
 
     // Keep the recall shelf on the platform UI font. The user-selectable app font
@@ -106,15 +150,38 @@ internal fun SideSearchWindowContent(
         typography = shelfTypography,
         shapes = parentShapes,
     ) {
+        val isWindows = runtimeTarget == "windows"
+        val isHighContrast = LocalSystemContrast.current != null
+        val windowShape = remember(runtimeTarget) { SearchShelfShapes.windowForTarget(runtimeTarget) }
+        val windowsChromeShape =
+            remember {
+                RoundedCornerShape(SearchShelfShapes.windowCornerRadius("windows"))
+            }
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
+                    // Windows uses an opaque window clipped natively by DWM (DWMWCP_ROUND = 8dp);
+                    // painting full-bleed avoids exposing unclipped AWT corner pixels, while DWM
+                    // supplies the native 1px border in Light/Dark and Compose adds a matching 8dp
+                    // border in Windows High Contrast mode.
+                    .then(if (isWindows) Modifier else Modifier.clip(windowShape))
                     // macOS owns the single structural material layer in AppKit. Keeping the
                     // Compose foundation transparent lets that material (or its opaque Reduce
                     // Transparency fallback) remain visible without stacking a second blur.
                     .background(if (isMacos) Color.Transparent else AppUIColors.searchShelfBackground)
-                    .testTag(shelfRuntimeTag("surface", runtimeTarget))
+                    .then(
+                        when {
+                            isMacos -> Modifier
+                            isWindows && isHighContrast ->
+                                Modifier.border(1.dp, AppUIColors.searchDivider, windowsChromeShape)
+                            isWindows -> Modifier
+                            else -> Modifier.border(1.dp, AppUIColors.searchDivider, windowShape)
+                        },
+                    ).testTag(shelfRuntimeTag("surface", runtimeTarget))
+                    .onPointerEvent(PointerEventType.Enter, PointerEventPass.Initial) { syncPointerModifiers(it) }
+                    .onPointerEvent(PointerEventType.Move, PointerEventPass.Initial) { syncPointerModifiers(it) }
+                    .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { syncPointerModifiers(it) }
                     .handleSideWindowQuickPaste(
                         isMacos = isMacos,
                         searchResultSize = { searchViewModel.searchResults.value.size },
@@ -139,7 +206,8 @@ internal fun SideSearchWindowContent(
                                 )
                             ) {
                                 searchViewModel.searchResults.value.getOrNull(index)?.let { pasteData ->
-                                    scope.launch { viewModel.toPaste(pasteData) }
+                                    val pasteAction = viewModel.createPasteAction(pasteData)
+                                    scope.launch { pasteAction() }
                                 }
                             }
                         },
@@ -247,6 +315,17 @@ internal enum class SearchShelfInteractionMode {
     RECALL,
     SEARCH_INPUT,
 }
+
+internal fun shouldRestoreWindowsRecallContentFocus(
+    isCurrentSession: Boolean,
+    isWindowFocused: Boolean,
+    interactionMode: SearchShelfInteractionMode,
+    focusedElement: FocusedElement,
+): Boolean =
+    isCurrentSession &&
+        isWindowFocused &&
+        interactionMode == SearchShelfInteractionMode.RECALL &&
+        focusedElement == FocusedElement.PASTE_LIST
 
 internal enum class SearchNavigationDirection {
     PREVIOUS,
@@ -421,6 +500,43 @@ internal fun sideWindowKeyAction(
  * quick paste available while the user is typing. The previous list-local handler could not
  * observe these keys once type-first focus moved to the search field.
  */
+internal fun isPlatformPrimaryModifierKey(
+    isMacos: Boolean,
+    key: Key,
+): Boolean =
+    if (isMacos) {
+        key == Key.MetaLeft || key == Key.MetaRight
+    } else {
+        key == Key.CtrlLeft || key == Key.CtrlRight
+    }
+
+internal fun resolveShelfModifierState(
+    isMacos: Boolean,
+    eventType: KeyEventType,
+    key: Key,
+    isCtrlPressed: Boolean,
+    isMetaPressed: Boolean,
+    isShiftPressed: Boolean,
+): Pair<Boolean, Boolean> {
+    val primaryPressed =
+        if (eventType == KeyEventType.KeyUp && isPlatformPrimaryModifierKey(isMacos, key)) {
+            false
+        } else {
+            isPlatformPrimaryModifierPressed(
+                isMacos = isMacos,
+                isCtrlPressed = isCtrlPressed,
+                isMetaPressed = isMetaPressed,
+            )
+        }
+    val shiftPressed =
+        if (eventType == KeyEventType.KeyUp && (key == Key.ShiftLeft || key == Key.ShiftRight)) {
+            false
+        } else {
+            isShiftPressed
+        }
+    return primaryPressed to shiftPressed
+}
+
 private fun Modifier.handleSideWindowQuickPaste(
     isMacos: Boolean,
     searchResultSize: () -> Int,
@@ -429,13 +545,16 @@ private fun Modifier.handleSideWindowQuickPaste(
     onQuickPaste: (index: Int) -> Unit,
 ): Modifier =
     onPreviewKeyEvent { event ->
-        val primaryModifierPressed =
-            isPlatformPrimaryModifierPressed(
+        val (primaryModifierPressed, shiftPressed) =
+            resolveShelfModifierState(
                 isMacos = isMacos,
+                eventType = event.type,
+                key = event.key,
                 isCtrlPressed = event.isCtrlPressed,
                 isMetaPressed = event.isMetaPressed,
+                isShiftPressed = event.isShiftPressed,
             )
-        onModifierStateChanged(primaryModifierPressed, event.isShiftPressed)
+        onModifierStateChanged(primaryModifierPressed, shiftPressed)
 
         val index =
             quickPasteIndex(
@@ -495,7 +614,8 @@ private fun Modifier.handleSideWindowKeys(
             }
             SideWindowKeyAction.PASTE_SELECTION -> {
                 if (pasteActionsEnabled()) {
-                    scope.launch { viewModel.toPaste() }
+                    val pasteAction = viewModel.createPasteAction()
+                    scope.launch { pasteAction() }
                 }
                 true
             }

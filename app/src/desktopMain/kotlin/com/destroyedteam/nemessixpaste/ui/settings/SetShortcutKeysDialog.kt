@@ -149,6 +149,17 @@ fun SetShortcutKeysDialog(
                     )
                     return@DialogActionButton
                 }
+                if (newKeys.isNotEmpty() &&
+                    shortcutKeys.shortcutKeysCore.value.keys.any { (id, existing) ->
+                        id != name && existing.sameShortcutAs(newKeys)
+                    }
+                ) {
+                    notificationManager.sendNotification(
+                        title = { it.getText("shortcut_conflict") },
+                        messageType = MessageType.Error,
+                    )
+                    return@DialogActionButton
+                }
                 if (name != PASTE || shortcutKeysListener.currentKeys.isNotEmpty()) {
                     shortcutKeys.update(name, shortcutKeysListener.currentKeys)
                 }

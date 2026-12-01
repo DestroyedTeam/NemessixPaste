@@ -136,7 +136,9 @@ internal fun ManagementProxySettings() {
                             Text(
                                 "✓",
                                 Modifier.padding(start = 3.dp),
-                                color = androidx.compose.ui.graphics.Color.White,
+                                color =
+                                    palette.onSelection.takeIf { palette.isHighContrast }
+                                        ?: androidx.compose.ui.graphics.Color.White,
                             )
                         }
                     }

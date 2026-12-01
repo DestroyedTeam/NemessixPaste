@@ -304,6 +304,13 @@ private fun initJvmArgs(
             "-Djava.net.preferIPv6Addresses=false",
             "-DglobalListener=$globalListener",
             "-Dio.netty.maxDirectMemory=268435456",
+            "-Xms64m",
+            "-Xmx512m",
+            "-XX:+UseG1GC",
+            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:SoftRefLRUPolicyMSPerMB=100",
         ),
     )
 
@@ -561,6 +568,11 @@ compose.desktop {
                 "jdk.security.auth",
                 "jdk.unsupported",
             )
+            if (os.isWindows) {
+                // Reached by assistive technology at runtime, not static jdeps.
+                // Without this module, enabling JAB can prevent the app starting.
+                modules("jdk.accessibility")
+            }
 
             val appEnv = project.findProperty("appEnv")?.toString() ?: "DEVELOPMENT"
 
@@ -642,6 +654,13 @@ compose.desktop {
             if (os.isWindows || buildFullPlatform) {
                 windows {
                     targetFormats(TargetFormat.Msi)
+                    iconFile.set(layout.projectDirectory.file("src/desktopMain/resources/branding/NemessixPaste.ico"))
+                    menu = true
+                    menuGroup = "NemessixPaste"
+                    shortcut = true
+                    dirChooser = true
+                    perUserInstall = true
+                    upgradeUuid = "8d3e4f9a-6b2c-51e7-9a40-3c8f1d7e2b65"
 
                     val architecture = System.getProperty("os.arch")
 
@@ -660,6 +679,8 @@ compose.desktop {
             if (os.isLinux || buildFullPlatform) {
                 linux {
                     targetFormats(TargetFormat.Deb)
+                    val iconPath = "src/desktopMain/composeResources/drawable/application_icon.png"
+                    iconFile.set(layout.projectDirectory.file(iconPath))
 
                     val architecture = System.getProperty("os.arch")
 
@@ -692,6 +713,8 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
         inputs.file(layout.projectDirectory.file("openssl.yaml"))
         inputs.property("productVersion", version.toString())
         inputs.property("macosBuild", versionProperties.getProperty("macosBuild", "1"))
+        val macSigningIdentity = providers.gradleProperty("macSigningIdentity").orElse("-")
+        inputs.property("macSigningIdentity", macSigningIdentity)
         doLast {
             val cryptoTarget = checkNotNull(currentOpenSslTarget())
             val crypto = loadOpenSslReleases(projectDir.resolve("openssl.yaml")).openssl.targets.getValue(cryptoTarget)
@@ -714,6 +737,8 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
                     projectDir.resolve("openssl/$cryptoTarget/${crypto.libName}").absolutePath,
                     "--crypto-sha256",
                     crypto.sha256,
+                    "--signing-identity",
+                    macSigningIdentity.get(),
                 ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0) { "macOS version finalization failed: $output" }

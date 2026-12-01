@@ -11,6 +11,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import com.destroyedteam.nemessixpaste.app.WindowInfo
 import com.destroyedteam.nemessixpaste.ui.contextmenu.ContextMenuColors
 import com.destroyedteam.nemessixpaste.ui.contextmenu.ContextMenuMeasurements
+import com.destroyedteam.nemessixpaste.ui.contextmenu.ContextMenuPresentation
+import com.destroyedteam.nemessixpaste.ui.contextmenu.LocalContextMenuPresentation
 import com.destroyedteam.nemessixpaste.ui.contextmenu.MaterialContextMenuRepresentation
 import com.destroyedteam.nemessixpaste.ui.contextmenu.MaterialTextContextMenu
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize
@@ -60,6 +62,8 @@ object DesktopContext {
         BaseContext {
             CompositionLocalProvider(
                 LocalMainWindowInfoState provides windowInfo,
+                LocalContextMenuPresentation provides
+                    ContextMenuPresentation("main", windowInfo.presentationId, windowInfo.show),
             ) {
                 content()
             }
@@ -75,6 +79,8 @@ object DesktopContext {
         BaseContext {
             CompositionLocalProvider(
                 LocalSearchWindowInfoState provides windowInfo,
+                LocalContextMenuPresentation provides
+                    ContextMenuPresentation("search", windowInfo.presentationId, windowInfo.show),
             ) {
                 content()
             }

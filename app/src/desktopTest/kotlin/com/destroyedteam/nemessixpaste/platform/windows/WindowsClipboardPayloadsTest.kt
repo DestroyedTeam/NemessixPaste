@@ -132,6 +132,70 @@ class WindowsClipboardPayloadsTest {
         assertFalse(isExpectedClipboardWrite(42, 42, nonce, nonce + 0))
     }
 
+    @Test
+    fun `native PNG payload validation enforces signature and 64MiB cap`() {
+        val validPng =
+            byteArrayOf(
+                0x89.toByte(),
+                0x50,
+                0x4E,
+                0x47,
+                0x0D,
+                0x0A,
+                0x1A,
+                0x0A,
+                0x00,
+                0x00,
+                0x00,
+                0x0D,
+            )
+        assertTrue(isValidPngPayload(validPng))
+        assertFalse(isValidPngPayload(null))
+        assertFalse(isValidPngPayload(byteArrayOf(0x89.toByte(), 0x50, 0x4E)))
+        assertFalse(isValidPngPayload("not a png header".encodeToByteArray()))
+    }
+
+    @Test
+    fun `fidelity transferable exposes lossless native PNG stream and suppresses AWT DIB alternate`() {
+        val pngBytes =
+            byteArrayOf(
+                0x89.toByte(),
+                0x50,
+                0x4E,
+                0x47,
+                0x0D,
+                0x0A,
+                0x1A,
+                0x0A,
+                1,
+                2,
+                3,
+                4,
+            )
+        val delegate =
+            FixedTransferable(
+                mapOf(
+                    DataFlavor.imageFlavor to Any(),
+                    DataFlavor.stringFlavor to "caption",
+                ),
+            )
+        val rawFormats = WindowsClipboardRawFormats(unicodeText = "caption", cfHtml = null, pngBytes = pngBytes)
+        val transferable = WindowsFidelityTransferable(delegate, rawFormats)
+
+        assertTrue(transferable.isDataFlavorSupported(windowsNativePngFlavor))
+        assertFalse(transferable.isDataFlavorSupported(DataFlavor.imageFlavor))
+        assertTrue(windowsNativePngFlavor in transferable.transferDataFlavors)
+        assertFalse(DataFlavor.imageFlavor in transferable.transferDataFlavors)
+        assertEquals("image/png", windowsNativePngFlavor.humanPresentableName)
+
+        val stream1 = assertIs<ByteArrayInputStream>(transferable.getTransferData(windowsNativePngFlavor))
+        val stream2 = assertIs<ByteArrayInputStream>(transferable.getTransferData(windowsNativePngFlavor))
+        assertNotSame(stream1, stream2)
+        assertContentEquals(pngBytes, stream1.use { it.readBytes() })
+        assertContentEquals(pngBytes, stream2.use { it.readBytes() })
+        assertEquals("caption", transferable.getTransferData(DataFlavor.stringFlavor))
+    }
+
     private fun readOffset(
         cfHtml: ByteArray,
         field: String,

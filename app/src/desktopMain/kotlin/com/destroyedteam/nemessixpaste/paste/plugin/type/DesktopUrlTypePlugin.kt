@@ -10,6 +10,7 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.UrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.toPasteDataFlavor
 import com.destroyedteam.nemessixpaste.platform.Platform
+import java.awt.datatransfer.DataFlavor
 import java.net.MalformedURLException
 import java.net.URL
 
@@ -82,7 +83,11 @@ class DesktopUrlTypePlugin(
         map: MutableMap<PasteDataFlavor, Any>,
     ) {
         pasteItem as UrlPasteItem
+        // Plain text fields (including many chat clients) do not accept Java URL data.
+        // Preserve an explicit captured text flavor when one already exists.
+        map.putIfAbsent(DataFlavor.stringFlavor.toPasteDataFlavor(), pasteItem.url)
         @Suppress("DEPRECATION")
-        map[URL_FLAVOR.toPasteDataFlavor()] = URL(pasteItem.url)
+        val nativeUrl = runCatching { URL(pasteItem.url) }.getOrNull()
+        nativeUrl?.let { map[URL_FLAVOR.toPasteDataFlavor()] = it }
     }
 }

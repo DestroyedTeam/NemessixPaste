@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.platform.windows
 
 import com.destroyedteam.nemessixpaste.platform.windows.api.Kernel32
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
+import com.sun.jna.WString
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.awt.datatransfer.Transferable
 import java.nio.charset.Charset
@@ -15,6 +16,18 @@ object WindowClipboard {
     private val user32 = User32.INSTANCE
     private val kernel32 = Kernel32.INSTANCE
 
+    /** Read the private nonce without keeping the native clipboard open during focus/input. */
+    fun ownsPublication(expectedNonce: ByteArray?): Boolean {
+        if (expectedNonce == null) return false
+        val format = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
+        if (format == 0 || !user32.OpenClipboard(null)) return false
+        return try {
+            matchesClipboardOwnershipNonce(expectedNonce, readClipboardData(format))
+        } finally {
+            user32.CloseClipboard()
+        }
+    }
+
     /** Captures text formats before AWT can normalize their native CRLF representation. */
     fun withFidelitySnapshot(delegate: Transferable): Transferable {
         if (!user32.OpenClipboard(null)) {
@@ -24,9 +37,13 @@ object WindowClipboard {
 
         val rawFormats =
             try {
+                // Never snapshot PNG when CF_HDROP is present so file thumbnails/icons are not
+                // mistaken for standalone clipboard images.
+                val hasFileDrop = user32.IsClipboardFormatAvailable(ClipboardFormats.CF_HDROP)
                 WindowsClipboardRawFormats(
                     unicodeText = readUnicodeText(),
                     cfHtml = readCfHtml(),
+                    pngBytes = if (hasFileDrop) null else readPng(),
                 )
             } finally {
                 user32.CloseClipboard()
@@ -52,17 +69,28 @@ object WindowClipboard {
         unicodeText: String?,
         html: String?,
         ansiText: String?,
+        pngBytes: ByteArray? = null,
     ) {
-        if (unicodeText == null && html == null && ansiText == null) return
+        val validPngBytes = pngBytes?.takeIf(::isValidPngPayload)
+        if (unicodeText == null && html == null && ansiText == null && validPngBytes == null) return
 
-        val ownershipFormat = user32.RegisterClipboardFormatA(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT)
+        val ownershipFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
         if (ownershipFormat == 0) {
             logger.error { "Failed to register clipboard ownership format; skipping native overlay" }
             return
         }
-        val htmlFormat = html?.let { user32.RegisterClipboardFormatA(CF_HTML_NAME) }
+        val htmlFormat = html?.let { user32.RegisterClipboardFormatW(WString(CF_HTML_NAME)) }
         if (html != null && htmlFormat == 0) {
             logger.error { "Failed to register $CF_HTML_NAME clipboard format" }
+        }
+        val pngFormat =
+            validPngBytes?.let {
+                user32.RegisterClipboardFormatW(
+                    WString(WINDOWS_PNG_CLIPBOARD_FORMAT_NAME),
+                )
+            }
+        if (validPngBytes != null && pngFormat == 0) {
+            logger.error { "Failed to register $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME clipboard format" }
         }
         if (!user32.OpenClipboard(null)) {
             logger.error { "Failed to open clipboard to supplement fidelity formats" }
@@ -100,6 +128,11 @@ object WindowClipboard {
             if (html != null && htmlFormat != null && htmlFormat != 0) {
                 if (!addClipboardData(htmlFormat, buildCfHtmlClipboardPayload(html))) {
                     logger.error { "Failed to add $CF_HTML_NAME format" }
+                }
+            }
+            if (validPngBytes != null && pngFormat != null && pngFormat != 0) {
+                if (!addClipboardData(pngFormat, validPngBytes)) {
+                    logger.error { "Failed to add $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME format" }
                 }
             }
             ansiText?.let { text ->
@@ -176,15 +209,24 @@ object WindowClipboard {
     }
 
     private fun readCfHtml(): String? {
-        val htmlFormat = user32.RegisterClipboardFormatA(CF_HTML_NAME)
+        val htmlFormat = user32.RegisterClipboardFormatW(WString(CF_HTML_NAME))
         if (htmlFormat == 0 || !user32.IsClipboardFormatAvailable(htmlFormat)) return null
         return readClipboardData(htmlFormat)?.let(::decodeCfHtmlClipboardPayload)
     }
 
-    private fun readClipboardData(format: Int): ByteArray? {
+    private fun readPng(): ByteArray? {
+        val pngFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_PNG_CLIPBOARD_FORMAT_NAME))
+        if (pngFormat == 0 || !user32.IsClipboardFormatAvailable(pngFormat)) return null
+        return readClipboardData(pngFormat, WINDOWS_MAX_NATIVE_PNG_BYTES)?.takeIf(::isValidPngPayload)
+    }
+
+    private fun readClipboardData(
+        format: Int,
+        maxBytes: Int = Int.MAX_VALUE,
+    ): ByteArray? {
         val handle = user32.GetClipboardData(format) ?: return null
         val size = kernel32.GlobalSize(handle)
-        if (size <= 0) return null
+        if (size <= 0 || size > maxBytes) return null
 
         val ptr = kernel32.GlobalLock(handle) ?: return null
         return try {

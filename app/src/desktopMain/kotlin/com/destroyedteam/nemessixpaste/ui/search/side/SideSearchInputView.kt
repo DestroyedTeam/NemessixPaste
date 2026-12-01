@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Close
-import com.composables.icons.materialsymbols.rounded.Content_paste
 import com.composables.icons.materialsymbols.rounded.Search
 import com.composables.icons.materialsymbols.rounded.Settings
 import com.destroyedteam.nemessixpaste.app.AppName
@@ -67,6 +67,9 @@ import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.Settings
 import com.destroyedteam.nemessixpaste.ui.base.CustomTextField
+import com.destroyedteam.nemessixpaste.ui.base.RecallBrandMark
+import com.destroyedteam.nemessixpaste.ui.base.recallBrandImageSize
+import com.destroyedteam.nemessixpaste.ui.base.recallBrandSlotSize
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
@@ -75,7 +78,9 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestSearchInputFocus
 import com.destroyedteam.nemessixpaste.ui.search.SearchTrailingIcon
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -264,7 +269,7 @@ internal fun SideSearchInputView(
                 // AppKit owns macOS' only material layer. This translucent tint preserves that
                 // material instead of stacking a second fake blur; on opaque Windows/Linux roots
                 // it simply composites to the same stable command surface.
-                .background(AppUIColors.searchChromeBackground.copy(alpha = 0.84f))
+                .background(contrastAwareAlpha(AppUIColors.searchChromeBackground, 0.84f, LocalSystemContrast.current))
                 .padding(horizontal = commandLayout.horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -276,20 +281,8 @@ internal fun SideSearchInputView(
                         .testTag("uios.destination"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(32.dp)
-                            .clip(SearchShelfShapes.destination)
-                            .background(AppUIColors.searchPrimary.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Rounded.Content_paste,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = AppUIColors.searchPrimary,
-                    )
+                Box(Modifier.size(recallBrandSlotSize), contentAlignment = Alignment.Center) {
+                    RecallBrandMark(Modifier.size(recallBrandImageSize))
                 }
                 Column(modifier = Modifier.padding(start = 10.dp)) {
                     Text(
@@ -444,7 +437,7 @@ internal fun SideSearchInputView(
         val canPaste = canPasteSearchResults(searchState, pasteSearchViewModel.searchResults.value.size)
         Button(
             onClick = {
-                // Re-read the state in the coroutine so a same-frame replacement query cannot
+                // Re-read the state at submission so a same-frame replacement query cannot
                 // paste the rail which was rendered for the prior fingerprint.
                 if (
                     canPasteSearchResults(
@@ -452,7 +445,8 @@ internal fun SideSearchInputView(
                         pasteSearchViewModel.searchResults.value.size,
                     )
                 ) {
-                    scope.launch { pasteSelectionViewModel.toPaste() }
+                    val pasteAction = pasteSelectionViewModel.createPasteAction()
+                    scope.launch { pasteAction() }
                 }
             },
             enabled = canPaste,
@@ -469,8 +463,9 @@ internal fun SideSearchInputView(
                 ButtonDefaults.buttonColors(
                     containerColor = AppUIColors.searchPrimary,
                     contentColor = AppUIColors.searchOnPrimary,
-                    disabledContainerColor = AppUIColors.searchDivider.copy(alpha = 0.65f),
-                    disabledContentColor = AppUIColors.searchSecondary,
+                    disabledContainerColor =
+                        LocalSystemContrast.current?.buttonFace ?: AppUIColors.searchDivider.copy(alpha = 0.65f),
+                    disabledContentColor = AppUIColors.searchDisabledForeground,
                 ),
             contentPadding = PaddingValues(horizontal = 12.dp),
         ) {
@@ -501,11 +496,16 @@ private fun RecallCommandIconButton(
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides SearchShelfCommandGeometry.navigationSize) {
         IconButton(
             onClick = onClick,
+            colors =
+                IconButtonDefaults.iconButtonColors(
+                    contentColor = AppUIColors.searchControlForeground,
+                    disabledContentColor = AppUIColors.searchDisabledForeground,
+                ),
             modifier =
                 Modifier
                     .size(SearchShelfCommandGeometry.navigationSize)
                     .clip(SearchShelfShapes.commandControl)
-                    .background(AppUIColors.searchFieldBackground)
+                    .background(AppUIColors.searchControlBackground)
                     .border(1.dp, AppUIColors.searchDivider, SearchShelfShapes.commandControl)
                     .testTag(testTag)
                     .semantics { this.contentDescription = contentDescription }

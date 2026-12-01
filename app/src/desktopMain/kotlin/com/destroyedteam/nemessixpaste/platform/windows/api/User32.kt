@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.platform.windows.api
 
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.WString
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinDef.LPARAM
 import com.sun.jna.platform.win32.WinDef.WPARAM
@@ -94,7 +95,10 @@ interface User32 : com.sun.jna.platform.win32.User32 {
 
     fun EnumClipboardFormats(format: Int): Int
 
-    fun RegisterClipboardFormatA(lpszFormat: String): Int
+    // DEFAULT_OPTIONS uses Unicode string marshaling. Calling the ANSI A entry point
+    // with a mapped String silently registers only the first character ("HTML Format"
+    // becomes "H"). Pin both the wide entry point and its native argument type.
+    fun RegisterClipboardFormatW(lpszFormat: WString): Int
 
     fun GetClipboardFormatName(
         format: Int,

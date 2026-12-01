@@ -1,5 +1,7 @@
 package com.destroyedteam.nemessixpaste
 
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.MacAppWindowManager
 import com.destroyedteam.nemessixpaste.clean.CleanScheduler
 import com.destroyedteam.nemessixpaste.headless.HeadlessPasteboardService
 import com.destroyedteam.nemessixpaste.image.GenerateImageService
@@ -17,6 +19,8 @@ import com.destroyedteam.nemessixpaste.paste.DesktopSourceExclusionService
 import com.destroyedteam.nemessixpaste.paste.DesktopTransferableConsumer
 import com.destroyedteam.nemessixpaste.paste.DesktopTransferableProducer
 import com.destroyedteam.nemessixpaste.paste.GuidePasteDataService
+import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
+import com.destroyedteam.nemessixpaste.paste.MacShelfReceiverCapabilityProvider
 import com.destroyedteam.nemessixpaste.paste.PasteContentEditor
 import com.destroyedteam.nemessixpaste.paste.PasteDataHelper
 import com.destroyedteam.nemessixpaste.paste.PasteExportParamFactory
@@ -29,6 +33,8 @@ import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.paste.SearchContentService
 import com.destroyedteam.nemessixpaste.paste.TransferableConsumer
 import com.destroyedteam.nemessixpaste.paste.TransferableProducer
+import com.destroyedteam.nemessixpaste.paste.UnknownMacShelfReceiverCapabilities
+import com.destroyedteam.nemessixpaste.paste.createMacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.paste.getDesktopPasteboardService
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
@@ -51,6 +57,7 @@ import com.destroyedteam.nemessixpaste.paste.plugin.type.ImageTypePlugin
 import com.destroyedteam.nemessixpaste.paste.plugin.type.RtfTypePlugin
 import com.destroyedteam.nemessixpaste.paste.plugin.type.TextTypePlugin
 import com.destroyedteam.nemessixpaste.paste.plugin.type.UrlTypePlugin
+import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.rendering.OpenGraphService
 import com.destroyedteam.nemessixpaste.rendering.RenderingService
 import com.destroyedteam.nemessixpaste.sync.FilePullService
@@ -68,6 +75,7 @@ import com.destroyedteam.nemessixpaste.task.SwitchLanguageTaskExecutor
 import com.destroyedteam.nemessixpaste.task.SyncPasteTaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import okio.Path
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
@@ -84,6 +92,7 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 HeadlessPasteboardService(get(), get())
             } else {
                 getDesktopPasteboardService(
+                    get(),
                     get(),
                     get(),
                     get(),
@@ -128,6 +137,18 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
         }
         // endregion
 
+        // Mac-only lazy binding. UNKNOWN is the honest production default, not a guessed receiver.
+        single<MacShelfReceiverCapabilityProvider> { UnknownMacShelfReceiverCapabilities }
+        single<MacShelfPasteDecisionController> {
+            createMacShelfPasteDecisionController(
+                manager = get<DesktopAppWindowManager>() as MacAppWindowManager,
+                pasteboard = get(),
+                search = get(),
+                selection = { get<PasteSelectionViewModel>().currentSelectionIndexes() },
+                receiverProvider = get(),
+            )
+        }
+
         // region Paste menu
         single<DesktopPasteMenuService> {
             DesktopPasteMenuService(
@@ -145,6 +166,7 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 get(),
                 get(),
                 get(),
+                macPasteDecisionController = if (!headless && get<Platform>().isMacos()) get() else null,
             )
         }
         single<DesktopPasteTagMenuService> {

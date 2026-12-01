@@ -49,6 +49,8 @@ class PlainTextPasteMenuRenderTest {
         for (language in listOf("en", "zh")) {
             for (dark in listOf(false, true)) {
                 val windowManager = mockk<DesktopAppWindowManager>(relaxed = true)
+                every { windowManager.createSearchPasteAction(any(), any()) } answers { callOriginal() }
+                every { windowManager.createMainPasteAction(any()) } answers { callOriginal() }
                 val scope = CoroutineScope(UnconfinedTestDispatcher())
                 val catalog = DesktopCopywriter(language)
                 val copywriter =

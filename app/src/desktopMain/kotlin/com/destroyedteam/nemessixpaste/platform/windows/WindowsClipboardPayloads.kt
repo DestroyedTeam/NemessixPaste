@@ -12,7 +12,31 @@ import java.security.SecureRandom
 internal const val WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT =
     "NemessixPaste Clipboard Owner Nonce v1"
 
+internal const val WINDOWS_PNG_CLIPBOARD_FORMAT_NAME = "PNG"
+
+internal const val WINDOWS_MAX_NATIVE_PNG_BYTES = 64 * 1024 * 1024
+
 internal const val WINDOWS_CLIPBOARD_OWNER_NONCE_SIZE = 32
+
+internal val windowsNativePngFlavor =
+    DataFlavor("image/png;class=java.io.InputStream", "image/png")
+
+private val PNG_SIGNATURE =
+    byteArrayOf(
+        0x89.toByte(),
+        0x50,
+        0x4E,
+        0x47,
+        0x0D,
+        0x0A,
+        0x1A,
+        0x0A,
+    )
+
+internal fun isValidPngPayload(bytes: ByteArray?): Boolean =
+    bytes != null &&
+        bytes.size in PNG_SIGNATURE.size..WINDOWS_MAX_NATIVE_PNG_BYTES &&
+        PNG_SIGNATURE.indices.all { bytes[it] == PNG_SIGNATURE[it] }
 
 internal val windowsClipboardOwnerNonceFlavor =
     DataFlavor(
@@ -99,16 +123,32 @@ internal fun decodeCfHtmlClipboardPayload(bytes: ByteArray): String? {
     return bytes.copyOfRange(0, end).toString(Charsets.UTF_8)
 }
 
-internal data class WindowsClipboardRawFormats(
+internal class WindowsClipboardRawFormats(
     val unicodeText: String?,
     val cfHtml: String?,
+    val pngBytes: ByteArray? = null,
 ) {
-    fun isEmpty(): Boolean = unicodeText == null && cfHtml == null
+    fun isEmpty(): Boolean = unicodeText == null && cfHtml == null && pngBytes == null
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is WindowsClipboardRawFormats) return false
+        return unicodeText == other.unicodeText &&
+            cfHtml == other.cfHtml &&
+            pngBytes.contentEquals(other.pngBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = unicodeText?.hashCode() ?: 0
+        result = 31 * result + (cfHtml?.hashCode() ?: 0)
+        result = 31 * result + (pngBytes?.contentHashCode() ?: 0)
+        return result
+    }
 }
 
 /**
- * Overlays AWT's normalized String representations with bytes captured from the same native
- * clipboard sequence. Non-text flavors still delegate unchanged.
+ * Overlays AWT's normalized text and lossy DIB image representations with raw bytes captured
+ * from the same native clipboard sequence. Unrelated flavors still delegate unchanged.
  */
 internal class WindowsFidelityTransferable(
     private val delegate: Transferable,
@@ -117,12 +157,20 @@ internal class WindowsFidelityTransferable(
 
     private val dataFlavors: Array<DataFlavor> =
         buildList {
-            addAll(delegate.transferDataFlavors)
+            delegate.transferDataFlavors.forEach { flavor ->
+                // When lossless native PNG bytes are captured, do not also expose AWT's
+                // lossy CF_DIB image flavor (which flattens alpha and may be DPI-scaled).
+                if (rawFormats.pngBytes != null && flavor.primaryType == "image") return@forEach
+                add(flavor)
+            }
             if (rawFormats.unicodeText != null && none { it == DataFlavor.stringFlavor }) {
                 add(DataFlavor.stringFlavor)
             }
             if (rawFormats.cfHtml != null && none(::isStringHtmlFlavor)) {
                 add(DataFlavor.selectionHtmlFlavor)
+            }
+            if (rawFormats.pngBytes != null) {
+                add(windowsNativePngFlavor)
             }
         }.toTypedArray()
 
@@ -130,6 +178,8 @@ internal class WindowsFidelityTransferable(
 
     override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean =
         when {
+            flavor == windowsNativePngFlavor && rawFormats.pngBytes != null -> true
+            flavor != null && flavor.primaryType == "image" && rawFormats.pngBytes != null -> false
             flavor != null && isStringTextFlavor(flavor) && rawFormats.unicodeText != null -> true
             flavor != null && isStringHtmlFlavor(flavor) && rawFormats.cfHtml != null -> true
             else -> delegate.isDataFlavorSupported(flavor)
@@ -137,6 +187,8 @@ internal class WindowsFidelityTransferable(
 
     override fun getTransferData(flavor: DataFlavor?): Any =
         when {
+            flavor == windowsNativePngFlavor && rawFormats.pngBytes != null ->
+                ByteArrayInputStream(rawFormats.pngBytes.copyOf())
             flavor != null && isStringTextFlavor(flavor) && rawFormats.unicodeText != null -> rawFormats.unicodeText
             flavor != null && isStringHtmlFlavor(flavor) && rawFormats.cfHtml != null -> rawFormats.cfHtml
             else -> delegate.getTransferData(flavor)

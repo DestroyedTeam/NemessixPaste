@@ -48,6 +48,109 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
 
 // MARK: - Lazy file pasteboard support (NSPasteboardItemDataProvider)
 
+// Read the original URL string, not NSURL/AWT's HTML-converted representation.
+// A single-item, change-count-bound snapshot prevents borrowing another item's URL
+// or mixing a new clipboard generation into an older AWT Transferable.
+@_cdecl("copyPasteboardUrl")
+public func copyPasteboardUrl(expectedChangeCount: Int32) -> UnsafePointer<CChar>? {
+    guard let url = nativePasteboardUrl(NSPasteboard.general, expectedChangeCount: Int(expectedChangeCount)) else {
+        return nil
+    }
+    return UnsafePointer<CChar>(strdup(url))
+}
+
+func nativePasteboardUrl(_ pasteboard: NSPasteboard, expectedChangeCount: Int) -> String? {
+    guard pasteboard.changeCount == Int(expectedChangeCount),
+          let items = pasteboard.pasteboardItems, items.count == 1,
+          let url = items[0].string(forType: .URL),
+          !url.isEmpty, !url.contains("\0"),
+          pasteboard.changeCount == Int(expectedChangeCount) else { return nil }
+    return url
+}
+
+// Raw pixels/RTFD are not equivalent to AWT's logical-point image or its plain-text fallback.
+// Keep this bounded and generation-pinned; never silently flatten an ambiguous/oversized snapshot.
+@_cdecl("copyPasteboardBinary")
+public func copyPasteboardBinary(expectedChangeCount: Int32,
+                                 nativeType: UnsafePointer<CChar>,
+                                 size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
+    copyNativePasteboardBinary(NSPasteboard.general, expectedChangeCount: Int(expectedChangeCount),
+                              nativeType: String(cString: nativeType), size: size)
+}
+
+func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount: Int,
+                               nativeType: String, size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
+    size.pointee = 0
+    let fileListType = "com.destroyedteam.nemessixpaste.file-urls-v1"
+    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType]
+    guard allowed.contains(nativeType) else { size.pointee = -1; return nil }
+    guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
+    guard let items = pasteboard.pasteboardItems else { return nil }
+    if nativeType == fileListType {
+        return copyNativePasteboardFileUrls(items, pasteboard: pasteboard,
+                                           expectedChangeCount: expectedChangeCount, size: size)
+    }
+    let type = NSPasteboard.PasteboardType(nativeType)
+    let matches = items.filter { $0.types.contains(type) }
+    guard matches.count <= 1 else { size.pointee = -3; return nil }
+    // Co-located image bytes can be an icon, body image, or another representation.
+    // Keep the raw, generation-pinned bytes: a file URL does not make them expendable.
+    // Presentation must not infer an extra attachment merely from this co-location.
+    let data: Data
+    if let item = matches.first {
+        guard let value = item.data(forType: type) else { size.pointee = -4; return nil }
+        data = value
+    } else if nativeType == "public.utf8-plain-text" {
+        // Some producers offer only flat RTFD. Derive a searchable preview/plain fallback,
+        // never the transport payload: the opaque RTFD bytes remain authoritative.
+        let richItems = items.filter { $0.types.contains(.rtfd) }
+        guard richItems.count <= 1 else { size.pointee = -3; return nil }
+        guard let raw = richItems.first?.data(forType: .rtfd), raw.count <= 64 * 1024 * 1024,
+              let rich = NSAttributedString(rtfd: raw, documentAttributes: nil),
+              let value = rich.string.data(using: .utf8) else { return nil }
+        data = value
+    } else {
+        return nil
+    }
+    guard data.count <= 64 * 1024 * 1024 else { size.pointee = -5; return nil }
+    guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
+    guard let result = malloc(max(data.count, 1)) else { size.pointee = -6; return nil }
+    data.copyBytes(to: result.assumingMemoryBound(to: UInt8.self), count: data.count)
+    size.pointee = Int32(data.count)
+    return result
+}
+
+// Internal snapshot envelope, not a new clipboard UTI. AWT can omit file items after an
+// image in a multi-item pasteboard; freeze all actual file URLs before async collection.
+private func copyNativePasteboardFileUrls(_ items: [NSPasteboardItem], pasteboard: NSPasteboard,
+                                         expectedChangeCount: Int, size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
+    var urls: [String] = []
+    var seen = Set<String>()
+    var byteCount = 0
+    for item in items where item.types.contains(.fileURL) {
+        guard let value = item.string(forType: .fileURL), !value.contains("\0"),
+              let url = URL(string: value), url.isFileURL,
+              ((url.host ?? "").isEmpty || url.host?.lowercased() == "localhost"),
+              url.query == nil, url.fragment == nil, !url.path.isEmpty, !url.path.contains("\0") else {
+            size.pointee = -7; return nil
+        }
+        if seen.insert(value).inserted {
+            urls.append(value)
+            byteCount += value.utf8.count
+            guard urls.count <= 1024, byteCount <= 8 * 1024 * 1024 else { size.pointee = -5; return nil }
+        }
+    }
+    guard !urls.isEmpty else { return nil }
+    guard let data = try? JSONSerialization.data(withJSONObject: urls), data.count <= 8 * 1024 * 1024 else {
+        size.pointee = -5; return nil
+    }
+    guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
+    guard let result = malloc(max(data.count, 1)) else { size.pointee = -6; return nil }
+    data.copyBytes(to: result.assumingMemoryBound(to: UInt8.self), count: data.count)
+    size.pointee = Int32(data.count)
+    return result
+}
+
 private var provideDataCallCount: Int32 = 0
 private var activeProviders: [LazyFilePasteboardProvider] = []
 
@@ -301,7 +404,7 @@ public func mainToBack(
 }
 
 private let capturedFocusMetadataVersion: Int32 = 1
-private let capturedFocusAXTimeout: Float = 0.065
+private let capturedFocusAXTimeout: Float = 0.15
 private let capturedFocusTransitionQueue = DispatchQueue(
     label: "com.destroyedteam.nemessixpaste.focus-target",
     qos: .userInteractive
@@ -785,6 +888,34 @@ private func capturedAccessibilityFocusIsCurrent(
     return CFEqual(currentElement, element)
 }
 
+/**
+ * Non-mutating window-level validation for paste safety; runs only on capturedFocusTransitionQueue.
+ * If a window was captured, verifies that window is still alive and that focus has not moved to a
+ * different window of the same process. Apps that do not expose AX windows or focused sub-elements
+ * (e.g., Qt/WeChat or custom webview hosts) still pass as long as the exact process is frontmost.
+ */
+private func capturedPasteTargetWindowMatches(
+    _ target: CapturedSearchFocusTarget,
+    canContinue: () -> Bool = { true }
+) -> Bool {
+    guard canContinue() else { return false }
+    guard let window = target.focusedWindow else {
+        // No AX window was captured at recall time; rely on strict frontmostPID verification.
+        return true
+    }
+    guard isAXElementAlive(window), canContinue() else { return false }
+    guard let application = target.axApplication else { return true }
+    if let currentWindow = copiedAXElement(
+        application,
+        attribute: kAXFocusedWindowAttribute as CFString
+    ) {
+        guard canContinue() else { return false }
+        return CFEqual(currentWindow, window)
+    }
+    // Some apps transiently fail AXFocusedWindow reads right after activation while still alive.
+    return canContinue()
+}
+
 private func capturedTargetIsCurrent(
     _ target: CapturedSearchFocusTarget,
     generation: Int64
@@ -1071,22 +1202,21 @@ public func searchToBackAndPaste(
         return searchPasteCancelled
     }
     capturedFocusTransitionQueue.async {
-        // Paste is strict: if the originally retained window no longer exists, do not activate a
-        // substitute and never emit a CGEvent.
         let canContinue = {
             completion.isWaiting() &&
                 searchPasteRequestGate.isActive(request: request, generation: generation) &&
                 capturedTargetIsCurrent(target, generation: generation)
         }
-        guard canContinue(),
-              searchPasteRequestGate.isActive(request: request, generation: generation),
-              capturedTargetIsCurrent(target, generation: generation),
-              let focusedWindow = target.focusedWindow,
-              let focusedElement = target.focusedElement,
-              isAXElementAlive(focusedWindow),
-              axElement(focusedElement, belongsTo: focusedWindow),
-              canContinue()
-        else {
+        // Strict app/window liveness check: if a specific window was captured and has since closed,
+        // fail closed rather than pasting into a substitute window. Do NOT require an AX focused
+        // sub-element here: Qt/WeChat and some Electron/webview inputs do not expose a stable
+        // writable AXFocusedUIElement.
+        guard canContinue() else {
+            _ = completion.completeWaiting(searchPasteCancelled)
+            return
+        }
+        if let focusedWindow = target.focusedWindow, !isAXElementAlive(focusedWindow) {
+            NSLog("NemessixPaste search paste cancelled: captured window closed pid=%d", target.processIdentifier)
             _ = completion.completeWaiting(searchPasteCancelled)
             return
         }
@@ -1101,46 +1231,62 @@ public func searchToBackAndPaste(
             }
             let activated = activateCapturedApplication(target)
             capturedFocusTransitionQueue.async {
-                guard canContinue(),
-                      activated,
-                      restoreCapturedAccessibilityFocus(
-                          target,
-                          requireFocusedElement: true,
-                          verifyImmediately: false,
-                          canContinue: canContinue
-                      )
-                else {
+                guard canContinue(), activated else {
+                    NSLog("NemessixPaste search paste cancelled: activate failed pid=%d", target.processIdentifier)
                     _ = completion.completeWaiting(searchPasteCancelled)
                     return
+                }
+                if let window = target.focusedWindow {
+                    guard isAXElementAlive(window), canContinue() else {
+                        NSLog("NemessixPaste search paste cancelled: window closed during restore pid=%d", target.processIdentifier)
+                        _ = completion.completeWaiting(searchPasteCancelled)
+                        return
+                    }
+                    _ = restoreCapturedAccessibilityFocus(
+                        target,
+                        requireFocusedElement: false,
+                        verifyImmediately: false,
+                        canContinue: canContinue
+                    )
                 }
                 guard searchPasteRequestGate.markRestored(request: request, generation: generation) else {
                     _ = completion.completeWaiting(searchPasteCancelled)
                     return
                 }
 
-                // Keep the established stabilization delay off AppKit main. Before posting, take
-                // a fresh public frontmost-PID snapshot on main and return to the serial AX queue.
-                capturedFocusTransitionQueue.asyncAfter(deadline: .now() + .milliseconds(200)) {
+                // Poll briefly off AppKit main until the captured process is confirmed frontmost
+                // (and its captured window, if any, is current), allowing both fast native apps
+                // and slower Electron/Qt apps to settle before a single HID Cmd+V injection.
+                let pollDeadline = DispatchTime.now() + .milliseconds(500)
+                let initialDelayMillis = 150
+                let pollStepMillis = 25
+
+                func verifyAndPost() {
+                    guard canContinue() else {
+                        _ = completion.completeWaiting(searchPasteCancelled)
+                        return
+                    }
                     DispatchQueue.main.async {
                         let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
                         capturedFocusTransitionQueue.async {
-                            guard completion.isWaiting(),
-                                  searchPasteRequestGate.isActive(request: request, generation: generation),
-                                  capturedTargetIsCurrent(target, generation: generation),
-                                  frontmostPID == target.processIdentifier,
-                                  capturedAccessibilityFocusIsCurrent(
-                                      target,
-                                      requireFocusedElement: true,
-                                      canContinue: {
-                                          completion.isWaiting() &&
-                                              searchPasteRequestGate.isActive(
-                                                  request: request,
-                                                  generation: generation
-                                              ) &&
-                                              capturedTargetIsCurrent(target, generation: generation)
-                                      }
-                                  )
-                            else {
+                            guard canContinue() else {
+                                _ = completion.completeWaiting(searchPasteCancelled)
+                                return
+                            }
+                            let frontmostReady = frontmostPID == target.processIdentifier
+                            let windowReady = frontmostReady && capturedPasteTargetWindowMatches(target, canContinue: canContinue)
+                            if !windowReady {
+                                if DispatchTime.now() < pollDeadline && canContinue() {
+                                    capturedFocusTransitionQueue.asyncAfter(deadline: .now() + .milliseconds(pollStepMillis)) {
+                                        verifyAndPost()
+                                    }
+                                    return
+                                }
+                                NSLog(
+                                    "NemessixPaste search paste cancelled: target not frontmost targetPid=%d frontmostPid=%d",
+                                    target.processIdentifier,
+                                    frontmostPID
+                                )
                                 _ = completion.completeWaiting(searchPasteCancelled)
                                 return
                             }
@@ -1175,6 +1321,10 @@ public func searchToBackAndPaste(
                             }
                         }
                     }
+                }
+
+                capturedFocusTransitionQueue.asyncAfter(deadline: .now() + .milliseconds(initialDelayMillis)) {
+                    verifyAndPost()
                 }
             }
         }
@@ -1225,9 +1375,8 @@ public func isSearchPasteTargetCurrent(
                 completion.isWaiting() &&
                 capturedTargetIsCurrent(target, generation: generation) &&
                 frontmostPID == target.processIdentifier &&
-                capturedAccessibilityFocusIsCurrent(
+                capturedPasteTargetWindowMatches(
                     target,
-                    requireFocusedElement: true,
                     canContinue: {
                         completion.isWaiting() &&
                             capturedTargetIsCurrent(target, generation: generation)
@@ -1753,7 +1902,9 @@ private func makePasteCommandEvents(
     count: Int
 ) -> [CGEvent]? {
     guard count > 0 else { return nil }
-    let source = CGEventSource(stateID: .combinedSessionState)
+    // Use .privateState so lingering physical modifiers (e.g., Shift from the recall shortcut or
+    // mouse-button state from a double-click) never contaminate the synthetic Cmd+V flags.
+    let source = CGEventSource(stateID: .privateState)
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     guard keyCodes.allSatisfy({ $0 >= 0 && $0 <= Int32(UInt16.max) }) else { return nil }
     var flags = CGEventFlags()
@@ -1795,11 +1946,23 @@ private func makePasteCommandEvents(
     return events
 }
 
-/** Exact search paste: send only to the retained process; never publish on the global HID tap. */
+/**
+ * Posts balanced Cmd+V events via the HID event tap after verifying frontmost process/window
+ * identity. CGEvent.postToPid bypasses WindowServer HID translation and modifier state, causing
+ * Electron/Chromium, Qt/WeChat, and custom Cocoa inputs to silently drop synthetic paste chords.
+ * Runs off AppKit main so the 8 ms hold between key-downs and key-ups never stalls UI dispatch.
+ */
 private func postPasteCommand(_ events: [CGEvent], targetPID: pid_t) -> Bool {
     guard targetPID > 0, !events.isEmpty else { return false }
-    for event in events {
-        event.postToPid(targetPID)
+    let half = events.count / 2
+    for index in 0..<half {
+        events[index].post(tap: .cghidEventTap)
+    }
+    if !Thread.isMainThread {
+        usleep(8_000)
+    }
+    for index in half..<events.count {
+        events[index].post(tap: .cghidEventTap)
     }
     return true
 }
@@ -1834,9 +1997,8 @@ public func simulatePasteCommandForGeneration(
                   searchPasteRequestGate.isActive(request: request, generation: generation),
                   capturedTargetIsCurrent(target, generation: generation),
                   frontmostPID == target.processIdentifier,
-                  capturedAccessibilityFocusIsCurrent(
+                  capturedPasteTargetWindowMatches(
                       target,
-                      requireFocusedElement: true,
                       canContinue: {
                           completion.isWaiting() &&
                               searchPasteRequestGate.isActive(

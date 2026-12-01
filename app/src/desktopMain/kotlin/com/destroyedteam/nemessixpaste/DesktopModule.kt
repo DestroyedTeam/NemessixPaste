@@ -166,7 +166,21 @@ class DesktopModule(
                     GeneralPasteSearchViewModel(get(), get(), get())
                 }
             }
-            single<PasteSelectionViewModel> { PasteSelectionViewModel(get(), get(), get()) }
+            single<PasteSelectionViewModel> {
+                PasteSelectionViewModel(
+                    get(),
+                    get(),
+                    get(),
+                    macPasteDecisionController =
+                        if (!headless &&
+                            platform.isMacos()
+                        ) {
+                            get()
+                        } else {
+                            null
+                        },
+                )
+            }
         }
 
     fun modules(): List<Module> =

@@ -72,7 +72,7 @@ internal fun ManagementPreferenceRow(
                 Text(
                     label,
                     Modifier.testTag("$id.label"),
-                    color = palette.text.copy(alpha = if (enabled) 1f else 0.45f),
+                    color = if (enabled) palette.text else palette.disabledText,
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
                     fontWeight = FontWeight.Medium,
@@ -120,11 +120,44 @@ internal fun ManagementPreferenceSwitch(
                 Modifier
                     .padding(end = 6.dp)
                     .size(42.dp, 24.dp)
-                    .background(if (checked) palette.focus else palette.controlBoundary, CircleShape)
-                    .padding(3.dp),
+                    .background(
+                        if (checked) {
+                            palette.focus
+                        } else if (palette.isHighContrast) {
+                            palette.buttonFace
+                        } else {
+                            palette.controlBoundary
+                        },
+                        CircleShape,
+                    ).then(
+                        if (palette.isHighContrast) {
+                            Modifier.border(
+                                1.dp,
+                                palette.controlBoundary,
+                                CircleShape,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ).padding(3.dp),
                 contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
-                Box(Modifier.size(18.dp).background(Color.White, CircleShape))
+                Box(
+                    Modifier.size(18.dp).background(
+                        if (palette.isHighContrast) {
+                            if (!enabled) {
+                                palette.disabledText
+                            } else if (checked) {
+                                palette.onSelection
+                            } else {
+                                palette.buttonText
+                            }
+                        } else {
+                            Color.White
+                        },
+                        CircleShape,
+                    ),
+                )
             }
         },
         // The row is the only focusable switch; its visual thumb is not a second action.

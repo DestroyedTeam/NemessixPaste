@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.paste.plugin.type
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.destroyedteam.nemessixpaste.paste.MacosNativeTransferable
 import com.destroyedteam.nemessixpaste.paste.PasteCollector
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
 import com.destroyedteam.nemessixpaste.paste.PasteTransferable
@@ -16,8 +17,13 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.windows.html.HTMLCodec
 import com.destroyedteam.nemessixpaste.plugin.office.OfficeHtmlPlugin
 import com.destroyedteam.nemessixpaste.utils.HtmlColorUtils
+import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
+import java.io.InputStream
 
 class DesktopHtmlTypePlugin(
     private val platform: Platform,
@@ -26,13 +32,34 @@ class DesktopHtmlTypePlugin(
     companion object {
 
         const val HTML_ID = "text/html"
+        const val RAW_HTML_BASE64_V1 = "rawHtmlBase64V1"
+
+        private val codecs = getCodecsUtils()
+
+        internal fun resolveTransportBytes(item: HtmlPasteItem): ByteArray {
+            val raw =
+                runCatching {
+                    val encoded =
+                        item.extraInfo
+                            ?.get(RAW_HTML_BASE64_V1)
+                            ?.jsonPrimitive
+                            ?.contentOrNull ?: return@runCatching null
+                    codecs.base64Decode(encoded).takeIf {
+                        it.size.toLong() == item.size &&
+                            codecs.hash(it) == item.hash &&
+                            it.toString(Charsets.UTF_8) == item.html
+                    }
+                }.getOrNull()
+            return raw ?: item.html.encodeToByteArray()
+        }
 
         private val officeHtmlPlugin = OfficeHtmlPlugin()
     }
 
     override fun getPasteType(): PasteType = PasteType.HTML_TYPE
 
-    override fun getIdentifiers(): List<String> = listOf(HTML_ID)
+    override fun getIdentifiers(): List<String> =
+        if (platform.isMacos()) listOf(HTML_ID, MacosNativeTransferable.HTML_ID) else listOf(HTML_ID)
 
     override fun createPrePasteItem(
         itemIndex: Int,
@@ -41,7 +68,7 @@ class DesktopHtmlTypePlugin(
         pasteCollector: PasteCollector,
     ) {
         createHtmlPasteItem(
-            identifiers = listOf(HTML_ID),
+            identifiers = listOf(identifier),
             html = "",
         ).let {
             pasteCollector.preCollectItem(itemIndex, this::class, it)
@@ -58,8 +85,14 @@ class DesktopHtmlTypePlugin(
         pasteTransferable: PasteTransferable,
         pasteCollector: PasteCollector,
     ) {
-        if (transferData is String) {
-            val html = extractHtml(transferData)
+        val raw =
+            if (identity == MacosNativeTransferable.HTML_ID && transferData is InputStream) {
+                transferData.use { it.readBytes() }
+            } else {
+                null
+            }
+        if (raw != null || transferData is String) {
+            val html = raw?.toString(Charsets.UTF_8) ?: extractHtml(transferData as String)
             val background = HtmlColorUtils.getBackgroundColor(html) ?: Color.Transparent
             val update: (PasteItem) -> PasteItem = { pasteItem ->
                 createHtmlPasteItem(
@@ -70,8 +103,12 @@ class DesktopHtmlTypePlugin(
                             pasteItem.extraInfo,
                             update = {
                                 put(BACKGROUND, background.toArgb())
+                                if (raw != null && !raw.contentEquals(html.encodeToByteArray())) {
+                                    put(RAW_HTML_BASE64_V1, codecs.base64Encode(raw))
+                                }
                             },
                         ),
+                    rawBytes = raw,
                 )
             }
             pasteCollector.updateCollectItem(itemIndex, this::class, update)
@@ -84,9 +121,19 @@ class DesktopHtmlTypePlugin(
         map: MutableMap<PasteDataFlavor, Any>,
     ) {
         pasteItem as HtmlPasteItem
+        val plainTextFlavor = DataFlavor.stringFlavor.toPasteDataFlavor()
+        if (!map.containsKey(plainTextFlavor)) {
+            map[plainTextFlavor] = getHtmlUtils().getPlainTextForPaste(pasteItem.html)
+        }
         var currentHtml = pasteItem.html
         if (platform.isWindows()) {
             currentHtml = String(HTMLCodec.convertToHTMLFormat(currentHtml), Charsets.UTF_8)
+        }
+        if (platform.isMacos()) {
+            // Keep this before text/html String alternates: AWT resolves duplicate native
+            // formats by Transferable order. Other Java callers can still request Strings.
+            map[MacosNativeTransferable.HTML_FLAVOR.toPasteDataFlavor()] =
+                resolveTransportBytes(pasteItem).inputStream()
         }
         map[DataFlavor.selectionHtmlFlavor.toPasteDataFlavor()] = currentHtml
         map[DataFlavor.fragmentHtmlFlavor.toPasteDataFlavor()] = currentHtml

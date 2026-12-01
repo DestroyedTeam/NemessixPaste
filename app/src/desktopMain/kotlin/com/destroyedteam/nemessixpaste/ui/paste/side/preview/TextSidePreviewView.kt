@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIFont.pasteTextStyle
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2X
@@ -21,6 +22,8 @@ import org.koin.compose.koinInject
 @Composable
 fun PasteDataScope.TextSidePreviewView() {
     val pasteText = getPasteItem(PasteText::class)
+    val previewText = pasteText.previewText()
+    ReportSidePasteAccessiblePreview(previewText)
     val copywriter = koinInject<GlobalCopywriter>()
     val isCode = isCodeLikeText(pasteText.text, pasteData.pasteAppearItem?.getUserEditName())
     SidePasteLayoutView(
@@ -29,7 +32,7 @@ fun PasteDataScope.TextSidePreviewView() {
         Box(modifier = Modifier.fillMaxSize().padding(small2X)) {
             BasicText(
                 modifier = Modifier.fillMaxSize(),
-                text = AnnotatedString(pasteText.previewText()),
+                text = AnnotatedString(previewText),
                 maxLines = 4,
                 softWrap = true,
                 overflow = TextOverflow.Ellipsis,

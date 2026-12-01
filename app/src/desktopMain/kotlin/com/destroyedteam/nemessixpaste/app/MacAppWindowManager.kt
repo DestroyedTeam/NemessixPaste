@@ -47,6 +47,7 @@ class MacAppWindowManager(
     private val explicitSearchActionOwnership = MacExplicitSearchActionOwnership()
     private val searchWindowFocusStateLock = Any()
     private val searchClipboardPublicationLock = Any()
+    private var ownedSearchDecision: Pair<Long, MacSearchPasteSession>? = null
     private val pendingSearchPasteRequest = AtomicReference<PendingSearchPasteRequest?>()
     private val capturedSearchFocusTarget =
         MacCapturedFocusTargetStore(
@@ -239,6 +240,7 @@ class MacAppWindowManager(
                         // bring/restore/paste closure fail closed without touching AppKit here.
                         searchWindowFocusCoordinator.cancelSession(previousGeneration)
                     }
+                    if (ownedSearchDecision?.second?.generation != generation) ownedSearchDecision = null
                     explicitSearchActionOwnership.cancelBefore(generation)
                     abortPendingSearchPasteRequestBefore(generation)
                     true
@@ -484,11 +486,80 @@ class MacAppWindowManager(
         }
     }
 
+    /** Lock-only snapshot; capture readiness is still awaited off AWT by the existing action. */
+    internal fun currentSearchPasteSession(): MacSearchPasteSession? =
+        synchronized(searchWindowFocusStateLock) {
+            val generation = searchWindowFocusOwnership.current()
+            val info = getCurrentSearchWindowInfo()
+            val captureId = capturedSearchFocusTarget.captureIdForGeneration(generation)
+            if (
+                generation <= 0L ||
+                captureId == null ||
+                !info.show ||
+                info.trigger == WindowTrigger.PREVIEW ||
+                !MacWindowFocusGenerationSource.isLatestRequest(generation) ||
+                MacWindowFocusGenerationSource.current() != generation ||
+                searchWindowFocusCoordinator.currentGeneration() != generation ||
+                !searchWindowFocusOwnership.isOwned(generation, passivelyRetired = false)
+            ) {
+                null
+            } else {
+                MacSearchPasteSession(generation, info.presentationId, captureId)
+            }
+        }
+
+    internal fun beginSearchPasteDecision(
+        requestId: Long,
+        session: MacSearchPasteSession,
+    ): Boolean =
+        synchronized(searchWindowFocusStateLock) {
+            if (currentSearchPasteSession() != session || ownedSearchDecision != null) {
+                false
+            } else {
+                ownedSearchDecision = requestId to session
+                true
+            }
+        }
+
+    internal fun endSearchPasteDecision(
+        requestId: Long,
+        session: MacSearchPasteSession,
+    ) {
+        synchronized(searchWindowFocusStateLock) {
+            if (ownedSearchDecision == (requestId to session)) ownedSearchDecision = null
+        }
+    }
+
+    internal fun ownsSearchPasteDecision(
+        requestId: Long,
+        session: MacSearchPasteSession,
+    ): Boolean =
+        synchronized(searchWindowFocusStateLock) {
+            ownedSearchDecision == (requestId to session) && currentSearchPasteSession() == session
+        }
+
+    override fun createSearchPasteAction(
+        size: Int,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    ): suspend () -> Unit =
+        frozenMacSearchPasteAction(currentSearchPasteSession()) { expectedSession ->
+            pasteFromSearchSession(size, preparePaste, expectedSession)
+        }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
-        withCurrentSearchWindowFocusCancelled { cancelledGeneration, target ->
+        val expectedSession = currentSearchPasteSession() ?: return
+        pasteFromSearchSession(size, preparePaste, expectedSession)
+    }
+
+    private suspend fun pasteFromSearchSession(
+        size: Int,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+        expectedSession: MacSearchPasteSession,
+    ) {
+        withCurrentSearchWindowFocusCancelled(expectedSession = expectedSession) { cancelledGeneration, target ->
             logger.info { "unActive search window" }
             logger.info {
                 "Search paste requested generation=$cancelledGeneration " +
@@ -592,16 +663,17 @@ class MacAppWindowManager(
 
     private suspend fun withCurrentSearchWindowFocusCancelled(
         dismissIfTargetUnavailable: Boolean = false,
+        expectedSession: MacSearchPasteSession? = null,
         action: suspend (Long, MacCapturedFocusTarget) -> Unit,
     ) {
         val generation =
             synchronized(searchWindowFocusStateLock) {
-                val current = searchWindowFocusOwnership.current()
-                if (current <= 0L || !explicitSearchActionOwnership.tryAcquire(current)) {
-                    0L
-                } else {
-                    current
-                }
+                claimMacSearchPasteGeneration(
+                    currentGeneration = searchWindowFocusOwnership.current(),
+                    expectedGeneration = expectedSession?.generation,
+                    identityMatches = expectedSession == null || currentSearchPasteSession() == expectedSession,
+                    tryAcquire = explicitSearchActionOwnership::tryAcquire,
+                )
             }
         if (generation <= 0L) return
 
@@ -612,7 +684,7 @@ class MacAppWindowManager(
             // leave the shelf/session/capture intact so Enter can be retried; importantly,
             // the user's clipboard and focus are unchanged. Escape must still dismiss a shelf
             // opened without any eligible external target (for example from our own settings).
-            val target = awaitCapturedSearchFocusTarget(generation)
+            val target = awaitCapturedSearchFocusTarget(generation, expectedSession?.captureId)
             if (target == null && !dismissIfTargetUnavailable) {
                 logger.warn { "Search focus target was not ready; explicit action left the shelf unchanged" }
                 return
@@ -621,6 +693,7 @@ class MacAppWindowManager(
                 synchronized(searchWindowFocusStateLock) {
                     if (
                         !explicitSearchActionOwnership.isOwned(generation) ||
+                        (expectedSession != null && currentSearchPasteSession() != expectedSession) ||
                         MacWindowFocusGenerationSource.current() != generation ||
                         !MacWindowFocusGenerationSource.isLatestRequest(generation) ||
                         !searchWindowFocusOwnership.isOwned(generation, passivelyRetired = false) ||
@@ -716,10 +789,10 @@ class MacAppWindowManager(
         }
 
     /**
-     * Exact macOS shelf paste is delivered directly to the captured process. It deliberately does
-     * not arm the global-key suppression matcher: process-directed CGEvents do not traverse the
-     * global HID shortcut stream, so waiting for that stream would report a real paste as failed
-     * and leave the next unrelated physical chord in cleanup matching state.
+     * Guarded macOS shelf paste verifies the captured frontmost process/window immediately before
+     * posting Cmd+V on the HID event tap so Electron/Chromium, Qt/WeChat, and native inputs all
+     * receive normal WindowServer key equivalents. Arm paste suppression for the duration of the
+     * injection, and abort suppression if native posting cancels or fails before delivery.
      */
     private suspend fun runDirectedSearchPaste(
         generation: Long,
@@ -747,6 +820,11 @@ class MacAppWindowManager(
                 }
             } ?: return false
         val request = pending.request
+        val suppressionToken =
+            lazyShortcutKeysListener.value.beginPasteSuppression(
+                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+            )
+        var succeeded = false
 
         try {
             val startedAt = System.nanoTime()
@@ -756,8 +834,12 @@ class MacAppWindowManager(
                     "status=${MacSearchPasteStatus.label(status)} " +
                     "elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
             }
-            return MacSearchPasteStatus.succeeded(status)
+            succeeded = MacSearchPasteStatus.succeeded(status)
+            return succeeded
         } finally {
+            if (!succeeded) {
+                lazyShortcutKeysListener.value.abortPasteSuppression(suppressionToken)
+            }
             MacAppUtils.cancelSearchPasteRequest(request)
             pendingSearchPasteRequest.compareAndSet(pending, null)
         }
@@ -816,11 +898,15 @@ class MacAppWindowManager(
         } == true
 
     /** The action path may briefly await capture; interactive recall itself never does. */
-    private suspend fun awaitCapturedSearchFocusTarget(generation: Long): MacCapturedFocusTarget? =
+    private suspend fun awaitCapturedSearchFocusTarget(
+        generation: Long,
+        expectedCaptureId: Long? = null,
+    ): MacCapturedFocusTarget? =
         withContext(ioDispatcher) {
             capturedSearchFocusTarget.awaitAndBind(
                 generation = generation,
                 timeoutMillis = SEARCH_TARGET_ACTION_WAIT_MILLIS,
+                expectedCaptureId = expectedCaptureId,
             )
         }
 
@@ -1239,6 +1325,11 @@ internal class MacCapturedFocusTargetStore(
 
     @Synchronized
     fun currentCaptureId(): Long = pendingCapture?.id ?: lease?.captureId ?: 0L
+
+    @Synchronized
+    fun captureIdForGeneration(generation: Long): Long? =
+        pendingCapture?.takeIf { !it.terminal && it.generation == generation }?.id
+            ?: lease?.takeIf { it.generation == generation }?.captureId
 
     fun releaseCapture(captureId: Long): Boolean {
         if (captureId <= 0L) return false

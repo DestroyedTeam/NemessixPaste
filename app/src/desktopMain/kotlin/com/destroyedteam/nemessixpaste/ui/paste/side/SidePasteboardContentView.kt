@@ -80,6 +80,8 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3XRoundedCornerShape
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -390,6 +392,8 @@ fun SidePasteboardContentView(
                             index = currentIndex,
                             itemCount = searchResult.size,
                             selected = currentIndex in selectedIndexes,
+                            isSearchWindowVisible = searchWindowInfo.show,
+                            isCurrentItemVisible = currentPasteData.id in visibleSearchItemIds,
                             requestFocus =
                                 isCardFocusMode && currentIndex == activeSelectedIndex(selectedIndexes),
                             focusRequestEpoch = cardFocusRequestEpoch,
@@ -399,10 +403,10 @@ fun SidePasteboardContentView(
                                     pasteSelectionViewModel.clickSelectedIndex(currentIndex)
                                 }
                             },
-                            onPress = {
-                                pasteSelectionViewModel.clickSelectedIndex(currentIndex, isShiftPressed)
+                            onPress = { shiftPressed ->
+                                pasteSelectionViewModel.clickSelectedIndex(currentIndex, shiftPressed)
                             },
-                            onDoubleTap = {
+                            onDoubleTap = { shiftPressed ->
                                 // The visible card can outlive its request for one frame. Re-read
                                 // both state and stable id before crossing the paste boundary.
                                 val currentResult =
@@ -411,7 +415,7 @@ fun SidePasteboardContentView(
                                     ?.takeIf {
                                         canActivateSidePasteItem(
                                             searchState = pasteSearchViewModel.searchState.value,
-                                            isShiftPressed = isShiftPressed,
+                                            isShiftPressed = shiftPressed,
                                             renderedPasteId = currentPasteData.id,
                                             currentPasteId = it.id,
                                         )
@@ -526,7 +530,7 @@ fun SidePasteboardContentView(
                             hoverDurationMillis = searchShelfHoverDurationMillis(reducedMotion),
                             unhoverColor =
                                 if (showScrollbar) {
-                                    AppUIColors.searchSecondary.copy(alpha = 0.7f)
+                                    contrastAwareAlpha(AppUIColors.searchSecondary, 0.7f, LocalSystemContrast.current)
                                 } else {
                                     Color.Transparent
                                 },
@@ -549,9 +553,12 @@ fun SidePasteboardContentView(
                 Modifier
                     .fillMaxWidth()
                     .height(appSizeValue.sideSearchFooterHeight)
-                    .background(AppUIColors.searchChromeBackground.copy(alpha = 0.72f))
-                    .border(width = 1.dp, color = AppUIColors.searchDivider.copy(alpha = 0.7f))
-                    .padding(horizontal = 20.dp)
+                    .background(
+                        contrastAwareAlpha(AppUIColors.searchChromeBackground, 0.72f, LocalSystemContrast.current),
+                    ).border(
+                        width = 1.dp,
+                        color = contrastAwareAlpha(AppUIColors.searchDivider, 0.7f, LocalSystemContrast.current),
+                    ).padding(horizontal = 20.dp)
                     .testTag(shelfRuntimeTag("status", runtimeTarget))
                     .semantics(mergeDescendants = true) {
                         stateDescription = selectedStatus

@@ -287,6 +287,23 @@ class SqlPasteDao(
                 excludeId,
             ).executeAsList()
 
+    override fun getLocalLoadedPasteCandidates(
+        hash: String,
+        pasteType: Int,
+        appInstanceId: String,
+        beforeId: Long,
+        excludeId: Long,
+    ): List<PasteData> =
+        pasteDatabaseQueries
+            .getLocalLoadedPasteCandidates(
+                hash = hash,
+                pasteType = pasteType.toLong(),
+                appInstanceId = appInstanceId,
+                beforeId = beforeId,
+                excludeId = excludeId,
+                mapper = PasteData::mapper,
+            ).executeAsList()
+
     override fun getRecentSameHashLocalPasteId(
         hash: String,
         pasteType: Int,

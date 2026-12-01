@@ -11,6 +11,9 @@ import com.destroyedteam.nemessixpaste.platform.linux.LinuxActiveAppResolver
 import com.destroyedteam.nemessixpaste.platform.linux.LinuxDesktopAppIcon
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api.Companion.bringToBack
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
+import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
+import com.destroyedteam.nemessixpaste.utils.mainDispatcher
 import com.sun.jna.NativeLong
 import com.sun.jna.platform.unix.X11.Window
 import io.ktor.util.collections.ConcurrentSet
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.milliseconds
 
 class LinuxAppWindowManager(
@@ -28,13 +32,14 @@ class LinuxAppWindowManager(
     private val lazyShortcutKeysAction: Lazy<ShortcutKeysAction>,
     private val lazyShortcutKeysListener: Lazy<ShortcutKeysListener>,
     private val userDataPathProvider: UserDataPathProvider,
+    private val lazyWaylandKeyboard: Lazy<WaylandKeyboardPaste>? = null,
 ) : DesktopAppWindowManager(appSize) {
 
     private val prevLinuxAppInfo: MutableStateFlow<LinuxAppInfo?> = MutableStateFlow(null)
 
     // Wayland sessions resolve the focused app through compositor IPC where
-    // available; X11 sessions (and the paste-back focus logic below, which is
-    // X11-only either way) keep the _NET_ACTIVE_WINDOW path.
+    // available. Only X11 sessions use _NET_ACTIVE_WINDOW for paste-back;
+    // native Wayland targets receive input through the authorized portal.
     private val activeAppResolver = LinuxActiveAppResolver.detect()
 
     private val classNameSet: MutableSet<String> = ConcurrentSet()
@@ -133,16 +138,26 @@ class LinuxAppWindowManager(
     }
 
     override fun stopWindowService() {
-        // do nothing
+        if (lazyWaylandKeyboard?.isInitialized() == true) lazyWaylandKeyboard.value.close()
     }
 
     override fun saveCurrentActiveAppInfo() {
-        prevLinuxAppInfo.value = X11Api.getActiveWindow()
+        prevLinuxAppInfo.value =
+            if (WaylandSession.enabled) {
+                activeAppResolver.getActiveApp()?.let { app -> app.x11Window?.let { LinuxAppInfo(it, app.appName) } }
+            } else {
+                X11Api.getActiveWindow()
+            }
     }
 
     override suspend fun focusMainWindow(windowTrigger: WindowTrigger) {
         if (windowTrigger == WindowTrigger.SHORTCUT) {
-            val xServerTime = lazyShortcutKeysAction.value.event?.`when`
+            val xServerTime =
+                linuxActivationTimestamp(
+                    windowTrigger,
+                    WaylandSession.enabled,
+                    lazyShortcutKeysAction.value.event?.`when`,
+                )
             X11Api.bringToFront(mainWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
         } else {
             X11Api.bringToFront(mainWindow, source = NativeLong(1))
@@ -150,27 +165,66 @@ class LinuxAppWindowManager(
     }
 
     override suspend fun hideMainWindowAndPaste(preparePaste: suspend () -> Boolean) {
+        if (WaylandSession.enabled) {
+            waylandKeyboard().paste(pasteKeys()) {
+                val prepared = preparePaste()
+                hideWaylandPasteWindows()
+                prepared
+            }
+            return
+        }
         logger.info { "unActive main window" }
         bringToBack(preparePaste())
         hideMainWindow()
     }
 
-    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean {
-        if (windowTrigger == WindowTrigger.SHORTCUT) {
-            val xServerTime = lazyShortcutKeysAction.value.event?.`when`
-            X11Api.bringToFront(searchWindow, source = NativeLong(2), xServerTime?.let { NativeLong(it) })
-        } else {
-            X11Api.bringToFront(searchWindow, source = NativeLong(1))
+    override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean =
+        withContext(mainDispatcher) {
+            val presentation = getCurrentSearchWindowInfo()
+            if (!presentation.show || windowTrigger == WindowTrigger.PREVIEW) return@withContext false
+            val startedAt = System.nanoTime()
+            val confirmed =
+                awaitLinuxWindowFocus(
+                    isCurrent = {
+                        val current = getCurrentSearchWindowInfo()
+                        current.show &&
+                            current.presentationId == presentation.presentationId &&
+                            current.trigger == windowTrigger
+                    },
+                    acquireReadyWindow = {
+                        searchComposeWindow?.takeIf { it.isShowing && it.isFocusableWindow && it.isEnabled }
+                    },
+                    isFocused = { it.isFocused },
+                    requestFocus = { window ->
+                        val timestamp =
+                            linuxActivationTimestamp(
+                                windowTrigger,
+                                WaylandSession.enabled,
+                                lazyShortcutKeysAction.value.event?.`when`,
+                            )
+                        X11Api.bringToFront(
+                            searchWindow,
+                            source = NativeLong(if (windowTrigger == WindowTrigger.SHORTCUT) 2L else 1L),
+                            xServerTime = timestamp?.let { NativeLong(it) },
+                        )
+                        // The XWayland peer and AWT focus owner must agree before
+                        // Compose can accept the recall-list FocusRequester.
+                        window.requestFocus()
+                    },
+                )
+            logger.info {
+                "Linux recall focus confirmed=$confirmed presentation=${presentation.presentationId} " +
+                    "wayland=${WaylandSession.enabled} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
+            }
+            confirmed
         }
-        return true
-    }
 
     override suspend fun focusBubbleWindow() {
         X11Api.bringToFront(bubbleWindow, source = NativeLong(1))
     }
 
     override suspend fun hideSearchWindowAndRestoreFocus() {
-        bringToBack(toPaste = false)
+        if (!WaylandSession.enabled) bringToBack(toPaste = false)
         hideSearchWindow()
     }
 
@@ -178,6 +232,20 @@ class LinuxAppWindowManager(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
+        if (WaylandSession.enabled) {
+            for (i in 0 until size) {
+                if (i > 0) delay(1000.milliseconds)
+                if (!waylandKeyboard().paste(pasteKeys()) {
+                        if (!preparePaste(i, PasteboardCommit.IMMEDIATE)) return@paste false
+                        hideWaylandPasteWindows()
+                        true
+                    }
+                ) {
+                    break
+                }
+            }
+            return
+        }
         logger.info { "unActive search window" }
         bringToBack(preparePaste(0, PasteboardCommit.IMMEDIATE))
         for (i in 1 until size) {
@@ -205,6 +273,10 @@ class LinuxAppWindowManager(
     }
 
     override suspend fun toPaste() {
+        if (WaylandSession.enabled) {
+            waylandKeyboard().paste(pasteKeys())
+            return
+        }
         val keyCodes =
             lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]?.let {
                 it.map { key -> key.rawCode }
@@ -213,6 +285,22 @@ class LinuxAppWindowManager(
             ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
         )
         X11Api.toPaste(keyCodes)
+    }
+
+    private fun waylandKeyboard(): WaylandKeyboardPaste =
+        requireNotNull(lazyWaylandKeyboard) { "Wayland keyboard service was not configured" }.value
+
+    private fun pasteKeys() =
+        lazyShortcutKeys.value.shortcutKeysCore.value.keys[PASTE]
+            .orEmpty()
+
+    private suspend fun hideWaylandPasteWindows() {
+        withContext(mainDispatcher) {
+            hideSearchWindow()
+            hideMainWindow()
+        }
+        // The compositor restores the previous native window. Never activate the
+        // stale X11 _NET_ACTIVE_WINDOW before sending input to a Wayland client.
     }
 
     override fun onMainComposeWindowChanged(window: ComposeWindow?) {

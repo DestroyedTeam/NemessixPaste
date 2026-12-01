@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.ui.paste.side.preview
 import androidx.compose.ui.unit.IntSize
 import com.destroyedteam.nemessixpaste.image.ImageHandler
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createHtmlPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.getJsonUtils
@@ -28,8 +29,8 @@ class SidePreviewCachesTest {
     @Test
     fun `rich preview cache hits by content identity and misses after hash changes`() =
         runTest {
-            val first = createHtmlPasteItem(html = "<p>cache-fixture-a-8f086e</p>")
-            val changed = createHtmlPasteItem(html = "<p>cache-fixture-b-8f086e</p>")
+            val first = createRtfPasteItem(rtf = "cache-fixture-a-8f086e")
+            val changed = createRtfPasteItem(rtf = "cache-fixture-b-8f086e")
             val reader = mockk<PasteItemReader>()
             every { reader.getText(any()) } answers
                 { firstArg<com.destroyedteam.nemessixpaste.paste.item.PasteItem>().hash }
@@ -43,6 +44,33 @@ class SidePreviewCachesTest {
             verify(exactly = 1) { reader.getText(first) }
             verify(exactly = 1) { reader.getText(changed) }
             verify(exactly = 0) { reader.getPreviewHtml(any()) }
+        }
+
+    @Test
+    fun `HTML preview decodes entities once and retains code whitespace without mutating payload`() =
+        runTest {
+            val html = "<pre>    code\tA\n\ntrailing  &nbsp;&amp;nbsp; &lt;tag&gt; 中文</pre>"
+            val item = createHtmlPasteItem(html = html)
+            val reader = mockk<PasteItemReader>()
+            val preview = SidePreviewCaches.getRichTextPreview(item, reader)
+            val expected = "    code\tA\n\ntrailing  \u00a0&nbsp; <tag> 中文"
+
+            assertEquals(expected, preview.previewText)
+            assertEquals(expected.length, preview.charCount)
+            assertEquals(html, item.html)
+            assertEquals(preview, SidePreviewCaches.getRichTextPreview(item, reader))
+            verify(exactly = 0) { reader.getText(any()) }
+        }
+
+    @Test
+    fun `HTML preview remains bounded and does not include script content`() =
+        runTest {
+            val item = createHtmlPasteItem(html = "<script>not a preview</script><pre>${"x".repeat(5000)}</pre>")
+            val preview = SidePreviewCaches.getRichTextPreview(item, mockk())
+
+            assertEquals(4096, preview.previewText.length)
+            assertEquals(5000, preview.charCount)
+            assertEquals("x".repeat(4096), preview.previewText)
         }
 
     @Test

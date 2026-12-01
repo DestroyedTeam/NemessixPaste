@@ -20,6 +20,56 @@ import kotlin.test.assertTrue
 class SideSearchWindowKeyPolicyTest {
 
     @Test
+    fun `Windows content focus catchup requires the current focused recall session`() {
+        assertTrue(
+            shouldRestoreWindowsRecallContentFocus(
+                true,
+                true,
+                SearchShelfInteractionMode.RECALL,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+        assertFalse(
+            shouldRestoreWindowsRecallContentFocus(
+                false,
+                true,
+                SearchShelfInteractionMode.RECALL,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+        assertFalse(
+            shouldRestoreWindowsRecallContentFocus(
+                true,
+                false,
+                SearchShelfInteractionMode.RECALL,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+        assertFalse(
+            shouldRestoreWindowsRecallContentFocus(
+                true,
+                true,
+                SearchShelfInteractionMode.SEARCH_INPUT,
+                FocusedElement.PASTE_LIST,
+            ),
+        )
+    }
+
+    @Test
+    fun `Windows delayed focus never steals from an explicitly chosen control`() {
+        for (element in listOf(FocusedElement.SEARCH_INPUT, FocusedElement.COMMAND, FocusedElement.INLINE_EDITOR)) {
+            assertFalse(
+                shouldRestoreWindowsRecallContentFocus(
+                    true,
+                    true,
+                    SearchShelfInteractionMode.RECALL,
+                    element,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun `explicit find shortcut enters search from real recall focus`() {
         assertEquals(
             SideWindowKeyAction.FOCUS_SEARCH,

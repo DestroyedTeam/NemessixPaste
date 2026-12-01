@@ -15,6 +15,10 @@ class TestWindowManager(
 
     var pasterId: Int = 0
 
+    var interactive: Boolean = true
+
+    override fun canHandleUserInteraction(): Boolean = interactive
+
     var searchFocusRestoreCount: Int = 0
         private set
 

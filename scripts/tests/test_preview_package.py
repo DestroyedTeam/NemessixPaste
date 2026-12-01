@@ -11,6 +11,26 @@ SPEC.loader.exec_module(preview)
 
 
 class PreviewPackageTest(unittest.TestCase):
+    def test_windows_accessibility_module_and_native_bridges_are_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / "runtime"
+            runtime.mkdir()
+            for modules in (None, "java.base java.desktop", "java.base jdk.accessibility.extra"):
+                if modules is not None:
+                    (runtime / "release").write_text(f'MODULES="{modules}"\n')
+                with self.subTest(modules=modules), self.assertRaisesRegex(ValueError, "missing jdk.accessibility"):
+                    preview.verify_windows_accessibility(directory)
+            (runtime / "release").write_text('JAVA_VERSION="21.0.9"\nMODULES="java.base java.desktop jdk.accessibility"\n')
+            (runtime / "bin").mkdir()
+            for name in ("javaaccessbridge.dll", "windowsaccessbridge-64.dll"):
+                with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "missing Java Access Bridge"):
+                    preview.verify_windows_accessibility(directory)
+                (runtime / "bin" / name).write_bytes(b"")
+                with self.subTest(empty=name), self.assertRaisesRegex(ValueError, "missing Java Access Bridge"):
+                    preview.verify_windows_accessibility(directory)
+                (runtime / "bin" / name).write_bytes(b"synthetic container test, not a real native binary")
+            preview.verify_windows_accessibility(directory)
+
     def test_smoke_keeps_macos_keychain_home_but_isolates_application_data(self):
         with patch.dict(preview.os.environ, {"HOME": "/runner-home"}, clear=True):
             for target in preview.TARGETS:
@@ -114,19 +134,48 @@ class PreviewPackageTest(unittest.TestCase):
                     file.write_bytes(b"synthetic test payload")
                     file.chmod(0o755)
                 output = Path(directory) / "output"
-                with patch.object(preview, "verify", return_value=paths) as check:
+                # The archive unit test must also run in a verified source
+                # export without Git installed; real provenance is checked by
+                # the native build/acceptance pipeline, not this fake image.
+                revision = "a" * 40
+                with patch.object(preview, "verify", return_value=paths) as check, patch.object(preview.subprocess, "check_output", return_value=revision) as git:
                     preview.package(image, target, "v0.0.1-preview.2", output)
                     self.assertEqual(2, check.call_count)
+                    git.assert_called_once_with(["git", "rev-parse", "HEAD"], cwd=preview.ROOT, text=True)
                 manifest = json.loads(next(output.glob("NemessixPaste-*.json")).read_text())
                 self.assertEqual("0.0.1-preview.2", manifest["version"])
                 self.assertEqual("PRODUCTION", manifest["appEnvironment"])
                 if target.startswith("macos-"):
                     self.assertFalse((image / "BUILD-INFO.json").exists(), "Do not mutate a signed .app")
                 self.assertEqual("ad-hoc" if target.startswith("macos-") else "unsigned", manifest["signing"])
-                self.assertEqual(40, len(manifest["sourceCommit"]))
+                self.assertEqual(revision, manifest["sourceCommit"])
                 self.assertEqual(set(paths), set(manifest["files"]))
                 self.assertEqual(1, len(list(output.glob("*.sha256"))))
+                self.assertTrue((output / f"SHA256SUMS-v0.0.1-preview.2-{target}.txt").is_file())
                 self.assertFalse((output / "verify-extracted").exists())
+
+    def test_package_with_installer_emits_checksums_and_manifest_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "NemessixPaste"
+            paths = preview.layout(image, "windows-x64")
+            for file in paths.values():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic test payload")
+            installer = Path(directory) / "NemessixPaste-0.0.1.msi"
+            installer.write_bytes(b"synthetic-msi-payload")
+            output = Path(directory) / "output"
+            revision = "b" * 40
+            with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value=revision):
+                preview.package(image, "windows-x64", "v0.0.1-preview.2", output, installer=installer)
+            packaged_msi = output / "NemessixPaste-v0.0.1-preview.2-windows-x64.msi"
+            self.assertTrue(packaged_msi.is_file())
+            self.assertTrue((output / f"{packaged_msi.name}.sha256").is_file())
+            manifest = json.loads((output / "NemessixPaste-v0.0.1-preview.2-windows-x64.json").read_text())
+            self.assertEqual(packaged_msi.name, manifest["installer"]["filename"])
+            self.assertEqual(preview.digest(installer), manifest["installer"]["sha256"])
+            sums = (output / "SHA256SUMS-v0.0.1-preview.2-windows-x64.txt").read_text()
+            self.assertIn("NemessixPaste-v0.0.1-preview.2-windows-x64.zip", sums)
+            self.assertIn(packaged_msi.name, sums)
 
 
 if __name__ == "__main__":

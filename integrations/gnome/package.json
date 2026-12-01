@@ -1,0 +1,6 @@
+{
+  "name": "nemessixpaste-gnome-companion",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test tests/*.test.js"}
+}

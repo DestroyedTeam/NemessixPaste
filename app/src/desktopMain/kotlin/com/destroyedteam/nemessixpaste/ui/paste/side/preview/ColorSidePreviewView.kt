@@ -11,11 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.destroyedteam.nemessixpaste.paste.item.PasteColor
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
 import com.destroyedteam.nemessixpaste.utils.ColorAccessibility.getBestTextColor
 
 @Composable
 fun PasteDataScope.ColorSidePreviewView() {
     getPasteItem(PasteColor::class).let { pasteColor ->
+        ReportSidePasteAccessiblePreview(pasteColor.toHexString())
         SidePasteLayoutView(
             metadata = listOf(pasteColor.toHexString()),
         ) {

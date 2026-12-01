@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.paste
 
+import com.destroyedteam.nemessixpaste.app.AppFileType
 import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.db.TestDriverFactory
 import com.destroyedteam.nemessixpaste.db.createDatabase
@@ -9,19 +10,26 @@ import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTe
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.ImagesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
 import com.destroyedteam.nemessixpaste.task.TaskBuilder
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
 import com.destroyedteam.nemessixpaste.utils.DateUtils
+import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.getJsonUtils
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import okio.Path
+import okio.Path.Companion.toPath
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -120,6 +128,24 @@ class PasteReleaseServiceImageDedupTest {
     }
 
     private class Fixture {
+        val root = Files.createTempDirectory("np-dedup-regression-").toString().toPath()
+        val paths = mockk<UserDataPathProvider>()
+
+        init {
+            every { paths.resolve(null, any<AppFileType>()) } answers { root.resolve(secondArg<AppFileType>().name) }
+            every { paths.resolve(any<Path>(), any<String>(), any<Boolean>(), any<Boolean>()) } answers {
+                firstArg<Path>().resolve(secondArg<String>())
+            }
+            val fs = getFileUtils().fileSystem
+            for (type in listOf(AppFileType.IMAGE, AppFileType.FILE)) {
+                for (relative in listOf("img/a.png", "owner/day/123/one.png", "owner/day/123/two.png")) {
+                    val path = root.resolve(type.name).resolve(relative)
+                    fs.createDirectories(path.parent!!)
+                    fs.write(path) { write(ByteArray(10)) }
+                }
+            }
+        }
+
         val taskSubmitter = ImmediateTaskSubmitter()
         val currentPaste = mockk<CurrentPaste>(relaxed = true)
         val database = createDatabase(TestDriverFactory())
@@ -139,7 +165,7 @@ class PasteReleaseServiceImageDedupTest {
                     pasteItemReader = pasteItemReader,
                     searchContentService = searchContentService,
                     taskSubmitter = taskSubmitter,
-                    userDataPathProvider = mockk(relaxed = true),
+                    userDataPathProvider = paths,
                 )
             service =
                 PasteReleaseService(
@@ -154,19 +180,40 @@ class PasteReleaseServiceImageDedupTest {
                     searchContentService = searchContentService,
                     syncRuntimeInfoDao = mockk(relaxed = true),
                     taskSubmitter = taskSubmitter,
-                    userDataPathProvider = mockk(relaxed = true),
+                    userDataPathProvider = paths,
                 )
         }
     }
 
-    private fun newFixture(): Fixture = Fixture().apply { init(appInfo, searchContentService) }
+    private val fixtures = mutableListOf<Fixture>()
 
-    private fun imageItem(fileHash: String = "file-hash"): ImagesPasteItem =
-        createImagesPasteItem(
+    private fun newFixture(): Fixture =
+        Fixture().apply { init(appInfo, searchContentService) }.also { fixtures.add(it) }
+
+    @AfterTest
+    fun cleanupOwnedResources() {
+        fixtures.forEach { java.io.File(it.root.toString()).deleteRecursively() }
+    }
+
+    private val imageSequence = AtomicInteger(0)
+
+    private fun imageItem(fileHash: String = "file-hash"): ImagesPasteItem {
+        val name = "image-" + imageSequence.incrementAndGet() + ".png"
+        val path =
+            fixtures
+                .last()
+                .root
+                .resolve(AppFileType.IMAGE.name)
+                .resolve("owned")
+                .resolve(name)
+        getFileUtils().fileSystem.createDirectories(path.parent!!)
+        getFileUtils().fileSystem.write(path) { write(ByteArray(10)) }
+        return createImagesPasteItem(
             identifiers = listOf("image/png"),
-            relativePathList = listOf("img/a.png"),
-            fileInfoTreeMap = mapOf("a.png" to SingleFileInfoTree(size = 10L, hash = fileHash)),
+            relativePathList = listOf("owned/" + name),
+            fileInfoTreeMap = mapOf(name to SingleFileInfoTree(size = 10L, hash = fileHash)),
         )
+    }
 
     private suspend fun Fixture.createLoadedRecord(
         item: PasteItem,
@@ -210,14 +257,15 @@ class PasteReleaseServiceImageDedupTest {
                 fixture.createLoadedRecord(item, PasteType.IMAGE_TYPE, DateUtils.nowEpochMilliseconds())
             val loadingId = fixture.createLoadingRecord()
 
-            fixture.service.releaseLocalPasteData(loadingId, listOf(imageItem()), null)
+            val captured = imageItem()
+            fixture.service.releaseLocalPasteData(loadingId, listOf(captured), null)
 
             // Second record is marked deleted with the final item persisted, so the
             // delete task can reclaim the just-written image files.
             val discarded = fixture.pasteDao.getDeletePasteData(loadingId)
             assertNotNull(discarded)
             val discardedItem = discarded.pasteAppearItem as ImagesPasteItem
-            assertContentEquals(listOf("img/a.png"), discardedItem.relativePathList)
+            assertContentEquals(captured.relativePathList, discardedItem.relativePathList)
             assertEquals(item.hash, discarded.hash)
 
             // Only a delete task for the discarded record — never sync or rendering.
@@ -232,41 +280,38 @@ class PasteReleaseServiceImageDedupTest {
                 fixture.taskSubmitter.builder.renderingTaskCount
                     .get(),
             )
-            coVerify(exactly = 0) { fixture.currentPaste.setPasteId(any()) }
+            coVerify(exactly = 1) { fixture.currentPaste.setPasteId(keptId) }
 
-            // First record is untouched.
+            // The stable original id and its resource ownership are retained.
             assertNotNull(fixture.pasteDao.getNoDeletePasteDataBlock(keptId))
         }
 
     @Test
-    fun `identical image outside dedup window is kept`() =
+    fun `identical image outside burst window reuses original and syncs again`() =
         runTest {
             val fixture = newFixture()
             val outsideWindow =
                 DateUtils.nowEpochMilliseconds() -
                     PasteReleaseService.IMAGE_DEDUP_WINDOW.inWholeMilliseconds - 1000L
-            fixture.createLoadedRecord(imageItem(), PasteType.IMAGE_TYPE, outsideWindow)
+            val keptId = fixture.createLoadedRecord(imageItem(), PasteType.IMAGE_TYPE, outsideWindow)
             val loadingId = fixture.createLoadingRecord()
 
             fixture.service.releaseLocalPasteData(loadingId, listOf(imageItem()), null)
 
-            val released = fixture.pasteDao.getNoDeletePasteDataBlock(loadingId)
-            assertNotNull(released)
-            assertEquals(PasteState.LOADED, released.pasteState)
-            assertTrue(
-                fixture.taskSubmitter.builder.deleteIds
-                    .isEmpty(),
-            )
+            assertNotNull(fixture.pasteDao.getDeletePasteData(loadingId))
+            assertNotNull(fixture.pasteDao.getLoadedPasteDataBlock(keptId))
+            assertContentEquals(listOf(loadingId), fixture.taskSubmitter.builder.deleteIds)
             assertEquals(
                 1,
                 fixture.taskSubmitter.builder.syncTaskCount
                     .get(),
             )
             assertEquals(
-                1,
+                0,
                 fixture.taskSubmitter.builder.renderingTaskCount
                     .get(),
             )
+            coVerify(exactly = 1) { fixture.currentPaste.setPasteId(keptId) }
         }
 
     @Test
@@ -293,7 +338,7 @@ class PasteReleaseServiceImageDedupTest {
         }
 
     @Test
-    fun `text pastes keep existing same-hash cleanup semantics`() =
+    fun `identical text now keeps the stable original id too`() =
         runTest {
             val fixture = newFixture()
             val textItem = createTextPasteItem(text = "hello")
@@ -303,12 +348,12 @@ class PasteReleaseServiceImageDedupTest {
 
             fixture.service.releaseLocalPasteData(loadingId, listOf(createTextPasteItem(text = "hello")), null)
 
-            // Existing behavior: the new record is kept and the old same-hash
-            // record is removed (keep-new), untouched by image keep-first dedup.
-            val released = fixture.pasteDao.getNoDeletePasteDataBlock(loadingId)
-            assertNotNull(released)
-            assertEquals(PasteState.LOADED, released.pasteState)
-            assertContentEquals(listOf(oldId), fixture.taskSubmitter.builder.deleteIds)
+            // Full-payload dedup now retains the original identity for every
+            // type, including text, instead of destroying old favorites/tags.
+            assertNotNull(fixture.pasteDao.getDeletePasteData(loadingId))
+            assertNotNull(fixture.pasteDao.getLoadedPasteDataBlock(oldId))
+            assertContentEquals(listOf(loadingId), fixture.taskSubmitter.builder.deleteIds)
+            coVerify(exactly = 1) { fixture.currentPaste.setPasteId(oldId) }
         }
 
     @Test
@@ -388,25 +433,18 @@ class PasteReleaseServiceImageDedupTest {
         }
 
     @Test
-    fun `loaded candidate newer than the window does not trigger dedup`() =
+    fun `delayed identical event reuses newer candidate without moving it backwards`() =
         runTest {
             val fixture = newFixture()
             val now = DateUtils.nowEpochMilliseconds()
-            // The same image was copied again 10s after this record's event and
-            // finished releasing first (out of order); the delayed old record is a
-            // separate operation and must not discard itself against it.
-            fixture.createLoadedRecord(imageItem(), PasteType.IMAGE_TYPE, now)
+            // Delayed consumers retain one payload and must not move the
+            // already-newer history entry backwards in time.
+            val keptId = fixture.createLoadedRecord(imageItem(), PasteType.IMAGE_TYPE, now)
             val loadingId = fixture.createLoadingRecord(createTime = now - 10_000L)
-
             fixture.service.releaseLocalPasteData(loadingId, listOf(imageItem()), null)
-
-            val released = fixture.pasteDao.getNoDeletePasteDataBlock(loadingId)
-            assertNotNull(released)
-            assertEquals(PasteState.LOADED, released.pasteState)
-            assertTrue(
-                fixture.taskSubmitter.builder.deleteIds
-                    .isEmpty(),
-            )
+            assertNotNull(fixture.pasteDao.getDeletePasteData(loadingId))
+            assertEquals(now, assertNotNull(fixture.pasteDao.getLoadedPasteDataBlock(keptId)).createTime)
+            assertContentEquals(listOf(loadingId), fixture.taskSubmitter.builder.deleteIds)
         }
 
     @Test

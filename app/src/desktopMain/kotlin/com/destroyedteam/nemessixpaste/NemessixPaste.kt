@@ -69,6 +69,9 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import io.github.vinceglb.filekit.FileKit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
@@ -268,7 +271,15 @@ class NemessixPaste {
                         val appWindowManager =
                             getManagedService<DesktopAppWindowManager>(ManagedService.WINDOW_MANAGER)
                         getManagedService<AppUpdateService>(ManagedService.APP_UPDATE).start()
-                        koin.get<AppStartUpService>().followConfig()
+                        val appStartUpService = koin.get<AppStartUpService>()
+                        appStartUpService.followConfig()
+                        ioCoroutineDispatcher.launch {
+                            configManager.config
+                                .map { it.enableAutoStartUp }
+                                .distinctUntilChanged()
+                                .drop(1)
+                                .collect { appStartUpService.followConfig() }
+                        }
                         koin.get<NativeMessagingHostService>().register()
                         koin.get<GuidePasteDataService>().initData()
                         ioCoroutineDispatcher.launch { koin.get<CliSymlinkService>().refresh() }

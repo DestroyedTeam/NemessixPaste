@@ -66,6 +66,7 @@ class DesktopPasteMenuService(
     private val uiSupport: UISupport,
     private val userDataPathProvider: UserDataPathProvider,
     private val menuScope: CoroutineScope = namedScope(ioDispatcher, "DesktopPasteMenuService"),
+    private val macPasteDecisionController: MacShelfPasteDecisionController? = null,
 ) : PasteMenuService {
 
     companion object {
@@ -192,32 +193,35 @@ class DesktopPasteMenuService(
     }
 
     override fun quickPasteFromMainWindow(pasteData: PasteData) {
-        menuScope.launch {
-            desktopAppWindowManager.hideMainWindowAndPaste {
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteData,
-                        localOnly = true,
-                        updateCreateTime = true,
-                    ).isSuccess
-            }
-        }
-    }
-
-    override fun quickPasteFromSearchWindow(pasteData: PasteData) {
-        menuScope.launch {
-            // Record identity/type, never clipboard contents, for intermittent mouse-path failures.
-            logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
-            desktopAppWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
+        val action =
+            desktopAppWindowManager.createMainPasteAction { commit ->
                 pasteboardService
                     .tryWritePasteboard(
                         pasteData = pasteData,
                         localOnly = true,
                         updateCreateTime = true,
                         commit = commit,
-                    ).isSuccess
+                    ).getOrNull() != null
             }
-        }
+        menuScope.launch { action() }
+    }
+
+    override fun quickPasteFromSearchWindow(pasteData: PasteData) {
+        val originalAction =
+            desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                // Record the frozen item identity/type, never clipboard contents.
+                logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
+                pasteboardService
+                    .tryWritePasteboard(
+                        pasteData = pasteData,
+                        localOnly = true,
+                        updateCreateTime = true,
+                        commit = commit,
+                    ).getOrNull() != null
+            }
+        val action =
+            macPasteDecisionController?.createPasteAction(pasteData, originalAction = originalAction) ?: originalAction
+        menuScope.launch { action() }
     }
 
     fun fileMenuItemsProvider(
@@ -249,19 +253,26 @@ class DesktopPasteMenuService(
         fromSearchWindow: Boolean,
     ): ContextMenuItem =
         ContextMenuItem(copywriter.getText("paste_plain_text")) {
-            menuScope.launch {
-                // Bind the clicked history object, not the current selection/index (which may
-                // change when recency is updated). Parse only inside the owned paste transaction.
+            // Freeze ownership when the menu action is submitted, not after an IO queue delay.
+            val action =
                 if (fromSearchWindow) {
-                    desktopAppWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
-                        writePlainText(pasteData, commit)
-                    }
+                    desktopAppWindowManager.createSearchPasteAction(
+                        1,
+                    ) { _, commit -> writePlainText(pasteData, commit) }
                 } else {
-                    desktopAppWindowManager.hideMainWindowAndPaste {
-                        writePlainText(pasteData, PasteboardCommit.IMMEDIATE)
-                    }
+                    desktopAppWindowManager.createMainPasteAction { commit -> writePlainText(pasteData, commit) }
                 }
-            }
+            val submittedAction =
+                if (fromSearchWindow && macPasteDecisionController != null) {
+                    macPasteDecisionController.createPasteAction(
+                        pasteData,
+                        explicitPlain = true,
+                        originalAction = action,
+                    )
+                } else {
+                    action
+                }
+            menuScope.launch { submittedAction() }
         }
 
     private suspend fun writePlainText(

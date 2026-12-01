@@ -11,7 +11,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
@@ -19,9 +18,10 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.RtfPasteItem
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2X
-import com.destroyedteam.nemessixpaste.utils.ColorAccessibility
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import org.koin.compose.koinInject
 
 @Composable
@@ -34,20 +34,15 @@ fun PasteDataScope.RtfSidePreviewView() {
     // the current item on every recomposition so a same-content metadata edit is reflected.
     val backgroundColor = Color(rtfPasteItem.getBackgroundColor())
 
-    val themeBackground = AppUIColors.searchCardBackground
-    val rtfBackground =
-        if (backgroundColor == Color.Transparent) {
-            themeBackground
-        } else {
-            backgroundColor.compositeOver(themeBackground)
-        }
-    val isDark = ColorAccessibility.isDarkColor(rtfBackground)
-    val richTextColor =
-        if (isDark == LocalThemeState.current.isCurrentThemeDark) {
-            MaterialTheme.colorScheme.onBackground
-        } else {
-            MaterialTheme.colorScheme.background
-        }
+    val previewColors =
+        richTextPreviewColors(
+            backgroundColor,
+            AppUIColors.searchCardBackground,
+            MaterialTheme.colorScheme.onBackground,
+            MaterialTheme.colorScheme.background,
+            LocalThemeState.current.isCurrentThemeDark,
+            LocalSystemContrast.current,
+        )
 
     val previewKey =
         remember(rtfPasteItem.hash, rtfPasteItem.size) {
@@ -68,6 +63,7 @@ fun PasteDataScope.RtfSidePreviewView() {
     }
 
     val richTextPreview = richTextPreviewResult?.takeIf { it.key == previewKey }?.preview
+    ReportSidePasteAccessiblePreview(richTextPreview?.previewText.orEmpty())
     val charCount = richTextPreview?.charCount ?: 0
 
     SidePasteLayoutView(
@@ -88,9 +84,9 @@ fun PasteDataScope.RtfSidePreviewView() {
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .background(rtfBackground)
+                        .background(previewColors.background)
                         .padding(small2X),
-                style = MaterialTheme.typography.bodySmall.copy(color = richTextColor),
+                style = MaterialTheme.typography.bodySmall.copy(color = previewColors.foreground),
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )

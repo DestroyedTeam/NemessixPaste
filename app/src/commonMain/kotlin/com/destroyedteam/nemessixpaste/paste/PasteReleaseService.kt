@@ -63,16 +63,14 @@ class PasteReleaseService(
         private const val DISCARD_PUSH_PREPARED_ATTEMPTS = 3
         private val DISCARD_PUSH_PREPARED_RETRY_DELAY = 50.milliseconds
 
-        // Keep-first image dedup window, measured between record createTimes.
-        // Wide enough to cover a duplicate write from a single clipboard operation
-        // (Snipping Tool writes twice, 30–90 ms apart) plus collection latency,
-        // short enough to rarely collapse intentional re-copies.
+        // Burst events need no second sync; a later intentional re-copy still
+        // reuses its history id but syncs again. This is NOT a dedup age cutoff.
         val IMAGE_DEDUP_WINDOW = 5.seconds
     }
 
     private val logger = KotlinLogging.logger {}
 
-    private val imageDedupMutex = StripedMutex()
+    private val localContentDedupMutex = StripedMutex()
 
     @OptIn(ExperimentalTime::class)
     private fun TaskBuilder.markDeleteSameHash(
@@ -84,16 +82,27 @@ class PasteReleaseService(
             return
         }
 
+        val newest = pasteDao.getLoadedPasteDataBlock(newPasteDataId) ?: return
+        // Never reclaim binary resources still used by older render/sync tasks.
+        // Local binary dedup below discards only the new, unconsumed resources.
+        val items = newest.getPasteAppearItems()
+        if (items.any { it is PasteFiles }) return
+        val identity = PastePayloadIdentity(userDataPathProvider)
         val idList =
-            pasteDao.getSameHashPasteDataIds(
-                newPasteDataHash,
-                newPasteDataType,
-                newPasteDataId,
-            )
-
-        database.transaction {
-            database.pasteDatabaseQueries.markDeletePasteData(idList)
-            addDeletePasteTasks(idList)
+            pasteDao
+                .getSameHashPasteDataIds(newPasteDataHash, newPasteDataType, newPasteDataId)
+                .filter { oldId ->
+                    val old = pasteDao.getLoadedPasteDataBlock(oldId)
+                    old != null &&
+                        old.remote == newest.remote &&
+                        old.appInstanceId == newest.appInstanceId &&
+                        identity.matches(old, items)
+                }
+        if (idList.isNotEmpty()) {
+            database.transaction {
+                database.pasteDatabaseQueries.markDeletePasteData(idList)
+                addDeletePasteTasks(idList)
+            }
         }
     }
 
@@ -141,17 +150,19 @@ class PasteReleaseService(
             val hash = firstItem.hash
             val pasteType = firstItem.getPasteType()
 
-            val isLocalNonRefImage =
-                !pasteData.remote &&
-                    pasteType.isImage() &&
-                    firstItem is PasteFiles &&
-                    !firstItem.isRefFiles() &&
-                    hash.isNotEmpty()
-
             val change =
-                if (isLocalNonRefImage) {
-                    releaseLocalImageDeduped(pasteData, firstItem, remainingItems, size, hash, pasteType, id)
-                        ?: return@let
+                if (!pasteData.remote && hash.isNotEmpty()) {
+                    releaseLocalDeduped(
+                        pasteData,
+                        firstItem,
+                        remainingItems,
+                        size,
+                        hash,
+                        pasteType,
+                        id,
+                        maxFileSize,
+                        targetAppInstanceIds,
+                    ) ?: return@let
                 } else {
                     persistLoaded(pasteData, firstItem, remainingItems, size, hash, pasteType, id)
                 }
@@ -232,34 +243,13 @@ class PasteReleaseService(
         }
 
     /**
-     * Keep-first dedup for locally collected non-ref images: a single clipboard
-     * operation can fire multiple clipboard events (Windows Snipping Tool writes
-     * twice per capture), each collected into an identical record. Non-ref images
-     * intentionally bypass [markDeleteSameHash] (the #2693 resource-lifecycle
-     * guard), so an identical local image whose record was created within
-     * [IMAGE_DEDUP_WINDOW] of this one identifies this record as that duplicate:
-     * keep the first record, discard this one. The window compares record
-     * createTimes (event proximity), so slow image processing before release
-     * cannot shrink it.
-     *
-     * The duplicate probe and the row's final state commit run under a per-hash
-     * striped lock: without it, two concurrent releases of the same image could
-     * each miss the other's not-yet-committed record and both survive (macOS and
-     * Linux launch a consumer per clipboard change; only the Windows pipeline
-     * serializes consumes).
-     *
-     * When discarding, the final items (with the real file paths) must be
-     * persisted before the row is marked deleted — at this point the row still
-     * holds the pre-collect placeholder, and deleting it as-is would orphan the
-     * just-written files. Only a delete task is created, never sync or rendering
-     * tasks, so the discarded record never has in-flight consumers and clearing
-     * its files cannot race anything — which is what keeps the #2693 guard
-     * intact.
-     *
-     * Returns null when the record was discarded as a duplicate, otherwise the
-     * result of persisting the record as LOADED.
+     * Reuse a fully matching local payload regardless of age, without losing its
+     * favorite/tags or resource ownership. Probe and commit share a striped lock
+     * so parallel clipboard consumers cannot both miss an uncommitted peer.
+     * Persist final new paths BEFORE marking the duplicate deleted (#2693).
+     * Do not render/sync that discarded id; a re-copy syncs the kept id instead.
      */
-    private suspend fun releaseLocalImageDeduped(
+    private suspend fun releaseLocalDeduped(
         pasteData: PasteData,
         firstItem: PasteItem,
         remainingItems: List<PasteItem>,
@@ -267,39 +257,75 @@ class PasteReleaseService(
         hash: String,
         pasteType: PasteType,
         id: Long,
+        maxFileSize: Long,
+        targetAppInstanceIds: Set<String>?,
     ): Boolean? =
-        imageDedupMutex.withLock("${pasteType.type}:$hash") {
-            val windowMillis = IMAGE_DEDUP_WINDOW.inWholeMilliseconds
-            val keptId =
-                pasteDao.getRecentSameHashLocalPasteId(
-                    hash = hash,
-                    pasteType = pasteType.type,
-                    minCreateTime = pasteData.createTime - windowMillis,
-                    maxCreateTime = pasteData.createTime + windowMillis,
-                    excludeId = id,
-                )
-
-            if (keptId == null) {
-                persistLoaded(pasteData, firstItem, remainingItems, size, hash, pasteType, id)
-            } else {
-                logger.info { "Discarding duplicate local image paste id=$id, keeping recent record id=$keptId" }
-                taskSubmitter.submit {
-                    database.transaction {
-                        writeLoadedRow(
-                            firstItem = firstItem,
-                            remainingItems = remainingItems,
-                            size = size,
-                            hash = hash,
-                            pasteType = pasteType,
-                            id = id,
-                            pasteSearchContent = null,
-                        )
-                        database.pasteDatabaseQueries.markDeletePasteData(listOf(id))
-                        addDeletePasteTasks(listOf(id))
+        localContentDedupMutex.withLock("${pasteData.appInstanceId}:${pasteType.type}:$hash") {
+            val items = listOf(firstItem) + remainingItems
+            val identity = PastePayloadIdentity(userDataPathProvider)
+            var beforeId = Long.MAX_VALUE
+            // Bound collision-bucket scanning too. On exhaustion, preserve the new
+            // capture rather than blocking a consumer or guessing equivalence.
+            for (attempt in 0 until 128) {
+                val kept =
+                    pasteDao
+                        .getLocalLoadedPasteCandidates(
+                            hash,
+                            pasteType.type,
+                            pasteData.appInstanceId,
+                            beforeId,
+                            id,
+                        ).firstOrNull() ?: break
+                if (kept.id >= beforeId) break
+                beforeId = kept.id
+                if (identity.matches(kept, items)) {
+                    var reused = false
+                    taskSubmitter.submit {
+                        database.transaction {
+                            // Editing/deletion may race the IO probe. Recheck the
+                            // complete stored payload under the write transaction.
+                            val current = pasteDao.getLoadedPasteDataBlock(kept.id)
+                            if (current != null &&
+                                !current.remote &&
+                                current.appInstanceId == pasteData.appInstanceId &&
+                                current.hash == kept.hash &&
+                                current.size == kept.size &&
+                                current.pasteAppearItem?.toStoredJson() == kept.pasteAppearItem?.toStoredJson() &&
+                                current.pasteCollection.toStoredJson() == kept.pasteCollection.toStoredJson()
+                            ) {
+                                writeLoadedRow(firstItem, remainingItems, size, hash, pasteType, id, null)
+                                if (database.pasteDatabaseQueries.change().executeAsOne() > 0) {
+                                    database.pasteDatabaseQueries.markDeletePasteData(listOf(id))
+                                    database.pasteDatabaseQueries.updateCreateTime(
+                                        time = maxOf(current.createTime, pasteData.createTime),
+                                        id = current.id,
+                                    )
+                                    addDeletePasteTasks(listOf(id))
+                                    val hasTargets = targetAppInstanceIds == null || targetAppInstanceIds.isNotEmpty()
+                                    if (hasTargets &&
+                                        pasteData.createTime - current.createTime >
+                                        IMAGE_DEDUP_WINDOW.inWholeMilliseconds
+                                    ) {
+                                        addSyncTask(
+                                            current.id,
+                                            maxFileSize,
+                                            current.appInstanceId,
+                                            targetAppInstanceIds,
+                                        )
+                                    }
+                                    reused = true
+                                }
+                            }
+                        }
+                    }
+                    if (reused) {
+                        logger.info { "Reusing identical local payload id=${kept.id}; discarding new capture id=$id" }
+                        currentPaste.setPasteId(kept.id)
+                        return@withLock null
                     }
                 }
-                null
             }
+            persistLoaded(pasteData, firstItem, remainingItems, size, hash, pasteType, id)
         }
 
     /**

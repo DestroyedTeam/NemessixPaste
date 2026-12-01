@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,6 +23,7 @@ object NemessixPasteTheme {
         val themeDetector = koinInject<ThemeDetector>()
 
         val themeConfig by themeDetector.themeConfig.collectAsState()
+        val systemContrast by themeDetector.systemContrast.collectAsState()
 
         // Dynamic since Compose Multiplatform 1.12: recomposes when the OS theme
         // changes, and is already correct on the first frame — so the resolved
@@ -30,19 +33,25 @@ object NemessixPasteTheme {
         val userSelectedFont by rememberUserSelectedFont()
 
         val themeState =
-            remember(themeConfig, isSystemInDark) {
-                createThemeState(themeConfig, isSystemInDark)
+            remember(themeConfig, isSystemInDark, systemContrast) {
+                val normal = createThemeState(themeConfig, isSystemInDark)
+                normal.copy(colorScheme = resolveContrastColorScheme(normal.colorScheme, systemContrast))
             }
 
-        val themeExt = ThemeExt.buildThemeExt(themeState.isCurrentThemeDark)
+        val themeExt = resolveContrastThemeExt(ThemeExt.buildThemeExt(themeState.isCurrentThemeDark), systemContrast)
 
-        CompositionLocalProvider(LocalThemeExtState provides themeExt) {
+        CompositionLocalProvider(LocalThemeExtState provides themeExt, LocalSystemContrast provides systemContrast) {
             MaterialTheme(
                 colorScheme = themeState.colorScheme,
                 typography = MaterialTheme.typography.withCustomFonts(userSelectedFont),
             ) {
                 CompositionLocalProvider(
                     LocalThemeState provides themeState,
+                    LocalTextSelectionColors provides
+                        (
+                            systemContrast?.let { TextSelectionColors(it.highlight, it.highlight) }
+                                ?: LocalTextSelectionColors.current
+                        ),
                 ) {
                     content()
                 }

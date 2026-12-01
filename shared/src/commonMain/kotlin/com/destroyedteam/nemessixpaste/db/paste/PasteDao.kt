@@ -63,6 +63,15 @@ interface PasteDao : SearchPasteData {
         excludeId: Long,
     ): List<Long>
 
+    /** One row per keyset page: no day/window/tag cutoff and no remote resource owners. */
+    fun getLocalLoadedPasteCandidates(
+        hash: String,
+        pasteType: Int,
+        appInstanceId: String,
+        beforeId: Long,
+        excludeId: Long,
+    ): List<PasteData>
+
     /**
      * Returns the id of a LOADED, locally collected record with the same hash
      * and paste type created inside ([minCreateTime], [maxCreateTime]), or null.

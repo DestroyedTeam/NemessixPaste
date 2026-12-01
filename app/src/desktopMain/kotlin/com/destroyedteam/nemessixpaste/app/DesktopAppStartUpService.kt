@@ -6,6 +6,8 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.presist.FilePersist
 import com.destroyedteam.nemessixpaste.utils.getAppEnvUtils
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
 import okio.Path
@@ -18,6 +20,7 @@ import java.security.MessageDigest
 import java.util.Locale
 
 internal const val LEGACY_APP_NAME: String = "CrossPaste"
+internal const val WINDOWS_RUN_REGISTRY_KEY: String = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 internal const val LINUX_LAUNCHER_NAME: String = "nemessixpaste"
 internal const val CURRENT_LINUX_DESKTOP_FILE: String = "nemessixpaste.desktop"
 internal const val LEGACY_LINUX_DESKTOP_FILE: String = "crosspaste.desktop"
@@ -364,11 +367,54 @@ class MacAppStartUpService(
     }
 }
 
-class WindowsAppStartUpService(
+internal interface WindowsRunRegistryStore {
+    fun getValue(name: String): String?
+
+    fun setValue(
+        name: String,
+        value: String,
+    )
+
+    fun deleteValueIfExists(name: String)
+}
+
+internal object JnaWindowsRunRegistryStore : WindowsRunRegistryStore {
+    override fun getValue(name: String): String? {
+        if (!Advapi32Util.registryKeyExists(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY)) return null
+        if (!Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY, name)) return null
+        return Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY, name)
+    }
+
+    override fun setValue(
+        name: String,
+        value: String,
+    ) {
+        Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY)
+        Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY, name, value)
+    }
+
+    override fun deleteValueIfExists(name: String) {
+        if (
+            Advapi32Util.registryKeyExists(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY) &&
+            Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY, name)
+        ) {
+            Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, WINDOWS_RUN_REGISTRY_KEY, name)
+        }
+    }
+}
+
+class WindowsAppStartUpService internal constructor(
     appLaunchState: DesktopAppLaunchState,
     appPathProvider: AppPathProvider,
     private val configManager: DesktopConfigManager,
+    private val registryStore: WindowsRunRegistryStore,
 ) : AppStartUpService {
+
+    constructor(
+        appLaunchState: DesktopAppLaunchState,
+        appPathProvider: AppPathProvider,
+        configManager: DesktopConfigManager,
+    ) : this(appLaunchState, appPathProvider, configManager, JnaWindowsRunRegistryStore)
 
     private val logger: KLogger = KotlinLogging.logger {}
 
@@ -391,29 +437,9 @@ class WindowsAppStartUpService(
 
     override fun isAutoStartUp(): Boolean {
         val expectedValue = getRegValue() ?: return false
-        val command =
-            listOf(
-                "reg",
-                "query",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                AppName,
-            )
-
         runCatching {
-            val process =
-                ProcessBuilder()
-                    .command(command)
-                    .start()
-
-            val result =
-                process.inputStream.bufferedReader().use { reader ->
-                    reader.lineSequence().firstOrNull { it.contains("REG_SZ") }
-                }
-            process.waitFor()
-
-            if (result != null) {
-                val registryValue = result.substringAfter("REG_SZ").trim()
+            val registryValue = registryStore.getValue(AppName)?.trim()
+            if (registryValue != null) {
                 if (registryValue.equals(expectedValue, ignoreCase = true)) {
                     logger.info { "$AppName is set to start on boot with the correct path." }
                     return true
@@ -432,41 +458,16 @@ class WindowsAppStartUpService(
     override fun makeAutoStartUp() {
         runCatching {
             // Run value names are case-insensitive on Windows; deleting the
-            // canonical legacy name retires every casing of NemessixPaste.
-            check(deleteRunValue(LEGACY_APP_NAME)) {
-                "Unable to remove the legacy $LEGACY_APP_NAME Run value"
-            }
+            // canonical legacy name retires every casing of the legacy entry.
+            registryStore.deleteValueIfExists(LEGACY_APP_NAME)
             val registryValue = getRegValue()
             if (registryValue == null) {
                 logger.warn { "Auto startup is unavailable until NemessixPaste has a Microsoft Store identity." }
                 return@runCatching
             }
             if (!isAutoStartUp()) {
-                val command =
-                    listOf(
-                        "reg",
-                        "add",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                        "/v",
-                        AppName,
-                        "/d",
-                        registryValue,
-                        "/f",
-                    )
-                val process =
-                    ProcessBuilder()
-                        .command(command)
-                        .redirectErrorStream(true)
-                        .start()
-
-                process.inputStream.bufferedReader().use { it.readText() }
-                val exitCode = process.waitFor()
-
-                if (exitCode == 0) {
-                    logger.info { "Command executed successfully: $command" }
-                } else {
-                    logger.warn { "Command exited with code $exitCode: ${command.joinToString(" ")}" }
-                }
+                registryStore.setValue(AppName, registryValue)
+                logger.info { "Set Windows Run startup entry for $AppName" }
             }
         }.onFailure { e ->
             logger.error(e) { "Failed to make auto startup" }
@@ -475,41 +476,13 @@ class WindowsAppStartUpService(
 
     override fun removeAutoStartUp() {
         runCatching {
-            val failedNames = windowsRunRegistryValueNamesToRemove().filterNot(::deleteRunValue)
-            check(failedNames.isEmpty()) {
-                "Unable to remove Run values: ${failedNames.joinToString()}"
+            windowsRunRegistryValueNamesToRemove().forEach { valueName ->
+                registryStore.deleteValueIfExists(valueName)
+                logger.info { "Auto startup removed successfully for $valueName" }
             }
         }.onFailure { e ->
             logger.error(e) { "Failed to remove auto startup" }
         }
-    }
-
-    private fun deleteRunValue(valueName: String): Boolean {
-        val command =
-            listOf(
-                "reg",
-                "delete",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                valueName,
-                "/f",
-            )
-        val process =
-            ProcessBuilder()
-                .command(command)
-                .redirectErrorStream(true)
-                .start()
-        process.inputStream.bufferedReader().use { it.readText() }
-        val exitCode = process.waitFor()
-        // reg.exe returns 1 when the value does not exist; cleanup is idempotent.
-        if (exitCode == 0) {
-            logger.info { "Auto startup removed successfully for $valueName" }
-            return true
-        } else if (exitCode != 1) {
-            logger.warn { "Command exited with code $exitCode: ${command.joinToString(" ")}" }
-            return false
-        }
-        return true
     }
 }
 

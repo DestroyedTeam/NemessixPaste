@@ -184,7 +184,10 @@ class DesktopMigrationTest {
                 readOnlyDir
                     .toPath()
                     .fileSystem.userPrincipalLookupService
-                    .lookupPrincipalByName(System.getProperty("user.name"))
+                    .lookupPrincipalByName(
+                        com.sun.jna.platform.win32.Advapi32Util
+                            .getUserName(),
+                    )
             val deny =
                 AclEntry
                     .newBuilder()

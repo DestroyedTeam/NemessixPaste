@@ -4,6 +4,9 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.plugin.type.PasteTypePlugin
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
+import java.io.File
+import java.io.InputStream
+import java.io.Reader
 
 class DesktopWriteTransferableBuilder {
 
@@ -16,7 +19,29 @@ class DesktopWriteTransferableBuilder {
         pasteItem: PasteItem,
         mixedCategory: Boolean,
     ): DesktopWriteTransferableBuilder {
+        val fileFlavor = DataFlavor.javaFileListFlavor.toPasteDataFlavor()
+        val previousFiles = (map[fileFlavor] as? List<*>)?.filterIsInstance<File>().orEmpty()
         pasteTypePlugin.buildTransferable(pasteItem, mixedCategory, map)
+        val currentFiles = (map[fileFlavor] as? List<*>)?.filterIsInstance<File>()
+        if (currentFiles != null) {
+            val files = (currentFiles + previousFiles).distinct()
+            map[fileFlavor] = files
+            if (mixedCategory && files.isNotEmpty()) {
+                map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
+                    files
+                        .joinToString(separator = "\r\n", postfix = "\r\n") {
+                            it.toPath().toUri().toASCIIString()
+                        }.byteInputStream()
+            }
+            val gnomeFlavor = PasteDataFlavors.GNOME_COPIED_FILES_FLAVOR.toPasteDataFlavor()
+            if (map.containsKey(gnomeFlavor)) {
+                map[gnomeFlavor] =
+                    files
+                        .joinToString(separator = "\n", prefix = "copy\n") {
+                            it.toPath().toUri().toASCIIString()
+                        }.byteInputStream()
+            }
+        }
         return this
     }
 
@@ -42,6 +67,31 @@ class DesktopWriteTransferable(
 ) : PasteTransferable,
     Transferable {
 
+    // AWT/native consumers may probe a representation before the destination reads it.
+    // Never publish the same exhausted stream/reader twice. Freeze on the producer's IO
+    // path, close the source, and retain only one reusable backing value per flavor.
+    private class RepeatableValue(
+        val read: () -> Any,
+    )
+
+    init {
+        map.replaceAll { _, value ->
+            when (value) {
+                is InputStream -> {
+                    val bytes = value.use { it.readBytes() }
+                    RepeatableValue { bytes.inputStream() }
+                }
+                is Reader -> {
+                    val text = value.use { it.readText() }
+                    RepeatableValue { text.reader() }
+                }
+                else -> value
+            }
+        }
+    }
+
+    private fun readValue(value: Any?): Any? = if (value is RepeatableValue) value.read() else value
+
     private val privateDataProviders = LinkedHashMap<DataFlavor, () -> Any>()
 
     private var dataFlavors = map.keys.toTypedArray()
@@ -61,16 +111,16 @@ class DesktopWriteTransferable(
         dataFlavors = (map.keys + privateDataProviders.keys).toTypedArray()
     }
 
-    override fun getTransferDataFlavors(): Array<DataFlavor> = dataFlavors
+    override fun getTransferDataFlavors(): Array<DataFlavor> = dataFlavors.copyOf()
 
     override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean =
         map.containsKey(flavor) || privateDataProviders.containsKey(flavor)
 
     override fun getTransferData(flavor: DataFlavor?): Any =
-        privateDataProviders[flavor]?.invoke() ?: map[flavor] ?: NoneTransferData
+        privateDataProviders[flavor]?.invoke() ?: readValue(map[flavor]) ?: NoneTransferData
 
     override fun getTransferData(pasteDataFlavor: PasteDataFlavor): Any {
         pasteDataFlavor as DesktopPasteDataFlavor
-        return map[pasteDataFlavor.dataFlavor] ?: NoneTransferData
+        return readValue(map[pasteDataFlavor.dataFlavor]) ?: NoneTransferData
     }
 }

@@ -130,9 +130,17 @@ jobs:
             konan-${{ runner.os }}-
 
       - name: Install native build dependencies
+        # fonts-noto-cjk is a test-environment requirement, not a build one: the
+        # desktop render tests lay out the real zh/zh_hant UI copy, and a bare
+        # ubuntu image has no CJK face at all. Without it every CJK string is one
+        # unbreakable run of .notdef boxes, so a 200%-scaled label cannot wrap and
+        # the layout assertions fail on font coverage rather than on layout.
+        # Every supported desktop OS (Windows 11, macOS, mainstream Linux) ships a
+        # CJK face, so this restores parity with the real runtime instead of
+        # relaxing the assertion.
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev
+          sudo apt-get install -y libsqlite3-dev fonts-noto-cjk
 
       # The committed gradle.properties targets modest dev machines; the public
       # ubuntu-latest runner has 4 vCPUs / 16 GB RAM. The last value of a property

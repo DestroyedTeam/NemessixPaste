@@ -29,8 +29,12 @@ on:
 
 # Packages stay in this private repository. No upstream bucket/store, signing
 # secret, rolling tag deletion or automatic update-channel publication.
+# id-token + attestations permissions enable zero-secret GitHub SLSA build
+# provenance attestations when supported by the repository plan.
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 concurrency:
   group: private-preview-${{ github.ref }}
@@ -102,7 +106,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth
+          # fonts-noto-cjk: same parity argument as ci.yml — the render tests lay
+          # out real zh/zh_hant copy, and a bare image has no CJK face, so the
+          # 200%-scaled labels cannot wrap and fail on font coverage, not layout.
+          sudo apt-get install -y libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth fonts-noto-cjk
       - name: Format before build
         run: |
           ./gradlew ktlintFormat --no-daemon
@@ -115,6 +122,9 @@ jobs:
         # Keep the existing installation's data/Keychain namespace. The
         # prerelease property and GitHub release flag carry preview status.
         run: ./gradlew :app:createDistributable -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+      - name: Build Windows MSI installer
+        if: runner.os == 'Windows'
+        run: ./gradlew :app:packageMsi -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
       - name: Verify macOS installer in isolated staging (no installation)
         if: runner.os == 'macOS'
         run: bash scripts/install-nemessixpaste-macos-local.sh --no-build --verify-only
@@ -130,13 +140,31 @@ jobs:
         if: runner.os == 'macOS'
         run: python scripts/preview-package.py smoke --target '${{ matrix.target }}' --gui
       - name: Archive verified application and SHA-256 manifest
-        run: python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG"
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            MSI_PATH="$(ls app/build/compose/binaries/main/msi/NemessixPaste-*.msi | head -n 1)"
+            python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG" --installer "$MSI_PATH"
+          else
+            python scripts/preview-package.py package --target '${{ matrix.target }}' --tag "$PREVIEW_TAG"
+          fi
+      - name: Generate GitHub SLSA build provenance attestation
+        # Zero-secret Sigstore/SLSA v1.0 provenance attestation for open-source
+        # release verification (`gh attestation verify`). Gracefully continues
+        # when repository plan/visibility does not yet enable attestations.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            build/preview/NemessixPaste-*.zip
+            build/preview/NemessixPaste-*.tar.gz
+            build/preview/NemessixPaste-*.msi
       - name: Upload private preview packages
         uses: actions/upload-artifact@v4
         with:
           name: preview-${{ matrix.target }}-${{ github.sha }}
           path: |
             build/preview/NemessixPaste-*
+            build/preview/SHA256SUMS-*
             build/preview/*-smoke.json
           if-no-files-found: error
           retention-days: 14

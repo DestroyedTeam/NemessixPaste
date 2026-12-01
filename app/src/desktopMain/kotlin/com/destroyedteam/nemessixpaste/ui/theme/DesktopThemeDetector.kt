@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.update
 
 class DesktopThemeDetector(
     private val configManager: CommonConfigManager,
+    contrastSource: SystemContrastSource = NoSystemContrastSource,
 ) : ThemeDetector {
 
     private val _themeConfig =
@@ -20,6 +21,8 @@ class DesktopThemeDetector(
         )
 
     override val themeConfig: StateFlow<ThemeConfig> = _themeConfig.asStateFlow()
+
+    override val systemContrast: StateFlow<SystemContrastPalette?> = contrastSource.palette
 
     override fun setThemeConfig(
         isFollowSystem: Boolean,

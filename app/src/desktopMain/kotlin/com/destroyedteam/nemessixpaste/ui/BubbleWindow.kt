@@ -41,6 +41,7 @@ import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.BubbleWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
@@ -131,9 +132,11 @@ fun BubbleWindow(windowIcon: Painter?) {
     val searchResults by pasteSearchViewModel.searchResults.collectAsState()
 
     val isMac = remember { platform.isMacos() }
+    val isWindows = remember { platform.isWindows() }
+    val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
 
     val bubbleBodySize = appSizeValue.bubbleBodySize
-    val bubbleTailHeight = appSizeValue.bubbleTailHeight
+    val bubbleTailHeight = if (isWindows) 0.dp else appSizeValue.bubbleTailHeight
     val windowSize = DpSize(bubbleBodySize.width, bubbleBodySize.height + bubbleTailHeight)
     val gap = 4.dp
 
@@ -247,11 +250,15 @@ fun BubbleWindow(windowIcon: Painter?) {
         icon = windowIcon,
         alwaysOnTop = true,
         undecorated = true,
-        transparent = true,
+        transparent = !isWindows,
         resizable = false,
     ) {
         if (isMac) {
             MacAcrylicEffect(window = this.window)
+        } else if (isWindows) {
+            LaunchedEffect(window, isCurrentThemeDark, bubbleWindowInfo.show) {
+                applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
+            }
         }
 
         DisposableEffect(Unit) {
@@ -293,6 +300,7 @@ fun BubbleWindow(windowIcon: Painter?) {
                 pasteDao = pasteDao,
                 onEscape = { appWindowManager.hideBubbleWindow() },
                 tailCenterFraction = tailCenterFraction,
+                isWindows = isWindows,
             )
         }
     }
@@ -304,6 +312,7 @@ private fun BubbleWindowContent(
     pasteDao: PasteDao,
     onEscape: () -> Unit,
     tailCenterFraction: Float,
+    isWindows: Boolean,
 ) {
     val appSizeValue = LocalDesktopAppSizeValueState.current
 
@@ -318,7 +327,7 @@ private fun BubbleWindowContent(
     }
 
     val cornerRadius = appSizeValue.bubbleCornerRadius
-    val tailHeight = appSizeValue.bubbleTailHeight
+    val tailHeight = if (isWindows) 0.dp else appSizeValue.bubbleTailHeight
     val shape: Shape =
         remember(tailCenterFraction) {
             BubbleShape(cornerRadius, appSizeValue.bubbleTailWidth, tailHeight, tailCenterFraction)
@@ -335,7 +344,7 @@ private fun BubbleWindowContent(
                     } else {
                         false
                     }
-                }.clip(shape)
+                }.then(if (isWindows) Modifier else Modifier.clip(shape))
                 .background(MaterialTheme.colorScheme.surface),
     ) {
         Box(

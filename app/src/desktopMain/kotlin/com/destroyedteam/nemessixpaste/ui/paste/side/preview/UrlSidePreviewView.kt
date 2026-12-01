@@ -23,6 +23,7 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.base.SmartImageDisplayStrategy
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
@@ -51,6 +52,8 @@ fun PasteDataScope.UrlSidePreviewView() {
     val smartImageDisplayStrategy = remember { SmartImageDisplayStrategy() }
 
     val urlPasteItem = getPasteItem(UrlPasteItem::class)
+    val visibleMetadata = normalizeSidePasteMetadata(listOfNotNull(urlPasteItem.getTitle(), urlPasteItem.url))
+    ReportSidePasteAccessiblePreview(visibleMetadata.joinToString("\n"))
     val previewRequestKey = "${pasteData.id}:${urlPasteItem.hash}:${urlPasteItem.size}"
     val cacheResultState by produceState<UrlPreviewCacheResult?>(
         initialValue = null,
@@ -89,7 +92,7 @@ fun PasteDataScope.UrlSidePreviewView() {
         }
 
     SidePasteLayoutView(
-        metadata = listOfNotNull(urlPasteItem.getTitle(), urlPasteItem.url),
+        metadata = visibleMetadata,
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (shouldUseCachedUrlPreview(cacheResult?.exists == true)) {

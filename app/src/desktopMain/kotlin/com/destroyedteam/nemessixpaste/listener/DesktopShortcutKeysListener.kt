@@ -9,9 +9,10 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 
 class DesktopShortcutKeysListener(
-    platform: Platform,
+    private val platform: Platform,
     private val shortcutKeys: ShortcutKeys,
     private val nativeInputEventSuppressor: NativeInputEventSuppressor = ReflectiveNativeInputEventSuppressor,
+    private val portalShortcuts: Boolean = false,
 ) : ShortcutKeysListener,
     NativeKeyListener {
 
@@ -183,6 +184,9 @@ class DesktopShortcutKeysListener(
         }
 
     override fun nativeKeyPressed(nativeEvent: NativeKeyEvent) {
+        // A portal chord is exclusive and must never toggle twice when XWayland also
+        // delivers it to the focused app. Escape remains local; editing still records keys.
+        if (portalShortcuts && !editShortcutKeysMode && nativeEvent.keyCode != NativeKeyEvent.VC_ESCAPE) return
         if (!editShortcutKeysMode) {
             // Ignore our injected paste in the shortcut recognizer, but never consume
             // it from the foreground application. Only the complete configured key-down
@@ -232,7 +236,10 @@ class DesktopShortcutKeysListener(
             PasteInjectionEvent.INACTIVE -> Unit
         }
 
-        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode)) {
+        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode) && !platform.isMacos()) {
+            // On macOS, swallowing KeyUp inside the CGEventTap can leave the primary key stuck
+            // down in kCGEventSourceStateHIDSystemState while KeyDown + repeats are already
+            // blocked. Let KeyUp propagate on macOS so OS HID state always releases cleanly.
             nativeInputEventSuppressor.suppress(nativeEvent)
         }
     }

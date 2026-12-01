@@ -46,7 +46,8 @@ data class DesktopAppConfig(
     override val enableSoundEffect: Boolean = true,
     override val enableUrlPreview: Boolean = true,
     val legacySoftwareCompatibility: Boolean = false,
-    override val pastePrimaryTypeOnly: Boolean = true,
+    // Preserve all representations for new profiles. Serialized explicit user choices survive.
+    override val pastePrimaryTypeOnly: Boolean = false,
     override val useNetworkInterfaces: String = "[]",
     val ocrLanguage: String = "",
     val useManualProxy: Boolean = false,

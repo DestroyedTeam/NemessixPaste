@@ -1,0 +1,24 @@
+{
+  "source": "app/src/desktopMain/composeResources/drawable/nemessixpaste_tray.svg",
+  "sourceSha256": "f82a15bc6db44c1d6a3215d4724f8d85c86117bce33432d62228d73d123ab167",
+  "renderer": {
+    "sharp": "0.35.4",
+    "vips": "8.18.6"
+  },
+  "ownerApproval": "2026-09-09: 是的，应该统一，任何地方",
+  "scope": "Asset exports only; native runtime and UIOS release verification remain separate.",
+  "outputs": {
+    "app/src/desktopMain/composeResources/drawable/application_icon.png": {
+      "bytes": 38528,
+      "sha256": "6efe78e4980e9fb790d9ab9f3ac3aed86be42dca1c8c468942fb6dd23f965696"
+    },
+    "app/src/desktopMain/resources/branding/NemessixPaste.ico": {
+      "bytes": 9404,
+      "sha256": "8fd30b92f0d7bed8476f644116dfcdf9c7874ab13dd6bfeecd2a38977c3d705f"
+    },
+    "app/src/desktopMain/resources/branding/NemessixPaste.icns": {
+      "bytes": 78473,
+      "sha256": "40c4938ac10e2b0b60cd29ad8155c95bf49d64da2ed0586b7540690c93250995"
+    }
+  }
+}

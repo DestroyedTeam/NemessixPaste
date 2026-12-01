@@ -37,6 +37,55 @@ class AppWindowManagerTest {
     }
 
     @Test
+    fun `locked desktop rejects all new presentations without changing focus or navigation`() =
+        runBlocking {
+            val manager = createWindowManager()
+            manager.interactive = false
+            manager.managementReopenHandler = { error("Locked request must not navigate") }
+            manager.requestManagementWindow(WindowTrigger.SHORTCUT)
+            manager.showMainWindow(WindowTrigger.SYSTEM)
+            manager.showSearchWindow(WindowTrigger.TRAY_ICON)
+            manager.showSearchWindowPreview()
+            manager.showBubbleWindow(1)
+            manager.switchSearchWindow(WindowTrigger.SHORTCUT) { error("Must not capture the lock screen") }
+            assertFalse(manager.getCurrentMainWindowInfo().show)
+            assertFalse(manager.getCurrentSearchWindowInfo().show)
+            assertFalse(manager.isBubbleWindowVisible())
+            assertEquals(0L, manager.getCurrentSearchWindowInfo().presentationId)
+            assertEquals(0, manager.searchFocusRestoreCount)
+        }
+
+    @Test
+    fun `unlock does not replay a rejected shortcut but a fresh shortcut opens normally`() =
+        runBlocking {
+            val manager = createWindowManager()
+            manager.interactive = false
+            manager.switchSearchWindow(WindowTrigger.SHORTCUT) { error("Locked") }
+            manager.interactive = true
+            assertFalse(manager.getCurrentSearchWindowInfo().show)
+            var captures = 0
+            manager.switchSearchWindow(WindowTrigger.SHORTCUT) { captures++ }
+            assertTrue(manager.getCurrentSearchWindowInfo().show)
+            assertEquals(1, captures)
+            manager.switchSearchWindow(WindowTrigger.SHORTCUT) { error("Dismiss must not capture") }
+            assertFalse(manager.getCurrentSearchWindowInfo().show)
+            assertEquals(1, manager.searchFocusRestoreCount)
+        }
+
+    @Test
+    fun `late locked focus cancellation cannot hide a newer presentation`() {
+        val manager = createWindowManager()
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        val old = manager.getCurrentSearchWindowInfo().presentationId
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        manager.hideSearchWindowIfPresentation(old)
+        assertTrue(manager.getCurrentSearchWindowInfo().show)
+        manager.hideSearchWindowIfPresentation(manager.getCurrentSearchWindowInfo().presentationId)
+        assertFalse(manager.getCurrentSearchWindowInfo().show)
+        assertEquals(0, manager.searchFocusRestoreCount)
+    }
+
+    @Test
     fun testMockTestAppWindowManager() {
         val mockOS = MockOS()
 

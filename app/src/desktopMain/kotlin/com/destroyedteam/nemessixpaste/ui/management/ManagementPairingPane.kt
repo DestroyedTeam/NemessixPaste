@@ -251,10 +251,21 @@ fun ManagementPairingPane(modifier: Modifier = Modifier) {
                             contentDescription = copywriter.getText("allow_remote_show_pairing_code")
                         },
                     colors =
-                        SwitchDefaults.colors(
-                            checkedTrackColor = palette.action,
-                            checkedThumbColor = Color.White,
-                        ),
+                        if (palette.isHighContrast) {
+                            SwitchDefaults.colors(
+                                checkedTrackColor = palette.action,
+                                checkedThumbColor = palette.onSelection,
+                                checkedBorderColor = palette.controlBoundary,
+                                uncheckedTrackColor = palette.buttonFace,
+                                uncheckedThumbColor = palette.buttonText,
+                                uncheckedBorderColor = palette.controlBoundary,
+                            )
+                        } else {
+                            SwitchDefaults.colors(
+                                checkedTrackColor = palette.action,
+                                checkedThumbColor = Color.White,
+                            )
+                        },
                 )
             }
         }

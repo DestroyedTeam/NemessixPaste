@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
@@ -21,6 +22,7 @@ class PasteSelectionViewModel(
     private val appWindowManager: DesktopAppWindowManager,
     private val pasteboardService: PasteboardService,
     private val searchViewModel: PasteSearchViewModel,
+    private val macPasteDecisionController: MacShelfPasteDecisionController? = null,
 ) : ViewModel() {
 
     /** Set by SidePasteboardContentView so BubbleWindow can read item positions. */
@@ -149,40 +151,45 @@ class PasteSelectionViewModel(
         requestPasteListFocus()
     }
 
-    suspend fun toPaste() {
+    internal fun currentSelectionIndexes(): List<Int> =
+        normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size)
+
+    fun createPasteAction(): suspend () -> Unit {
         val resultsSnapshot = searchViewModel.searchResults.value
         val normalizedIndexes = normalizeSelectedIndexes(_selectedIndexes.value, resultsSnapshot.size)
         _selectedIndexes.value = normalizedIndexes
         val pasteDataList = selectedPasteDataSnapshot(resultsSnapshot, normalizedIndexes)
-        if (pasteDataList.isEmpty()) return
-
-        appWindowManager.hideSearchWindowAndPaste(pasteDataList.size) { index, commit ->
-            withContext(ioDispatcher) {
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteDataList[index],
-                        localOnly = true,
-                        updateCreateTime = true,
-                        commit = commit,
-                    ).isSuccess
-            }
-        }
-        _selectedIndexes.value = listOf(0)
+        if (pasteDataList.isEmpty()) return {}
+        return createPasteAction(pasteDataList)
     }
 
-    suspend fun toPaste(pasteData: PasteData) {
-        appWindowManager.hideSearchWindowAndPaste(1) { _, commit ->
-            withContext(ioDispatcher) {
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteData,
-                        localOnly = true,
-                        updateCreateTime = true,
-                        commit = commit,
-                    ).isSuccess
+    fun createPasteAction(pasteData: PasteData): suspend () -> Unit = createPasteAction(listOf(pasteData))
+
+    private fun createPasteAction(pasteDataList: List<PasteData>): suspend () -> Unit {
+        val originalAction =
+            appWindowManager.createSearchPasteAction(pasteDataList.size) { index, commit ->
+                withContext(ioDispatcher) {
+                    pasteboardService
+                        .tryWritePasteboard(
+                            pasteData = pasteDataList[index],
+                            localOnly = true,
+                            updateCreateTime = true,
+                            commit = commit,
+                        ).getOrNull() != null
+                }
             }
+        // B1 is a single aggregated entry choice, NOT a multi-record filter or batch policy.
+        return if (pasteDataList.size == 1 && macPasteDecisionController != null) {
+            macPasteDecisionController.createPasteAction(pasteDataList.single(), originalAction = originalAction)
+        } else {
+            originalAction
         }
     }
+
+    // Compatibility for non-UI callers. UI entry points freeze the action before launch.
+    suspend fun toPaste() = createPasteAction()()
+
+    suspend fun toPaste(pasteData: PasteData) = createPasteAction(pasteData)()
 }
 
 internal fun normalizeSelectedIndexes(

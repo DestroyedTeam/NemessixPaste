@@ -25,6 +25,8 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.ui.paste.FileDisplayInfo
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.getFileDisplayInfo
+import com.destroyedteam.nemessixpaste.ui.paste.side.ReportSidePasteAccessiblePreview
+import com.destroyedteam.nemessixpaste.ui.paste.side.isCurrentSidePreviewRequest
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
@@ -36,6 +38,7 @@ import okio.Path
 import org.koin.compose.koinInject
 
 private data class FilesPreviewSource(
+    val requestToken: Any,
     val filePaths: List<Path>,
     val isInDownloads: Boolean,
     val fileDisplayInfo: FileDisplayInfo?,
@@ -50,17 +53,17 @@ fun PasteDataScope.FilesSidePreviewView() {
     val filesPasteItem = getPasteItem(FilesPasteItem::class)
 
     val fileCount = remember(pasteData.id) { filesPasteItem.getDirectChildrenCount() }
+    val requestToken = remember(filesPasteItem, userDataPathProvider, copywriter) { Any() }
     val previewSourceState by produceState<FilesPreviewSource?>(
         initialValue = null,
-        key1 = filesPasteItem,
-        key2 = userDataPathProvider,
-        key3 = copywriter,
+        key1 = requestToken,
     ) {
         value = null
         value =
             withContext(ioDispatcher) {
                 val filePaths = filesPasteItem.getFilePaths(userDataPathProvider)
                 FilesPreviewSource(
+                    requestToken = requestToken,
                     filePaths = filePaths,
                     isInDownloads = filesPasteItem.isInDownloads(),
                     fileDisplayInfo = getFileDisplayInfo(filePaths, copywriter),
@@ -68,8 +71,9 @@ fun PasteDataScope.FilesSidePreviewView() {
                 )
             }
     }
-    val previewSource = previewSourceState
+    val previewSource = previewSourceState?.takeIf { isCurrentSidePreviewRequest(requestToken, it.requestToken) }
     if (previewSource == null) {
+        ReportSidePasteAccessiblePreview("")
         SidePasteLayoutView {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 ShelfFileGlyph(size = AppUISize.massive)
@@ -80,6 +84,7 @@ fun PasteDataScope.FilesSidePreviewView() {
 
     val filePaths = previewSource.filePaths
     if (shouldRenderUnavailablePathFallback(filePaths.size)) {
+        ReportSidePasteAccessiblePreview("")
         FilesPreviewFallback()
         return
     }
@@ -90,12 +95,14 @@ fun PasteDataScope.FilesSidePreviewView() {
             previewSource.fileDisplayInfo?.subtitle?.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
 
+    val visibleMetadata =
+        normalizeSidePasteMetadata(
+            listOfNotNull(previewSource.fileDisplayInfo?.title, subtitle.takeIf(String::isNotEmpty)),
+        )
+    ReportSidePasteAccessiblePreview(visibleMetadata.joinToString("\n"))
+
     SidePasteLayoutView(
-        metadata =
-            listOfNotNull(
-                previewSource.fileDisplayInfo?.title,
-                subtitle.takeIf(String::isNotEmpty),
-            ),
+        metadata = visibleMetadata,
     ) {
         FilesPreviewMainBox(
             fileCount = fileCount,

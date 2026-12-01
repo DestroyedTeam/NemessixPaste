@@ -46,6 +46,19 @@ class DesktopAppConfigTest {
         assertTrue(config.enableSoundEffect)
         assertTrue(config.enableUrlPreview)
         assertFalse(config.legacySoftwareCompatibility)
+        // New profiles retain all clipboard representations. Explicit existing preferences
+        // are covered separately and must not be silently migrated.
+        assertFalse(config.pastePrimaryTypeOnly)
+    }
+
+    @Test
+    fun `explicit primary-only preference survives config decoding`() {
+        val config =
+            getJsonUtils().JSON.decodeFromString(
+                DesktopAppConfig.serializer(),
+                """{"language":"en","pastePrimaryTypeOnly":true}""",
+            )
+
         assertTrue(config.pastePrimaryTypeOnly)
     }
 

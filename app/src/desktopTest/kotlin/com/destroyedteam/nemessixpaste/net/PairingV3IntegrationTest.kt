@@ -1053,6 +1053,31 @@ class PairingV3IntegrationTest {
     // ---- Cancel ----
 
     @Test
+    fun testFixtureStopJoinsActivePairingJobs() =
+        runBlocking {
+            val a = createInstance("fixture-stop-a", pinLifetime = 300L.milliseconds)
+            val b = createInstance("fixture-stop-b")
+            a.start()
+            b.start()
+            a.pairingAcceptanceWindow.open(WindowOpenSource.LOCAL)
+            startPairing(b, a)
+
+            val acceptorJobs = a.pairingJob.children.toList()
+            val initiatorJobs = b.pairingJob.children.toList()
+            assertTrue(acceptorJobs.isNotEmpty(), "active acceptor jobs must belong to the fixture")
+            assertTrue(initiatorJobs.isNotEmpty(), "active initiator jobs must belong to the fixture")
+
+            a.stop()
+            b.stop()
+
+            assertTrue(a.pairingJob.isCompleted)
+            assertTrue(b.pairingJob.isCompleted)
+            assertTrue((acceptorJobs + initiatorJobs).all { it.isCompleted })
+            assertFalse(a.pairingJob.children.any())
+            assertFalse(b.pairingJob.children.any())
+        }
+
+    @Test
     fun testCancelPropagatesToAcceptor() =
         runBlocking {
             val a = createInstance("cancel-a")

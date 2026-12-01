@@ -36,7 +36,13 @@ import com.destroyedteam.nemessixpaste.utils.CryptographyUtils.generateSecureKey
 import com.destroyedteam.nemessixpaste.utils.DesktopDeviceUtils
 import com.destroyedteam.nemessixpaste.utils.DeviceUtils
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
+import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 
 class TestInstance(
@@ -102,6 +108,8 @@ class TestInstance(
 
     val pairingV3ClientApi = PairingV3ClientApi(pasteClient, exceptionHandler)
 
+    internal val pairingJob = SupervisorJob()
+
     val pairingProtocolV3Service =
         PairingProtocolV3Service(
             appInfo = appInfo,
@@ -118,6 +126,7 @@ class TestInstance(
             generationGrace = pairingGenerationGrace,
             sessionTtl = pairingSessionTtl,
             telemetryObserver = pairingTelemetryObserver,
+            scope = CoroutineScope(pairingJob + ioDispatcher),
         )
 
     private val serverFactory =
@@ -167,10 +176,20 @@ class TestInstance(
         pasteServer.start()
     }
 
-    suspend fun stop() {
-        pasteServer.stop()
-        pasteClient.close()
-    }
+    suspend fun stop() =
+        withContext(NonCancellable) {
+            // A fixture must not leave rotation/expiry jobs running in later test suites.
+            // Join before closing their network dependencies, even if the test was cancelled.
+            try {
+                pairingJob.cancelAndJoin()
+            } finally {
+                try {
+                    pasteServer.stop()
+                } finally {
+                    pasteClient.close()
+                }
+            }
+        }
 
     fun getPort(): Int = pasteServer.port()
 

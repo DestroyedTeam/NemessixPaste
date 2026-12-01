@@ -55,6 +55,15 @@ class DirectionBSearchColorsTest {
     }
 
     @Test
+    fun `recall command icons contrast with their field background in both themes`() {
+        listOf(DirectionBSearchColors.light, DirectionBSearchColors.dark).forEach { colors ->
+            assertTrue(contrastRatio(colors.onSurface, colors.field) >= 3.0)
+        }
+        // Ambient black is not a valid substitute for the shelf's foreground token.
+        assertTrue(contrastRatio(Color.Black, DirectionBSearchColors.dark.field) < 3.0)
+    }
+
+    @Test
     fun `light field secondary text uses accessible override without changing frozen token`() {
         assertEquals(Color(0xFF667085), DirectionBSearchColors.light.secondary)
         assertEquals(Color(0xFF626B7A), DirectionBSearchColors.lightFieldSecondary)

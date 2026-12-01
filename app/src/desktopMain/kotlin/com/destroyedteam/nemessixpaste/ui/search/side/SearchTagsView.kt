@@ -77,6 +77,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny2X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny2XRoundedCornerShape
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -130,8 +131,8 @@ fun SearchTagsView() {
             border = BorderStroke(1.dp, AppUIColors.searchDivider),
             colors =
                 ButtonDefaults.outlinedButtonColors(
-                    containerColor = AppUIColors.searchFieldBackground,
-                    contentColor = AppUIColors.searchOnSurface,
+                    containerColor = AppUIColors.searchControlBackground,
+                    contentColor = AppUIColors.searchControlForeground,
                 ),
             shape = SearchShelfShapes.commandControl,
             contentPadding = PaddingValues(horizontal = tiny2X, vertical = tiny3X),
@@ -198,8 +199,14 @@ fun SearchTagsView() {
                                 ),
                             colors =
                                 AssistChipDefaults.assistChipColors(
-                                    containerColor = AppUIColors.searchFieldBackground,
-                                    labelColor = AppUIColors.searchOnSurface,
+                                    containerColor = AppUIColors.searchControlBackground,
+                                    labelColor = AppUIColors.searchControlForeground,
+                                    disabledContainerColor =
+                                        LocalSystemContrast.current?.buttonFace
+                                            ?: androidx.compose.ui.graphics.Color.Unspecified,
+                                    disabledLabelColor =
+                                        LocalSystemContrast.current?.grayText
+                                            ?: androidx.compose.ui.graphics.Color.Unspecified,
                                 ),
                         )
                     }
@@ -343,15 +350,15 @@ private fun AddTagChip(onClick: () -> Unit) {
                 imageVector = MaterialSymbols.Rounded.Add,
                 contentDescription = "Add",
                 modifier = Modifier.size(medium),
-                tint = AppUIColors.searchSecondary,
+                tint = LocalSystemContrast.current?.buttonText ?: AppUIColors.searchSecondary,
             )
         },
         modifier = Modifier.height(xxLarge),
         border = BorderStroke(1.dp, AppUIColors.searchDivider),
         colors =
             AssistChipDefaults.assistChipColors(
-                containerColor = AppUIColors.searchFieldBackground,
-                labelColor = AppUIColors.searchOnSurface,
+                containerColor = AppUIColors.searchControlBackground,
+                labelColor = AppUIColors.searchControlForeground,
             ),
         shape = CircleShape,
     )

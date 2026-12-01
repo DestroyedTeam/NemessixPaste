@@ -48,14 +48,18 @@ def restore_pinned_crypto(image, source, expected_sha256):
     shutil.copy2(source, destination)
 
 
-def sign_and_verify(image):
+def sign_and_verify(image, signing_identity="-"):
     # Explicit '-' never queries, creates, imports or unlocks a signing keychain.
+    # A named local identity (e.g. "NemessixPaste Local Development") gives a
+    # stable Designated Requirement across local rebuilds so macOS Keychain and
+    # Accessibility permissions survive version updates.
     # Nested components are already signed by jpackage/the pinned linker input.
     # Do not recursively rewrite their bytes; verify every nested seal below.
+    identity = signing_identity.strip() if signing_identity else "-"
     subprocess.run([
         "/usr/bin/codesign", "--force", "--options", "runtime",
         "--timestamp=none", "--generate-entitlement-der",
-        "--preserve-metadata=entitlements,flags", "--sign", "-", str(image),
+        "--preserve-metadata=entitlements,flags", "--sign", identity, str(image),
     ], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(image)], check=True)
 
@@ -67,8 +71,10 @@ if __name__ == "__main__":
     parser.add_argument("--build", required=True)
     parser.add_argument("--crypto-input", required=True, type=Path)
     parser.add_argument("--crypto-sha256", required=True)
+    parser.add_argument("--signing-identity", default="-")
     args = parser.parse_args()
     finalize(args.image, args.version, args.build)
     restore_pinned_crypto(args.image, args.crypto_input, args.crypto_sha256)
-    sign_and_verify(args.image)
-    print(f"Verified NemessixPaste product version {args.version}, macOS build {args.build}; ad-hoc signature only.")
+    sign_and_verify(args.image, args.signing_identity)
+    mode = "ad-hoc signature only" if args.signing_identity == "-" else f"signed with '{args.signing_identity}'"
+    print(f"Verified NemessixPaste product version {args.version}, macOS build {args.build}; {mode}.")

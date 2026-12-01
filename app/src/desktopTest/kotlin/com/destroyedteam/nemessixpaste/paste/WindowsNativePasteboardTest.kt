@@ -1,8 +1,13 @@
 package com.destroyedteam.nemessixpaste.paste
 
+import com.destroyedteam.nemessixpaste.platform.windows.WindowClipboard
 import com.destroyedteam.nemessixpaste.platform.windows.WindowsLazyClipboard
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
+import com.destroyedteam.nemessixpaste.platform.windows.buildCfHtmlClipboardPayload
+import com.destroyedteam.nemessixpaste.platform.windows.decodeCfHtmlClipboardPayload
+import com.destroyedteam.nemessixpaste.platform.windows.tagWindowsClipboardWrite
 import com.sun.jna.Pointer
+import com.sun.jna.WString
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.condition.EnabledIf
@@ -190,7 +195,7 @@ class WindowsNativePasteboardTest {
             assertTrue(seqNum >= 0)
 
             val user32 = User32.INSTANCE
-            val nemessixPasteFormatId = user32.RegisterClipboardFormatA("NemessixPaste")
+            val nemessixPasteFormatId = user32.RegisterClipboardFormatW(WString("NemessixPaste"))
             assertTrue(nemessixPasteFormatId > 0, "NemessixPaste format should be registered")
 
             assertTrue(user32.OpenClipboard(null), "Should be able to open clipboard")
@@ -240,6 +245,66 @@ class WindowsNativePasteboardTest {
             )
         } finally {
             tempFile.delete()
+            cleanupClipboard()
+        }
+    }
+
+    @Test
+    fun `native overlay preserves exact text and HTML from the same AWT transaction`() {
+        val text = "  \tNPQA unicode \u4e2d\u6587\r\n\ntrailing  \n"
+        val html = "<html><body><!--StartFragment--><pre>  \tNPQA\r\n\ncode  \n</pre><!--EndFragment--></body></html>"
+        val transferable =
+            DesktopWriteTransferable(
+                linkedMapOf(DataFlavor.stringFlavor to text, DataFlavor.selectionHtmlFlavor to html),
+            )
+        val nonce = tagWindowsClipboardWrite(transferable)
+        try {
+            systemClipboard.setContents(transferable, null)
+            WindowClipboard.supplementFidelityFormats(
+                User32.INSTANCE.GetClipboardSequenceNumber(),
+                nonce,
+                text,
+                html,
+                null,
+            )
+            val native = WindowClipboard.withFidelitySnapshot(StringSelection("not native"))
+            assertEquals(text, native.getTransferData(DataFlavor.stringFlavor))
+            assertEquals(
+                decodeCfHtmlClipboardPayload(buildCfHtmlClipboardPayload(html)),
+                native.getTransferData(DataFlavor.selectionHtmlFlavor),
+            )
+        } finally {
+            cleanupClipboard()
+        }
+    }
+
+    @Test
+    fun `native overlay still rejects a different nonce or expired sequence`() {
+        val transferable = DesktopWriteTransferable(linkedMapOf(DataFlavor.stringFlavor to "original\ntext"))
+        val nonce = tagWindowsClipboardWrite(transferable)
+        try {
+            systemClipboard.setContents(transferable, null)
+            val before =
+                WindowClipboard
+                    .withFidelitySnapshot(StringSelection("fallback"))
+                    .getTransferData(DataFlavor.stringFlavor)
+            val sequence = User32.INSTANCE.GetClipboardSequenceNumber()
+            val wrongNonce = nonce.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+            for ((expectedSequence, expectedNonce) in listOf(sequence to wrongNonce, (sequence - 1) to nonce)) {
+                WindowClipboard.supplementFidelityFormats(
+                    expectedSequence,
+                    expectedNonce,
+                    "must not overwrite",
+                    null,
+                    null,
+                )
+                val after =
+                    WindowClipboard
+                        .withFidelitySnapshot(StringSelection("fallback"))
+                        .getTransferData(DataFlavor.stringFlavor)
+                assertEquals(before, after)
+            }
+        } finally {
             cleanupClipboard()
         }
     }
