@@ -101,6 +101,14 @@ class MacShelfPasteChoiceTest {
                     val layouts = mutableListOf<TextLayoutResult>()
                     assertTrue(label.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts))
                     val layout = layouts.single()
+                    println(
+                        "CI_DIAG overflow=${layout.hasVisualOverflow} lines=${layout.lineCount} size=${layout.size} " +
+                            "constraints=${layout.layoutInput.constraints} scale=${layout.layoutInput.density} " +
+                            "text=${layout.layoutInput.text} label=${label.boundsInRoot} confirm=${confirm.boundsInRoot}",
+                    )
+                    repeat(layout.lineCount) { i ->
+                        println("CI_DIAG line$i start=${layout.getLineStart(i)} end=${layout.getLineEnd(i)} right=${layout.getLineRight(i)}")
+                    }
                     assertFalse(layout.hasVisualOverflow)
                     assertTrue(layout.lineCount > 1)
                     assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
