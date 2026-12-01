@@ -6,7 +6,7 @@ on:
       preview_tag:
         description: Versioned private preview tag (no automatic publication)
         required: true
-        default: v0.0.1-preview.2
+        default: v0.0.1-preview.3
   pull_request:
     branches: [main]
     paths:
@@ -59,7 +59,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: "1"
-      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v0.0.1-preview.2' }}
+      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v0.0.1-preview.3' }}
     steps:
       - uses: actions/checkout@v6
         with:

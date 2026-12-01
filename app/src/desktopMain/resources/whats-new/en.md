@@ -1,5 +1,30 @@
 # [0.0.1] - 2026-09-06
 
+## preview.3 — Windows acceptance closure
+
+Windows now matches the macOS reliability bar rather than trailing it. Every historical
+macOS clipboard bug class was re-verified on a real Windows 11 desktop, not assumed to be
+Mac-only:
+
+- **Lossless image round-trip.** Windows captures and replays the original PNG bytes
+  instead of a re-encoded bitmap, so alpha channels and byte-identical payloads survive a
+  copy/paste cycle. A file drop on the clipboard no longer also produces a phantom PNG
+  snapshot entry.
+- **Live DPI and theme correctness.** 200% and 250% scaling, light/dark, and Windows High
+  Contrast all keep the shelf, cards and dialog copy intact with no clipped labels.
+- **Native window chrome.** The recall shelf, main window and editor use Windows 11 DWM
+  rounded corners with an opaque themed surface, so no black or white corner artefacts
+  appear at any scale.
+- **Reliable delivery.** Enter-paste, double-click on any card (including the 2nd and 3rd),
+  Shift multi-select, and target-window readback were exercised in Notepad, browsers, chat
+  clients and terminals, with no stuck modifier keys after the shelf closes.
+- **Honest packaging.** A standalone `.msi` wizard with a Tile N icon, plus SHA-256
+  manifests for every artefact. Releases are intentionally unsigned, following the
+  zero-cost open-source signing policy in `doc/en/OpenSourceSigningPolicy.md`.
+
+The Linux CI runners now install a CJK font, so the scaled-layout tests measure layout
+instead of font coverage.
+
 ## First NemessixPaste preview
 NemessixPaste starts its own version sequence at 0.0.1. This is preview.1, not a stable release. Device and pairing pages now use the selected application language, including connection states, pairing instructions, countdowns and accessible labels. App, CLI and package versions share the same release identifier.
 
