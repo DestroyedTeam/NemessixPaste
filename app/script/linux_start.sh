@@ -18,12 +18,6 @@ if [ $# -ge 1 ]; then
     fi
 fi
 
-# Set the DISPLAY and attempt to start the application
+# Set the DISPLAY and replace this helper shell with the relaunched application
 export DISPLAY=$DISPLAY
-if "$app_path"; then
-    echo "Application started successfully."
-    exit 0
-else
-    echo "Failed to start the application."
-    exit 1
-fi
+exec "$app_path" </dev/null

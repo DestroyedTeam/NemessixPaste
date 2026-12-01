@@ -22,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.SystemFlavorMap
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import javax.swing.text.rtf.RTFEditorKit
@@ -30,6 +31,7 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
 
     companion object {
         const val RTF_ID = "text/rtf"
+        const val APPLICATION_RTF_ID = "application/rtf"
 
         /**
          * Lossless copy of the original clipboard bytes.
@@ -66,6 +68,18 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
                 "text/rtf;  class=java.io.InputStream",
                 "Rich Text Format",
             )
+
+        val APPLICATION_RTF_DATA_FLAVOR =
+            DataFlavor(
+                "application/rtf; class=java.io.InputStream",
+                APPLICATION_RTF_ID,
+            )
+
+        internal fun isApplicationRtfRegistered(): Boolean =
+            runCatching {
+                val map = SystemFlavorMap.getDefaultFlavorMap() as? SystemFlavorMap ?: return false
+                map.getNativesForFlavor(APPLICATION_RTF_DATA_FLAVOR).contains(APPLICATION_RTF_ID)
+            }.getOrDefault(false)
 
         private val rtfUtils = getRtfUtils()
 
@@ -105,7 +119,7 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
 
     override fun getPasteType(): PasteType = PasteType.RTF_TYPE
 
-    override fun getIdentifiers(): List<String> = listOf(RTF_ID, MacosNativeTransferable.RTFD_ID)
+    override fun getIdentifiers(): List<String> = listOf(RTF_ID, APPLICATION_RTF_ID, MacosNativeTransferable.RTFD_ID)
 
     override fun createPrePasteItem(
         itemIndex: Int,
@@ -219,6 +233,9 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
         }
         val rawBytes = resolveTransportBytes(pasteItem)
         map[RTF_DATA_FLAVOR.toPasteDataFlavor()] = rawBytes.inputStream()
+        if (isApplicationRtfRegistered()) {
+            map[APPLICATION_RTF_DATA_FLAVOR.toPasteDataFlavor()] = rawBytes.inputStream()
+        }
         val plainTextFlavor = DataFlavor.stringFlavor.toPasteDataFlavor()
         if (!map.containsKey(plainTextFlavor)) {
             DesktopRtfUtils.getText(rawBytes)?.let { map[plainTextFlavor] = it }

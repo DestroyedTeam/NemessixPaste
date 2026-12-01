@@ -458,7 +458,8 @@ class SqlPasteDao(
         val pasteTypeLongList = pasteTypeList.ifEmpty { listOf(INVALID_TYPE.type) }.map { it.toLong() }
 
         return if (searchTerms.isNotEmpty()) {
-            val searchQuery = "pasteSearchContent:(${searchTerms.joinToString(" AND ") { "$it*" }})"
+            val searchQuery =
+                "pasteSearchContent:(${searchTerms.joinToString(" AND ") { formatFts5PrefixTerm(it) }})"
             logger.info { "Creating paste query: $searchQuery" }
 
             pasteDatabaseQueries.complexSearch(
@@ -696,3 +697,10 @@ class SqlPasteDao(
         }
     }
 }
+
+/**
+ * Quotes a user search term as a literal SQLite FTS5 prefix phrase so
+ * apostrophes (`O'Brien`), colons (`10:30:00`), punctuation, and FTS5 boolean
+ * keywords (`AND`, `OR`, `NOT`, `NEAR`) never trigger `fts5: syntax error`.
+ */
+internal fun formatFts5PrefixTerm(term: String): String = "\"${term.replace("\"", "\"\"")}\"*"

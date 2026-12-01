@@ -10,6 +10,7 @@ import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.utils.DesktopFileUtils.fileSystem
 import com.destroyedteam.nemessixpaste.utils.extension
+import com.destroyedteam.nemessixpaste.utils.isDirectory
 import okio.Path
 import okio.buffer
 
@@ -31,7 +32,7 @@ class FileToUrlPlugin(
         pasteItems.mapNotNull { pasteAppearItem ->
             if (pasteAppearItem is FilesPasteItem) {
                 val filePaths = pasteAppearItem.getFilePaths(userDataPathProvider)
-                if (filePaths.size == 1 && filePaths[0].extension == "url") {
+                if (filePaths.size == 1 && !filePaths[0].isDirectory && filePaths[0].extension == "url") {
                     val url = extractUrlFromFile(filePaths[0])
                     if (url != null) {
                         pasteAppearItem.clear(

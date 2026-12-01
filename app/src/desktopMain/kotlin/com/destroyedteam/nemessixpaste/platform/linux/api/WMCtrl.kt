@@ -27,6 +27,10 @@ object WMCtrl {
         rootWindow: X11.Window,
         title: String,
     ): X11.Window? {
+        // Check EWMH _NET_CLIENT_LIST first so reparenting X11 window managers
+        // (i3, Openbox, XFWM4, KWin, Mutter X11) find our top-level windows reliably.
+        findWindowInClientList(display, rootWindow, title)?.let { return it }
+
         val x11 = INSTANCE
 
         val windowRef = X11.WindowByReference()
@@ -44,45 +48,65 @@ object WMCtrl {
         }
 
         try {
-            val ids: LongArray
-
-            when (Native.LONG_SIZE) {
-                java.lang.Long.BYTES -> {
-                    ids = children.getLongArray(0, childCountRef.value)
-                }
-                Integer.BYTES -> {
-                    val intIds = children.getIntArray(0, childCountRef.value)
-                    ids = LongArray(intIds.size)
-                    for (i in intIds.indices) {
-                        ids[i] = intIds[i].toLong()
-                    }
-                }
-                else -> {
-                    throw IllegalStateException("Unexpected size for Native.LONG_SIZE" + Native.LONG_SIZE)
-                }
-            }
-
-            for (id in ids) {
-                if (id == 0L) {
-                    continue
-                }
-                val window: X11.Window = X11.Window(id)
-
-                val namePtr = PointerByReference()
-                if (INSTANCE.XFetchName(display, window, namePtr) != 0) {
-                    val name = namePtr.value.getString(0)
-                    free(namePtr.value)
-                    if (title == name) {
-                        return window
-                    }
-                } else {
-                    free(namePtr.value)
-                }
-            }
-            return null
+            val ids = readNativeLongArray(children, childrenCount)
+            return findWindowInIds(display, ids, title)
         } finally {
             free(children)
         }
+    }
+
+    private fun findWindowInClientList(
+        display: X11.Display,
+        rootWindow: X11.Window,
+        title: String,
+    ): X11.Window? {
+        val sizeRef = NativeLongByReference()
+        val prop = getProperty(display, rootWindow, X11.XA_WINDOW, "_NET_CLIENT_LIST", sizeRef) ?: return null
+        return try {
+            val count = (sizeRef.value.toLong() / Native.LONG_SIZE).toInt()
+            if (count <= 0) return null
+            findWindowInIds(display, readNativeLongArray(prop, count), title)
+        } finally {
+            free(prop)
+        }
+    }
+
+    private fun readNativeLongArray(
+        pointer: Pointer,
+        count: Int,
+    ): LongArray =
+        when (Native.LONG_SIZE) {
+            java.lang.Long.BYTES -> pointer.getLongArray(0, count)
+            Integer.BYTES -> {
+                val intIds = pointer.getIntArray(0, count)
+                LongArray(intIds.size) { i -> intIds[i].toLong() }
+            }
+            else -> throw IllegalStateException("Unexpected size for Native.LONG_SIZE" + Native.LONG_SIZE)
+        }
+
+    private fun findWindowInIds(
+        display: X11.Display,
+        ids: LongArray,
+        title: String,
+    ): X11.Window? {
+        for (id in ids) {
+            if (id == 0L) {
+                continue
+            }
+            val window = X11.Window(id)
+
+            val namePtr = PointerByReference()
+            if (INSTANCE.XFetchName(display, window, namePtr) != 0 && namePtr.value != null) {
+                val name = namePtr.value.getString(0)
+                free(namePtr.value)
+                if (title == name) {
+                    return window
+                }
+            } else {
+                free(namePtr.value)
+            }
+        }
+        return null
     }
 
     fun switchDesktop(
@@ -109,7 +133,7 @@ object WMCtrl {
     fun windowToDesktop(
         display: X11.Display,
         win: X11.Window,
-    ): Boolean = windowToDesktop(display, win)
+    ): Boolean = windowToDesktop(display, win, -1)
 
     private fun windowToDesktop(
         display: X11.Display,
@@ -213,28 +237,60 @@ object WMCtrl {
         }
     }
 
+    internal fun parseWmClassBytes(bytes: ByteArray): Pair<String, String>? {
+        if (bytes.isEmpty()) return null
+        val firstNul = bytes.indexOf(0.toByte())
+        if (firstNul < 0) {
+            val single = bytes.decodeToString()
+            return if (single.isEmpty()) null else Pair(single, single)
+        }
+        val instanceName = bytes.copyOfRange(0, firstNul).decodeToString()
+        val classStart = firstNul + 1
+        val className =
+            if (classStart < bytes.size) {
+                val secondNul = bytes.indexOfFrom(0.toByte(), classStart)
+                val classEnd = if (secondNul >= 0) secondNul else bytes.size
+                bytes.copyOfRange(classStart, classEnd).decodeToString()
+            } else {
+                instanceName
+            }
+        if (instanceName.isEmpty() && className.isEmpty()) return null
+        return Pair(instanceName, className.ifEmpty { instanceName })
+    }
+
+    private fun ByteArray.indexOfFrom(
+        target: Byte,
+        startIndex: Int,
+    ): Int {
+        for (i in startIndex until size) {
+            if (this[i] == target) return i
+        }
+        return -1
+    }
+
     fun getWindowClass(
         display: X11.Display,
         win: X11.Window,
     ): Pair<String, String>? {
         val size = NativeLongByReference()
-
-        return getProperty(
-            display,
-            win,
-            X11.XA_STRING,
-            "WM_CLASS",
-            size,
-        )?.let { pointer ->
-            val instanceName: String? = pointer.getString(0, Native.getDefaultStringEncoding())
-
-            return instanceName?.let {
-                val endOfInstanceName: Long = instanceName.length.toLong()
-                val className = pointer.getString(endOfInstanceName + 1, Native.getDefaultStringEncoding())
-
-                free(pointer)
-                return Pair(instanceName, className)
-            }
+        val pointer =
+            getProperty(
+                display,
+                win,
+                X11.XA_STRING,
+                "WM_CLASS",
+                size,
+            ) ?: return null
+        return try {
+            val byteLen =
+                size.value
+                    .toLong()
+                    .coerceAtMost(4096L)
+                    .toInt()
+            if (byteLen <= 0) return null
+            parseWmClassBytes(pointer.getByteArray(0, byteLen))
+        } finally {
+            free(pointer)
         }
     }
 
@@ -276,45 +332,40 @@ object WMCtrl {
     fun getPropertyAsIcon(
         display: X11.Display,
         window: X11.Window,
-    ): BufferedImage? =
-        getProperty(
-            display,
-            window,
-            X11.XA_CARDINAL,
-            "_NET_WM_ICON",
-            null,
-        )?.let { prop ->
-            try {
-                val width = prop.getLong(0).toInt()
-                val height = prop.getLong(8).toInt()
-                val buffer = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+    ): BufferedImage? {
+        val sizeRef = NativeLongByReference()
+        val prop =
+            getProperty(
+                display,
+                window,
+                X11.XA_CARDINAL,
+                "_NET_WM_ICON",
+                sizeRef,
+            ) ?: return null
+        return try {
+            val longSize = Native.LONG_SIZE.toLong()
+            val byteSize = sizeRef.value.toLong()
+            if (byteSize < longSize * 2) return null
+            val width = prop.getNativeLong(0).toLong().toInt()
+            val height = prop.getNativeLong(longSize).toLong().toInt()
+            if (width !in 1..1024 || height !in 1..1024) return null
+            val numPixels = width.toLong() * height.toLong()
+            if (byteSize < (2L + numPixels) * longSize) return null
 
-                val numPixels = width * height
-                // Define the number of bytes per pixel, including padding
-                val bytesPerPixel = 8
-                val imageData = ByteArray(numPixels * bytesPerPixel)
-
-                prop.read(16, imageData, 0, imageData.size)
-
-                // https://stackoverflow.com/questions/43237104/picture-format-for-net-wm-icon
-                var offset = 0
-                for (y in 0 until height) {
-                    for (x in 0 until width) {
-                        val bgraIndex = offset
-                        val blue = imageData[bgraIndex].toInt() and 0xff
-                        val green = imageData[bgraIndex + 1].toInt() and 0xff
-                        val red = imageData[bgraIndex + 2].toInt() and 0xff
-                        val alpha = imageData[bgraIndex + 3].toInt() and 0xff
-                        val argb = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
-                        buffer.setRGB(x, y, argb)
-                        offset += bytesPerPixel
-                    }
+            val buffer = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+            var offset = longSize * 2
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val argb = prop.getNativeLong(offset).toLong().toInt()
+                    buffer.setRGB(x, y, argb)
+                    offset += longSize
                 }
-                buffer
-            } finally {
-                free(prop)
             }
+            buffer
+        } finally {
+            free(prop)
         }
+    }
 
     private fun getPropertyAsWindow(
         display: X11.Display,
@@ -418,7 +469,11 @@ object WMCtrl {
                         .toLong()
             )
         ) {
-            logger.error { "Invalid type of $propName property." }
+            if (xaRetType.value == null || xaRetType.value.toLong() == 0L) {
+                logger.debug { "Property $propName absent on window." }
+            } else {
+                logger.debug { "Unexpected type ${xaRetType.value.toLong()} for $propName property." }
+            }
             free(retProp.value)
             return null
         }

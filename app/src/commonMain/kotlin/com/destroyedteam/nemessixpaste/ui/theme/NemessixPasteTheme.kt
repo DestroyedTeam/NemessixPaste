@@ -24,11 +24,11 @@ object NemessixPasteTheme {
 
         val themeConfig by themeDetector.themeConfig.collectAsState()
         val systemContrast by themeDetector.systemContrast.collectAsState()
+        val systemDarkOverride by themeDetector.systemDarkOverride.collectAsState()
 
-        // Dynamic since Compose Multiplatform 1.12: recomposes when the OS theme
-        // changes, and is already correct on the first frame — so the resolved
-        // theme never needs an async correction step.
-        val isSystemInDark = isSystemInDarkTheme()
+        // Dynamic since Compose Multiplatform 1.12 on macOS/Windows; Linux uses
+        // the XDG Desktop Portal Settings color-scheme override when available.
+        val isSystemInDark = systemDarkOverride ?: isSystemInDarkTheme()
 
         val userSelectedFont by rememberUserSelectedFont()
 

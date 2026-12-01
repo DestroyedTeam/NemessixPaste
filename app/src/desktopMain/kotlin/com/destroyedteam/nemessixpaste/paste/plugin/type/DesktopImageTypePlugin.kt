@@ -251,7 +251,9 @@ class DesktopImageTypePlugin(
         val fileList: List<File> = filePaths.map { it.toFile() }
 
         if (fileList.size == 1) {
-            if (platform.isMacos() && fileList[0].extension.equals("png", ignoreCase = true)) {
+            if ((platform.isMacos() || platform.isLinux()) &&
+                fileList[0].extension.equals("png", ignoreCase = true)
+            ) {
                 map[MacosNativeTransferable.PNG_FLAVOR.toPasteDataFlavor()] = fileList[0].inputStream()
             }
             runCatching {
@@ -267,16 +269,29 @@ class DesktopImageTypePlugin(
             }
         }
 
+        if (platform.isLinux()) {
+            // Publish RFC 3986 percent-encoded file:/// URIs as a String flavor before
+            // javaFileListFlavor so single and stacked multi-image items emit valid ASCII
+            // URIs on X11/Wayland rather than OpenJDK's raw non-ASCII bytes.
+            val uriList =
+                fileList.joinToString(separator = "\r\n", postfix = "\r\n") {
+                    it.toPath().toUri().toASCIIString()
+                }
+            map[PasteDataFlavors.URI_LIST_STRING_FLAVOR.toPasteDataFlavor()] = uriList
+        }
+
         map[DataFlavor.javaFileListFlavor.toPasteDataFlavor()] = fileList
 
         if (mixedCategory) {
-            map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
-                ByteArrayInputStream(
-                    fileList
-                        .joinToString(separator = "\n") {
-                            it.absolutePath
-                        }.encodeToByteArray(),
-                )
+            if (!platform.isLinux()) {
+                map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
+                    ByteArrayInputStream(
+                        fileList
+                            .joinToString(separator = "\r\n", postfix = "\r\n") {
+                                it.toPath().toUri().toASCIIString()
+                            }.encodeToByteArray(),
+                    )
+            }
             map.putIfAbsent(
                 DataFlavor.stringFlavor.toPasteDataFlavor(),
                 fileList.joinToString(separator = "\n") {
@@ -294,7 +309,7 @@ class DesktopImageTypePlugin(
                 fileList.joinToString(
                     separator = "\n",
                     prefix = "copy\n",
-                ) { it.toURI().toString() }
+                ) { it.toPath().toUri().toASCIIString() }
             val inputStream = ByteArrayInputStream(content.encodeToByteArray())
             map[PasteDataFlavors.GNOME_COPIED_FILES_FLAVOR.toPasteDataFlavor()] = inputStream
         }

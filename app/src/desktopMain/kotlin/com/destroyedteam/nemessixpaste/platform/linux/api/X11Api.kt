@@ -10,7 +10,9 @@ import com.sun.jna.platform.unix.X11.Window
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.NativeLongByReference
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.time.Duration.Companion.milliseconds
@@ -110,8 +112,25 @@ interface X11Api : X11 {
         ) {
             val display = INSTANCE.XOpenDisplay(null) ?: return
             try {
-                prevLinuxAppInfo?.let {
-                    WMCtrl.activeWindow(display, it.window, source, xServerTime ?: NativeLong(X11.CurrentTime.toLong()))
+                prevLinuxAppInfo?.let { target ->
+                    WMCtrl.activeWindow(
+                        display,
+                        target.window,
+                        source,
+                        xServerTime ?: NativeLong(X11.CurrentTime.toLong()),
+                    )
+                    // Give the X11 WM time to transfer focus before injecting Ctrl+V.
+                    var settled = false
+                    repeat(10) {
+                        if (WMCtrl.getActiveWindow(display)?.toLong() == target.window.toLong()) {
+                            settled = true
+                            return@repeat
+                        }
+                        delay(15.milliseconds)
+                    }
+                    if (!settled) {
+                        delay(40.milliseconds)
+                    }
                     toPaste(display, keyCodes)
                 }
             } finally {
@@ -123,18 +142,32 @@ interface X11Api : X11 {
             display: Display,
             keyCodes: List<Int>,
         ) {
+            if (keyCodes.isEmpty()) return
             val xTest = X11.XTest.INSTANCE
-            runCatching {
+            val pressed = mutableListOf<Int>()
+            try {
                 for (keyCode in keyCodes) {
                     xTest.XTestFakeKeyEvent(display, keyCode, true, NativeLong(0))
+                    pressed.add(keyCode)
                 }
-                delay(100.milliseconds)
-
-                for (keyCode in keyCodes.reversed()) {
-                    xTest.XTestFakeKeyEvent(display, keyCode, false, NativeLong(0))
-                }
-            }.onFailure { e ->
+                INSTANCE.XFlush(display)
+                delay(50.milliseconds)
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 logger.error(e) { "toPaste error" }
+            } finally {
+                if (pressed.isNotEmpty()) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            for (keyCode in pressed.asReversed()) {
+                                xTest.XTestFakeKeyEvent(display, keyCode, false, NativeLong(0))
+                            }
+                            INSTANCE.XFlush(display)
+                        }.onFailure { e ->
+                            logger.error(e) { "toPaste key release error" }
+                        }
+                    }
+                }
             }
         }
 

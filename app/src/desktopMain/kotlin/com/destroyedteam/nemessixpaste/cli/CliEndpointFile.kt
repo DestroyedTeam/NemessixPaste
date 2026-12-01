@@ -114,6 +114,7 @@ class CliEndpointFile(
         path: Path,
         endpoint: CliEndpoint,
     ) {
+        tightenParentDirectoryIfPosix(path.parent)
         val tempPath = createOwnerOnlyTempFile(path.parent)
         try {
             tempPath.writeText(json.encodeToString(endpoint))
@@ -126,6 +127,19 @@ class CliEndpointFile(
         } catch (e: Exception) {
             runCatching { Files.deleteIfExists(tempPath) }
             throw e
+        }
+    }
+
+    private fun tightenParentDirectoryIfPosix(dir: Path?) {
+        if (dir == null || !dir.fileSystem.supportedFileAttributeViews().contains("posix")) return
+        runCatching {
+            if (Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                val perms = Files.getPosixFilePermissions(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                val tightened = perms - PosixFilePermission.GROUP_WRITE - PosixFilePermission.OTHERS_WRITE
+                if (tightened != perms) {
+                    Files.setPosixFilePermissions(dir, tightened)
+                }
+            }
         }
     }
 

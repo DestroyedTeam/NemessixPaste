@@ -1,7 +1,16 @@
 package com.destroyedteam.nemessixpaste.ui.theme
 
 import androidx.compose.material3.ColorScheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+
+interface SystemDarkSource {
+    val isDark: StateFlow<Boolean?>
+}
+
+object NoSystemDarkSource : SystemDarkSource {
+    override val isDark: StateFlow<Boolean?> = MutableStateFlow(null)
+}
 
 interface ThemeDetector {
 
@@ -9,6 +18,9 @@ interface ThemeDetector {
 
     val systemContrast: StateFlow<SystemContrastPalette?>
         get() = NoSystemContrastSource.palette
+
+    val systemDarkOverride: StateFlow<Boolean?>
+        get() = NoSystemDarkSource.isDark
 
     fun setThemeConfig(
         isFollowSystem: Boolean,

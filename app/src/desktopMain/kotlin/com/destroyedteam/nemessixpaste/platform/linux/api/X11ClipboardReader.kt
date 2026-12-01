@@ -41,6 +41,7 @@ object X11ClipboardReader {
     private val logger = KotlinLogging.logger {}
 
     private const val SELECTION_TIMEOUT_MS = 1000L
+    private const val INCR_TOTAL_TIMEOUT_MS = 8000L
 
     // Readiness probe cadence: how long to wait for each TARGETS answer and
     // how long to pause before re-asking an owner that said "not yet".
@@ -109,28 +110,39 @@ object X11ClipboardReader {
      * Callers should still read defensively: `TARGETS` success does not
      * guarantee that every concrete data target converts.
      */
-    fun awaitClipboardReadable(timeoutMs: Long): Boolean {
+    fun awaitClipboardReadable(timeoutMs: Long): Boolean = awaitClipboardTargets(timeoutMs) != null
+
+    /**
+     * Blocks until the `CLIPBOARD` selection owner responds to `TARGETS` (or
+     * [timeoutMs] elapses) and returns the advertised target atom names.
+     *
+     * Returning the target names from the readiness probe costs zero extra X11
+     * round-trips and lets callers pre-read large targets (such as `image/png`)
+     * via bounded ICCCM `INCR` before OpenJDK's AWT `XSelection` can truncate
+     * them or wedge the clipboard owner mid-`INCR`.
+     */
+    fun awaitClipboardTargets(timeoutMs: Long): List<String>? {
         val x11 = X11Api.INSTANCE
         val display = x11.XOpenDisplay(null)
         if (display == null) {
-            logger.warn { "awaitClipboardReadable: XOpenDisplay returned null" }
-            return false
+            logger.warn { "awaitClipboardTargets: XOpenDisplay returned null" }
+            return null
         }
         return try {
-            awaitClipboardReadable(x11, display, timeoutMs)
+            awaitClipboardTargets(x11, display, timeoutMs)
         } catch (e: Throwable) {
-            logger.warn(e) { "Failed to probe X11 clipboard readiness" }
-            false
+            logger.warn(e) { "Failed to probe X11 clipboard targets" }
+            null
         } finally {
             x11.XCloseDisplay(display)
         }
     }
 
-    private fun awaitClipboardReadable(
+    private fun awaitClipboardTargets(
         x11: X11Api,
         display: X11.Display,
         timeoutMs: Long,
-    ): Boolean {
+    ): List<String>? {
         val clipboard = x11.XInternAtom(display, "CLIPBOARD", false)
         val targets = x11.XInternAtom(display, "TARGETS", false)
         val property = x11.XInternAtom(display, "NEMESSIXPASTE_READY_PROBE", false)
@@ -142,15 +154,15 @@ object X11ClipboardReader {
             val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
             while (true) {
                 if (x11.XGetSelectionOwner(display, clipboard) == null) {
-                    logger.debug { "awaitClipboardReadable: CLIPBOARD has no owner" }
-                    return false
+                    logger.debug { "awaitClipboardTargets: CLIPBOARD has no owner" }
+                    return null
                 }
                 x11.XConvertSelection(display, clipboard, targets, property, window, NO_EVENT_TIMESTAMP)
                 x11.XFlush(display)
 
                 val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000
                 if (remainingMs <= 0) {
-                    return false
+                    return null
                 }
                 val notify =
                     waitForSelectionNotify(
@@ -160,12 +172,11 @@ object X11ClipboardReader {
                         timeoutMs = minOf(PROBE_NOTIFY_TIMEOUT_MS, remainingMs),
                     )
                 if (notify?.property != null && notify.property.toLong() != 0L) {
-                    x11.XDeleteProperty(display, window, notify.property)
-                    return true
+                    return readAtomListProperty(x11, display, window, notify.property)
                 }
 
                 if (System.nanoTime() + PROBE_INTERVAL_MS * 1_000_000 >= deadlineNanos) {
-                    return false
+                    return null
                 }
                 Thread.sleep(PROBE_INTERVAL_MS)
             }
@@ -231,6 +242,51 @@ object X11ClipboardReader {
     }
 
     /**
+     * Reads raw bytes for an exact X11 `CLIPBOARD` target (e.g. `image/png`,
+     * `image/jpeg`, `UTF8_STRING`, `application/rtf`), supporting bounded ICCCM
+     * `INCR` transfers up to [MAX_TOTAL_BYTES].
+     *
+     * Used on Linux to bypass OpenJDK's hardcoded `sun.awt.X11.XSelection.MAX_LENGTH`
+     * (4,000,000-byte) silent truncation on large clipboard payloads such as
+     * high-resolution screenshots.
+     */
+    fun readClipboardTarget(targetName: String): ByteArray? {
+        val x11 = X11Api.INSTANCE
+        val display = x11.XOpenDisplay(null)
+        if (display == null) {
+            logger.warn { "readClipboardTarget('$targetName'): XOpenDisplay returned null" }
+            return null
+        }
+        return try {
+            readClipboardTarget(x11, display, targetName)
+        } catch (e: Throwable) {
+            logger.warn(e) { "Failed to read X11 clipboard target '$targetName'" }
+            null
+        } finally {
+            x11.XCloseDisplay(display)
+        }
+    }
+
+    private fun readClipboardTarget(
+        x11: X11Api,
+        display: X11.Display,
+        targetName: String,
+    ): ByteArray? {
+        val clipboard = x11.XInternAtom(display, "CLIPBOARD", false)
+        val selectionOwner = x11.XGetSelectionOwner(display, clipboard) ?: return null
+        val root = x11.XDefaultRootWindow(display)
+        val window = x11.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+        return try {
+            x11.XSelectInput(display, window, NativeLong(X11.PropertyChangeMask.toLong()))
+            val targets = queryTargets(x11, display, window, clipboard)
+            val matchedTarget = targets.firstOrNull { it.equals(targetName, ignoreCase = true) } ?: return null
+            convertAndReadBytes(x11, display, window, clipboard, matchedTarget)
+        } finally {
+            x11.XDestroyWindow(display, window)
+        }
+    }
+
+    /**
      * Picks the html target whose encoding best preserves the original text.
      * Prefers UTF-8, then a bare `text/html` (detected downstream, usually
      * UTF-8), then a lossless UTF-16/32 variant, and only falls back to a legacy
@@ -290,7 +346,15 @@ object X11ClipboardReader {
             logger.warn { "TARGETS request returned property=None" }
             return emptyList()
         }
+        return readAtomListProperty(x11, display, window, notify.property)
+    }
 
+    private fun readAtomListProperty(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+        property: X11.Atom,
+    ): List<String> {
         val actualType = AtomByReference()
         val actualFormat = IntByReference()
         val nItems = NativeLongByReference()
@@ -300,7 +364,7 @@ object X11ClipboardReader {
             x11.XGetWindowProperty(
                 display,
                 window,
-                notify.property,
+                property,
                 NativeLong(0),
                 NativeLong(1024),
                 false,
@@ -313,6 +377,7 @@ object X11ClipboardReader {
             )
         if (status != X11.Success || prop.value == null) {
             logger.warn { "TARGETS XGetWindowProperty failed status=$status" }
+            x11.XDeleteProperty(display, window, property)
             return emptyList()
         }
         return try {
@@ -333,7 +398,7 @@ object X11ClipboardReader {
             }
         } finally {
             prop.value?.let { x11.XFree(it) }
-            x11.XDeleteProperty(display, window, notify.property)
+            x11.XDeleteProperty(display, window, property)
         }
     }
 
@@ -445,8 +510,7 @@ object X11ClipboardReader {
             try {
                 val type = actualType.value
                 if (type != null && incr.toLong() == type.toLong()) {
-                    logger.warn { "Clipboard target uses INCR transfer; skipping native read" }
-                    return null
+                    return readIncrProperty(x11, display, window, property)
                 }
 
                 val format = actualFormat.value
@@ -478,5 +542,118 @@ object X11ClipboardReader {
 
         x11.XDeleteProperty(display, window, property)
         return if (result.size() == 0) null else result.toByteArray()
+    }
+
+    /**
+     * Completes a bounded ICCCM `INCR` chunked selection transfer.
+     *
+     * Deletes the initial `INCR` property to signal readiness, then reads each
+     * subsequent `PropertyNewValue` chunk until the zero-length terminator arrives,
+     * rejecting transfers that exceed [MAX_TOTAL_BYTES] or [INCR_TOTAL_TIMEOUT_MS].
+     */
+    private fun readIncrProperty(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+        property: X11.Atom,
+    ): ByteArray? {
+        val event = X11.XEvent()
+        // Drain any PropertyNotify queued for the initial INCR marker property
+        // before deleting it; otherwise the loop below runs one PropertyNotify
+        // behind the owner and can read an already-deleted property as EOF.
+        while (x11.XCheckTypedWindowEvent(display, window, X11.PropertyNotify, event)) {
+            // discard stale pre-delete notifications
+        }
+        x11.XDeleteProperty(display, window, property)
+        x11.XFlush(display)
+
+        val result = ByteArrayOutputStream()
+        val deadlineNanos = System.nanoTime() + INCR_TOTAL_TIMEOUT_MS * 1_000_000
+        while (System.nanoTime() < deadlineNanos) {
+            if (!x11.XCheckTypedWindowEvent(display, window, X11.PropertyNotify, event)) {
+                Thread.sleep(5L)
+                continue
+            }
+            event.setType(X11.XPropertyEvent::class.java)
+            event.read()
+            val propEvent = event.xproperty
+            if (propEvent.atom?.toLong() != property.toLong() || propEvent.state != X11.PropertyNewValue) {
+                continue
+            }
+
+            var chunkBytes = 0L
+            var sawProperty = false
+            var offsetLongs = 0L
+            while (true) {
+                val actualType = AtomByReference()
+                val actualFormat = IntByReference()
+                val nItems = NativeLongByReference()
+                val bytesAfter = NativeLongByReference()
+                val prop = PointerByReference()
+                val status =
+                    x11.XGetWindowProperty(
+                        display,
+                        window,
+                        property,
+                        NativeLong(offsetLongs),
+                        NativeLong(MAX_READ_LONGS),
+                        false,
+                        X11.Atom(X11.AnyPropertyType.toLong()),
+                        actualType,
+                        actualFormat,
+                        nItems,
+                        bytesAfter,
+                        prop,
+                    )
+                if (status != X11.Success) {
+                    x11.XDeleteProperty(display, window, property)
+                    x11.XFlush(display)
+                    return null
+                }
+                try {
+                    val typeAtom = actualType.value?.toLong() ?: 0L
+                    if (typeAtom == 0L) {
+                        // Property does not exist (stale notification); wait for next chunk.
+                        break
+                    }
+                    sawProperty = true
+                    val format = actualFormat.value
+                    val count = nItems.value.toLong()
+                    val pointer = prop.value
+                    if (format != 8 || count <= 0L || pointer == null) {
+                        break
+                    }
+                    val bytes = pointer.getByteArray(0, count.toInt())
+                    if (result.size().toLong() + bytes.size > MAX_TOTAL_BYTES) {
+                        logger.warn {
+                            "Clipboard INCR payload exceeds $MAX_TOTAL_BYTES bytes; skipping native read"
+                        }
+                        x11.XDeleteProperty(display, window, property)
+                        x11.XFlush(display)
+                        return null
+                    }
+                    result.write(bytes)
+                    chunkBytes += bytes.size
+                    offsetLongs += (bytes.size + 3) / 4
+                    if (bytesAfter.value.toLong() <= 0L) {
+                        break
+                    }
+                } finally {
+                    prop.value?.let { x11.XFree(it) }
+                }
+            }
+            if (!sawProperty) {
+                continue
+            }
+            x11.XDeleteProperty(display, window, property)
+            x11.XFlush(display)
+            if (chunkBytes == 0L) {
+                return if (result.size() == 0) null else result.toByteArray()
+            }
+        }
+        logger.warn { "Timed out waiting for INCR clipboard transfer completion" }
+        x11.XDeleteProperty(display, window, property)
+        x11.XFlush(display)
+        return null
     }
 }

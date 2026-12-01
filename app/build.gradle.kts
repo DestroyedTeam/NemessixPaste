@@ -332,6 +332,7 @@ private fun initJvmArgs(
     }
 
     if (os.isLinux || buildFullPlatform) {
+        jvmArgs(arrayOf("--add-opens", "java.desktop/sun.awt.X11=ALL-UNNAMED"))
         jvmArgs(arrayOf("-Dlinux.force.trayType=AppIndicator"))
     }
 }
@@ -399,18 +400,25 @@ tasks.matching { it.name in setOf("createDistributable", "createReleaseDistribut
         val os = DefaultNativePlatform.getCurrentOperatingSystem()
         if (os.isMacOsX || os.isLinux) {
             val buildType = if (name == "createReleaseDistributable") "main-release" else "main"
-            val resourcePath =
+            val executables =
                 if (os.isMacOsX) {
-                    "NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli"
+                    listOf("NemessixPaste.app/Contents/app/resources/bin/nemessixpaste-cli")
                 } else {
-                    "NemessixPaste/lib/app/resources/bin/nemessixpaste-cli"
+                    listOf(
+                        "NemessixPaste/lib/app/resources/bin/nemessixpaste-cli",
+                        "NemessixPaste/lib/app/resources/bin/start.sh",
+                    )
                 }
-            val binary =
-                layout.buildDirectory
-                    .file("compose/binaries/$buildType/app/$resourcePath")
-                    .get()
-                    .asFile
-            check(binary.isFile && binary.setExecutable(true, false)) { "Cannot make packaged CLI executable: $binary" }
+            executables.forEach { resourcePath ->
+                val binary =
+                    layout.buildDirectory
+                        .file("compose/binaries/$buildType/app/$resourcePath")
+                        .get()
+                        .asFile
+                check(binary.isFile && binary.setExecutable(true, false)) {
+                    "Cannot make packaged executable runnable: $binary"
+                }
+            }
         }
     }
 }
@@ -681,6 +689,10 @@ compose.desktop {
                     targetFormats(TargetFormat.Deb)
                     val iconPath = "src/desktopMain/composeResources/drawable/application_icon.png"
                     iconFile.set(layout.projectDirectory.file(iconPath))
+                    appCategory = "Utility"
+                    menuGroup = "Utility"
+                    debMaintainer = "DestroyedTeam <opensource@destroyedteam.com>"
+                    description = "Local-first cross-device clipboard manager with end-to-end encrypted sync"
 
                     val architecture = System.getProperty("os.arch")
 
@@ -742,6 +754,51 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isMacOsX) {
                 ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0) { "macOS version finalization failed: $output" }
+            logger.lifecycle(output)
+        }
+    }
+}
+
+if (DefaultNativePlatform.getCurrentOperatingSystem().isLinux) {
+    tasks.matching { it.name in setOf("packageDeb", "packageReleaseDeb") }.configureEach {
+        val buildType = if (name == "packageReleaseDeb") "main-release" else "main"
+        val finalizer = rootProject.layout.projectDirectory.file("scripts/linux-deb-finalize.py")
+        val iconFile = layout.projectDirectory.file("src/desktopMain/composeResources/drawable/application_icon.png")
+        inputs.file(finalizer)
+        inputs.file(iconFile)
+        inputs.file(layout.projectDirectory.file("openssl.yaml"))
+        inputs.property("productVersion", version.toString())
+        inputs.property("prerelease", versionProperties.getProperty("prerelease", ""))
+        doLast {
+            val cryptoTarget = checkNotNull(currentOpenSslTarget())
+            val crypto = loadOpenSslReleases(projectDir.resolve("openssl.yaml")).openssl.targets.getValue(cryptoTarget)
+            val debDir =
+                layout.buildDirectory
+                    .dir("compose/binaries/$buildType/deb")
+                    .get()
+                    .asFile
+            val debFile =
+                debDir
+                    .listFiles { f -> f.isFile && f.name.endsWith(".deb") }
+                    ?.singleOrNull()
+                    ?: throw GradleException("Expected exactly one .deb in $debDir")
+            val prerelease = versionProperties.getProperty("prerelease", "").trim()
+            val releaseVersion = if (prerelease.isNotEmpty()) "$version-$prerelease" else version.toString()
+            val process =
+                ProcessBuilder(
+                    "python3",
+                    finalizer.asFile.absolutePath,
+                    "--deb",
+                    debFile.absolutePath,
+                    "--icon",
+                    iconFile.asFile.absolutePath,
+                    "--version",
+                    releaseVersion,
+                    "--crypto-sha256",
+                    crypto.sha256,
+                ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0) { "Linux .deb finalization failed: $output" }
             logger.lifecycle(output)
         }
     }

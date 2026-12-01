@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {APP_EXECUTABLE, PasteController, pasteSymbols, sendChord, validateIdentity}
+import {APP_EXECUTABLE, APP_EXECUTABLES, PasteController, pasteSymbols, sendChord, validateIdentity}
     from '../companion@nemessixpaste.destroyedteam/policy.js';
 
 const identity = {sender: ':1.42', pid: 123};
@@ -26,9 +26,13 @@ function fixture() {
 }
 
 test('only the same-user root-installed executable can call the bridge', () => {
+    for (const executable of APP_EXECUTABLES) {
+        const valid = {sender: ':1.42', uid: 1000, ownUid: 1000, pid: 123,
+            executable, trustedExecutable: true};
+        assert.deepEqual(validateIdentity(valid), identity);
+    }
     const valid = {sender: ':1.42', uid: 1000, ownUid: 1000, pid: 123,
         executable: APP_EXECUTABLE, trustedExecutable: true};
-    assert.deepEqual(validateIdentity(valid), identity);
     for (const change of [{uid: 1001}, {pid: 0}, {pid: '123'}, {trustedExecutable: false},
         {sender: 'com.fake'}, {executable: '/tmp/NemessixPaste'}, {executable: `${APP_EXECUTABLE} (deleted)`}])
         assert.throws(() => validateIdentity({...valid, ...change}));

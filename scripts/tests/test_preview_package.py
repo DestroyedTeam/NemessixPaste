@@ -177,6 +177,30 @@ class PreviewPackageTest(unittest.TestCase):
             self.assertIn(f"NemessixPaste-{preview.default_tag()}-windows-x64.zip", sums)
             self.assertIn(packaged_msi.name, sums)
 
+    def test_package_with_linux_deb_installer_emits_checksums_and_manifest_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "NemessixPaste"
+            paths = preview.layout(image, "linux-x64")
+            for file in paths.values():
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic test payload")
+                file.chmod(0o755)
+            installer = Path(directory) / "nemessixpaste_0.0.1_amd64.deb"
+            installer.write_bytes(b"synthetic-deb-payload")
+            output = Path(directory) / "output"
+            revision = "c" * 40
+            with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value=revision):
+                preview.package(image, "linux-x64", preview.default_tag(), output, installer=installer)
+            packaged_deb = output / f"NemessixPaste-{preview.default_tag()}-linux-x64.deb"
+            self.assertTrue(packaged_deb.is_file())
+            self.assertTrue((output / f"{packaged_deb.name}.sha256").is_file())
+            manifest = json.loads((output / f"NemessixPaste-{preview.default_tag()}-linux-x64.json").read_text())
+            self.assertEqual(packaged_deb.name, manifest["installer"]["filename"])
+            self.assertEqual(preview.digest(installer), manifest["installer"]["sha256"])
+            sums = (output / f"SHA256SUMS-{preview.default_tag()}-linux-x64.txt").read_text()
+            self.assertIn(f"NemessixPaste-{preview.default_tag()}-linux-x64.tar.gz", sums)
+            self.assertIn(packaged_deb.name, sums)
+
 
 if __name__ == "__main__":
     unittest.main()

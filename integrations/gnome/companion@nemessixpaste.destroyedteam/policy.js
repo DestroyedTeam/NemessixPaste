@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure policy; tested without a compositor or real keyboard injection.
-export const APP_EXECUTABLE = '/opt/NemessixPaste/bin/NemessixPaste';
+export const APP_EXECUTABLES = [
+    '/opt/NemessixPaste/bin/NemessixPaste',
+    '/opt/nemessixpaste/bin/NemessixPaste',
+];
+export const APP_EXECUTABLE = APP_EXECUTABLES[0];
 
 export function validateIdentity({sender, uid, ownUid, pid, executable, trustedExecutable}) {
     if (!/^:[0-9]+\.[0-9]+$/.test(sender) || uid !== ownUid ||
-        !Number.isInteger(pid) || pid < 2 || executable !== APP_EXECUTABLE || !trustedExecutable)
+        !Number.isInteger(pid) || pid < 2 || !APP_EXECUTABLES.includes(executable) || !trustedExecutable)
         throw new Error('Caller is not the installed NemessixPaste process');
     return {sender, pid};
 }
