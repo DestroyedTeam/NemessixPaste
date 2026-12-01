@@ -116,6 +116,14 @@ Every historical macOS clipboard/UI/sync regression tracked in `doc/zh/Clipboard
 
 ## 5. Automated Verification Gates
 
+> **CI runner font coverage (2026-11-28).** The Linux `app-build` gate first failed on
+> `MacShelfPasteChoiceTest` at 200% text scale with `hasVisualOverflow`. The cause was the
+> runner, not the UI: a bare `ubuntu-latest` image carries no CJK face, so every Han
+> character laid out as `.notdef` and the zh/zh_hant confirm label became one unbreakable
+> run instead of a wrapping string. Both CI workflows now install `fonts-noto-cjk`,
+> matching the CJK coverage that Windows 11, macOS and mainstream Linux desktops already
+> ship, so the assertion measures layout rather than font availability.
+
 - **macOS Host Gates (`codex/windows-acceptance`)**:
   - `./gradlew ktlintFormat ktlintCheck` — **PASS**
   - `./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest :app:createDistributable -PappEnv=PRODUCTION --no-daemon` — **PASS**
