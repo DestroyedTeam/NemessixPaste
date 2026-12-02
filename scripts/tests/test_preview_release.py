@@ -51,6 +51,12 @@ def _seed_platform_artifacts(root: Path, tag: str, commit: str) -> None:
 
         (art_dir / f"SHA256SUMS-{tag}-{target}.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
         (art_dir / f"{stem}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Each platform artifact bundle also carries per-target smoke JSONs with identical names.
+        (art_dir / "gui-smoke.json").write_text(json.dumps({"target": target, "mode": "gui", "passed": True}), encoding="utf-8")
+        (art_dir / "headless-smoke.json").write_text(
+            json.dumps({"target": target, "mode": "headless", "passed": True}),
+            encoding="utf-8",
+        )
 
 
 class PreviewReleaseTest(unittest.TestCase):
