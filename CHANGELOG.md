@@ -11,6 +11,7 @@ For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), se
   - Independent mDNS/DNS-SD discovery (`_nemessixpasteService._tcp.local.`, `nemessixpaste@`), HTTP sync headers (`nemessixpaste-sync-info`, `nemessixpaste-host`, `nemessixpaste-exchange-timestamp`), and WebSocket / SPAKE2 v3 / PeerAuth cryptographic domains (`nemessixpaste-*` / `NemessixPaste-*`).
   - Independent SQLite database (`nemessixpaste.db`) with automatic one-time migration from `crosspaste.db` (+ `-wal`/`-shm`) strictly inside NemessixPaste's own data directory for existing `0.0.1-preview.1`–`preview.3` users.
   - Independent Chrome extension public key / ID (`khcifolmhblmhkcpmdpgpcmneloadanh`) and browser IndexedDB namespaces (`nemessixpaste`, `nemessixpaste-blobs`).
+  - Self-hosted reproducible OpenSSL `3.6.3` `libcrypto` builds from official OpenSSL sources under `DestroyedTeam/openssl-builds` with SHA-256 pinning and SLSA attestations.
 - Prepared public GNU AGPL-3.0 open-source release documentation, synced `UPSTREAM_NOTICES.md` across desktop and web legal resources, sanitized acceptance reports, and cleaned legacy GitHub workflows.
 
 ## [0.0.1-preview.3] - 2026-12-01

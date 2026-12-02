@@ -61,7 +61,8 @@ PRIVACY_PATTERNS = (
         "upstream author or domain leak",
         re.compile(
             r"guiyanakuang|crosspaste\.com|wsrv\.nl|jnfnbekgppkndpkhndgkphk"
-            r"|aajpcfbdbnaidaaljamjpmmjcfebhmlh|nhgceglolckclkadihbcjgnbdlfbkkal",
+            r"|aajpcfbdbnaidaaljamjpmmjcfebhmlh|nhgceglolckclkadihbcjgnbdlfbkkal"
+            r"|CrossPaste/openssl-builds",
             re.I,
         ),
     ),

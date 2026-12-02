@@ -67,8 +67,9 @@ upstream CrossPaste releases.
 
 Third-party code and artifacts remain subject to their own licenses; see
 `app/third-party/licenses`, the dependency manifests, and Gradle dependency
-reports. The pinned OpenSSL binaries in `app/openssl.yaml` remain third-party
-artifacts from their recorded source URLs with SHA-256 verification, not a
-fictitious NemessixPaste build service. A separately verified build pipeline is
-needed to replace that dependency. No original third-party notices have been
+reports. The pinned OpenSSL `libcrypto` binaries in `app/openssl.yaml` are
+Apache-2.0 OpenSSL binaries built directly from official OpenSSL release source
+tarballs via DestroyedTeam's public CI repository
+(`https://github.com/DestroyedTeam/openssl-builds`) with SHA-256 and GitHub
+SLSA build provenance verification. No original third-party notices have been
 removed.

@@ -37,10 +37,9 @@ them blindly by search-and-replace:
    `crosspaste.db` (plus `-wal` / `-shm` sidecars) to `nemessixpaste.db`
    strictly inside NemessixPaste's own data directory, preserving history for
    existing NemessixPaste `0.0.1-preview.1`–`preview.3` users.
-2. **AGPL-3.0 attribution, provenance, and pinned third-party artifacts**:
+2. **AGPL-3.0 attribution and provenance**:
    upstream attribution notices (`UPSTREAM_NOTICES.md`, `LICENSE`,
-   `doc/UPSTREAM_CHANGELOG.md`, and the in-app About legal notice) and the
-   SHA-256-pinned third-party OpenSSL download URLs in `app/openssl.yaml`.
+   `doc/UPSTREAM_CHANGELOG.md`, and the in-app About legal notice).
 3. **Release-isolation and identity guard tests**: verification scripts and
    test fixtures intentionally reference forbidden upstream identifiers to
    prevent accidental regressions.
