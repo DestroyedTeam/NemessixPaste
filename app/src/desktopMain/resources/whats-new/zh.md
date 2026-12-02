@@ -1,16 +1,15 @@
 # [0.0.1] - 2026-09-06
 
-## preview.3 — Windows 验收收口
+## preview.3 — Windows 与 Linux（Debian）双端验收收口
 
-Windows 端现在达到与 macOS 相同的可靠性地板，而不是跟在后面。此前在 macOS 出现过的每一类剪贴板问题，都在真实 Windows 11 桌面上重新验证过，而不是假定它们只属于 Mac：
+Windows 端与 Linux（Debian/Ubuntu）端现已全面对齐 macOS 可靠性基线，并在真实桌面环境下完成了三端跨系统（`Linux ↔ macOS`、`Linux ↔ Windows 11`）端到端加密同步全量实测：
 
-- **图片无损往返。** Windows 直接捕获并回写原始 PNG 字节，不再重新编码位图，因此透明通道与逐字节一致的载荷都能经受一次复制/粘贴；剪贴板里是文件拖放时，也不会再凭空多出一条 PNG 快照记录。
+- **图片无损往返。** Windows 与 Linux 均直接捕获并回写原始 PNG 字节（Linux 支持突破 OpenJDK 4 MB 限制的 X11 `INCR` 全屏 1080p 超大截图），透明通道与逐字节载荷完整保留；Windows 拖放文件不再多出幽灵 PNG 快照。
+- **Linux 桌面与 GNOME 体验对齐。** 修复 `WM_CLASS` 窗口归组、实时 GNOME/XDG Portal 深浅色切换、行内编辑器位置防遮挡、`application/rtf` 双向兼容、文件与多图堆叠的 RFC 3986 `text/uri-list` / `gnome-copied-files` 回放、`umask 0002` 单实例唤起以及 SQLite FTS5 特殊字符检索转义。
 - **实时 DPI 与主题正确性。** 200% 与 250% 缩放、浅色/深色、Windows 高对比度下，悬浮面板、卡片与对话框文案均完整显示，没有标签被裁切。
 - **原生窗口外框。** 唤起面板、主窗口与编辑器使用 Windows 11 DWM 圆角与不透明主题表面，任何缩放下都不会出现黑角或白角伪影。
-- **可靠的投递。** 回车粘贴、任意卡片双击（含第 2、3 张）、Shift 多选，以及目标窗口回读，都在记事本、浏览器、聊天客户端与终端中实测通过，面板关闭后不会残留按住的修饰键。
-- **诚实的打包。** 独立 `.msi` 安装向导、Tile N 图标，以及每个产物的 SHA-256 清单。发布刻意不做代码签名，依据是 `doc/en/OpenSourceSigningPolicy.md` 里的零成本开源签名策略。
-
-Linux CI runner 现在会安装 CJK 字体，因此缩放布局测试测的是排版，而不是字体覆盖率。
+- **可靠投递与跨系统 E2EE 同步。** 实机验证 Linux / macOS / Windows 11 间的 SPAKE2 v3 配对与双向 E2EE 同步（纯文本、URL、`CF_HTML`/`text/html`、RTF、约 8 MiB 1080p PNG、堆叠图片/文件、嵌套文件夹及断网重启自动重连），并修复 Windows 路径反斜杠摘要前缀泄露。
+- **诚实的打包与校验。** 提供 Windows `.msi`/`.zip`、macOS ARM64 `.tar.gz`、Debian/Ubuntu `.deb`/`.tar.gz` 以及汇总 SHA-256 校验清单，遵循 `doc/en/OpenSourceSigningPolicy.md` 零成本开源校验规范。
 
 ## NemessixPaste 首个预览版
 NemessixPaste 从 0.0.1 开始独立版本序列。本次为 preview.1，尚非稳定版。设备和配对页面现已接入应用语言设置，包括连接状态、配对说明、倒计时和无障碍标签。应用、CLI 和安装包使用同一预发布版本标识。

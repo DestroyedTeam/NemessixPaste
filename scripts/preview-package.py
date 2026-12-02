@@ -83,7 +83,15 @@ def prepare(target, tag):
     properties = ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties"
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     props = version_properties()
-    props.update(version=version, revision=revision, prerelease=tag.split("-", 1)[1])
+    prerelease = tag.split("-", 1)[1]
+    preview_num = int(prerelease.rsplit(".", 1)[1])
+    current_build = int(props.get("macosBuild", "1"))
+    props.update(
+        version=version,
+        revision=revision,
+        prerelease=prerelease,
+        macosBuild=str(max(current_build, preview_num)),
+    )
     properties.write_text("".join(f"{key}={value}\n" for key, value in props.items()))
     if "GITHUB_ENV" in os.environ:
         with open(os.environ["GITHUB_ENV"], "a") as stream:
