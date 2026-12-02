@@ -54,9 +54,12 @@ class PreviewPackageTest(unittest.TestCase):
 
     def test_versioned_preview_tag_only(self):
         tag = preview.default_tag()
-        self.assertEqual(preview.version_properties()["version"], preview.validate_tag(tag))
+        base_version = preview.version_properties()["version"]
+        self.assertEqual(base_version, preview.validate_tag(tag))
+        self.assertEqual(base_version, preview.validate_tag(f"v{base_version}"))
+        self.assertEqual(base_version, preview.validate_tag(f"v{base_version}-preview.1"))
         self.assertEqual(tag, "v" + preview.release_version())
-        for invalid in ("v2.2.0-preview.1", "main", "beta", "v0.0.2-preview.1", "v0.0.1-preview.0", tag + "\n", tag + ";echo x"):
+        for invalid in ("v2.2.0-preview.1", "v2.2.0", "main", "beta", "v0.0.2-preview.1", f"v{base_version}-preview.0", tag + "\n", tag + ";echo x"):
             with self.subTest(tag=invalid), self.assertRaises(ValueError):
                 preview.validate_tag(invalid)
 

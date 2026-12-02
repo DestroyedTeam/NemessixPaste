@@ -1,3 +1,14 @@
+# [0.1.0] - 2026-12-03
+
+## First public open-source release (macOS, Windows & Linux)
+
+NemessixPaste `0.1.0` marks our first public GNU AGPL-3.0 open-source release with full standalone protocol/storage independence and cross-platform desktop parity across macOS, Windows 11, and Linux (Debian/Ubuntu):
+
+- **Full standalone independence.** Independent mDNS discovery (`_nemessixpasteService._tcp.local.`), HTTP sync headers (`nemessixpaste-*`), WebSocket / SPAKE2 v3 / PeerAuth cryptographic domains, Chrome extension key & IndexedDB namespaces, and self-hosted reproducible OpenSSL `3.6.3` builds (`DestroyedTeam/openssl-builds`).
+- **Lossless database migration.** Switches desktop SQLite storage to `nemessixpaste.db` with automatic one-time migration from `crosspaste.db` (+ `-wal` / `-shm`) inside NemessixPaste's own data directory for existing `0.0.1-preview.*` users, while running safely side-by-side with other clipboard apps.
+- **Cross-platform desktop parity & lossless PNG round-trip.** Exact byte-preserving capture and replay across macOS, Windows 11 (DWM rounded chrome, 200%/250% DPI & High Contrast, native `"PNG"` clipboard, standalone `.msi`), and Debian/Ubuntu Linux (bounded X11 `INCR` > 4 MiB screenshots, live GNOME/XDG dark mode, `WM_CLASS`, RFC 3986 file/image URI replay, FTS5 search escaping, finalized `.deb`).
+- **Upgrade note.** Paired devices upgrading from `0.0.1-preview.*` need a one-time 6-digit PIN re-pair to use the independent NemessixPaste protocol.
+
 # [0.0.1] - 2026-09-06
 
 ## preview.3 — Windows & Linux (Debian) acceptance closure

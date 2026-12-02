@@ -1,4 +1,4 @@
-name: Private native preview
+name: Native Release Build & Smoke
 
 on:
   push:
@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       preview_tag:
-        description: Optional preview tag override (defaults to next unused vX.Y.Z-preview.N)
+        description: Optional release tag override (defaults to vX.Y.Z or next unused vX.Y.Z-preview.N)
         required: false
         default: ''
       publish_release:
-        description: Automatically tag and publish a GitHub Pre-release after all 3 platforms pass
+        description: Automatically tag and publish a GitHub Release after all 3 platforms pass
         required: false
         type: boolean
         default: true
@@ -58,6 +58,7 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -248,6 +249,7 @@ jobs:
     env:
       PYTHONUTF8: "1"
       RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+      IS_PRERELEASE: ${{ needs.resolve-tag.outputs.is_prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v6
@@ -287,10 +289,18 @@ jobs:
             echo "::error::Tag ${RELEASE_TAG} already exists on origin; refusing to move or overwrite an immutable release tag."
             exit 1
           fi
-      - name: Tag commit and publish GitHub Pre-release
+      - name: Tag commit and publish GitHub Release
         run: |
-          gh release create "$RELEASE_TAG" release-assets/* \
-            --target "${{ github.sha }}" \
-            --prerelease \
-            --title "NemessixPaste ${RELEASE_TAG}" \
-            --notes-file release-notes.md
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --prerelease \
+              --title "NemessixPaste ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --latest \
+              --title "NemessixPaste ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          fi

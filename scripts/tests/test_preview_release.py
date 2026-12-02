@@ -65,11 +65,25 @@ class PreviewReleaseTest(unittest.TestCase):
             "v0.0.1-preview.3",
             rel.resolve_tag("0.0.1", "preview.3", ["v0.0.1-preview.1"]),
         )
+        self.assertEqual(
+            "v0.1.0",
+            rel.resolve_tag("0.1.0", "", ["v0.0.1-preview.3"]),
+        )
+        self.assertFalse(rel.is_prerelease_tag("v0.1.0"))
+        self.assertTrue(rel.is_prerelease_tag("v0.1.0-preview.1"))
 
     def test_resolve_tag_auto_increments_when_configured_tag_already_exists(self):
         self.assertEqual(
             "v0.0.1-preview.4",
             rel.resolve_tag("0.0.1", "preview.3", ["v0.0.1-preview.1", "v0.0.1-preview.3"]),
+        )
+        self.assertEqual(
+            "v0.1.0-preview.1",
+            rel.resolve_tag("0.1.0", "", ["v0.1.0"]),
+        )
+        self.assertEqual(
+            "v0.1.0-preview.3",
+            rel.resolve_tag("0.1.0", "", ["v0.1.0", "v0.1.0-preview.2"]),
         )
         self.assertEqual(
             "v0.0.1-preview.8",
@@ -82,10 +96,14 @@ class PreviewReleaseTest(unittest.TestCase):
 
     def test_resolve_tag_validates_explicit_override(self):
         self.assertEqual(
+            "v0.1.0",
+            rel.resolve_tag("0.1.0", "", [], requested_tag="v0.1.0"),
+        )
+        self.assertEqual(
             "v0.0.1-preview.12",
             rel.resolve_tag("0.0.1", "preview.3", ["v0.0.1-preview.3"], requested_tag="v0.0.1-preview.12"),
         )
-        for bad in ("v0.0.2-preview.1", "v0.0.1-preview.0", "beta", "v0.0.1-preview.3;id"):
+        for bad in ("v0.0.2-preview.1", "v0.0.2", "v0.0.1-preview.0", "beta", "v0.0.1-preview.3;id"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 rel.resolve_tag("0.0.1", "preview.3", [], requested_tag=bad)
 

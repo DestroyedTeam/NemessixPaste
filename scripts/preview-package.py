@@ -42,8 +42,8 @@ def release_version():
 
 def validate_tag(tag):
     version = re.search(r"^version=(.+)$", (ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties").read_text(encoding="utf-8"), re.M)[1]
-    if not re.fullmatch(rf"v{re.escape(version)}-preview\.[1-9][0-9]*", tag):
-        raise ValueError(f"Expected v{version}-preview.N, got {tag!r}")
+    if not re.fullmatch(rf"v{re.escape(version)}(?:-preview\.[1-9][0-9]*)?", tag):
+        raise ValueError(f"Expected v{version} or v{version}-preview.N, got {tag!r}")
     return version
 
 
@@ -83,14 +83,19 @@ def prepare(target, tag):
     properties = ROOT / "app/src/desktopMain/resources/nemessixpaste-version.properties"
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     props = version_properties()
-    prerelease = tag.split("-", 1)[1]
-    preview_num = int(prerelease.rsplit(".", 1)[1])
     current_build = int(props.get("macosBuild", "1"))
+    if "-" in tag:
+        prerelease = tag.split("-", 1)[1]
+        preview_num = int(prerelease.rsplit(".", 1)[1])
+        macos_build = str(max(current_build, preview_num))
+    else:
+        prerelease = ""
+        macos_build = str(current_build)
     props.update(
         version=version,
         revision=revision,
         prerelease=prerelease,
-        macosBuild=str(max(current_build, preview_num)),
+        macosBuild=macos_build,
     )
     properties.write_text("".join(f"{key}={value}\n" for key, value in props.items()))
     if "GITHUB_ENV" in os.environ:

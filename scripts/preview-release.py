@@ -39,15 +39,22 @@ def read_version_properties(path: Path = VERSION_PROPERTIES_PATH) -> dict[str, s
 
 
 def validate_preview_tag(tag: str, base_version: str) -> int:
-    match = re.fullmatch(rf"v{re.escape(base_version)}-preview\.([1-9][0-9]*)", tag.strip())
+    clean = tag.strip()
+    if clean == f"v{base_version}":
+        return 0
+    match = re.fullmatch(rf"v{re.escape(base_version)}-preview\.([1-9][0-9]*)", clean)
     if not match:
-        raise ValueError(f"Expected v{base_version}-preview.N, got {tag!r}")
+        raise ValueError(f"Expected v{base_version} or v{base_version}-preview.N, got {tag!r}")
     return int(match.group(1))
+
+
+def is_prerelease_tag(tag: str) -> bool:
+    return "-" in tag.strip()
 
 
 def list_git_tags(version: str, cwd: Path = ROOT) -> list[str]:
     out = subprocess.check_output(
-        ["git", "tag", "-l", f"v{version}-preview.*"],
+        ["git", "tag", "-l", f"v{version}", f"v{version}-preview.*"],
         cwd=cwd,
         text=True,
     )
@@ -60,20 +67,33 @@ def resolve_tag(
     existing_tags: list[str],
     requested_tag: str | None = None,
 ) -> str:
-    """Select the preview tag to build/publish without ever moving an existing tag."""
+    """Select the release or preview tag to build/publish without ever moving an existing tag."""
     if requested_tag and requested_tag.strip():
         tag = requested_tag.strip()
         validate_preview_tag(tag, base_version)
         return tag
 
-    m_cfg = re.fullmatch(r"preview\.([1-9][0-9]*)", configured_prerelease.strip())
+    existing_set = set(existing_tags)
+    prerelease = configured_prerelease.strip()
+    pattern = re.compile(rf"^v{re.escape(base_version)}-preview\.([1-9][0-9]*)$")
+
+    if not prerelease:
+        stable_tag = f"v{base_version}"
+        if stable_tag not in existing_set:
+            return stable_tag
+        max_n = 0
+        for tag in existing_set:
+            m = pattern.fullmatch(tag)
+            if m:
+                max_n = max(max_n, int(m.group(1)))
+        return f"v{base_version}-preview.{max_n + 1}"
+
+    m_cfg = re.fullmatch(r"preview\.([1-9][0-9]*)", prerelease)
     configured_n = int(m_cfg.group(1)) if m_cfg else 1
     default_tag = f"v{base_version}-preview.{configured_n}"
-    existing_set = set(existing_tags)
     if default_tag not in existing_set:
         return default_tag
 
-    pattern = re.compile(rf"^v{re.escape(base_version)}-preview\.([1-9][0-9]*)$")
     max_n = configured_n
     for tag in existing_set:
         m = pattern.fullmatch(tag)
@@ -237,10 +257,11 @@ def prepare_assets(
     (output_dir / consolidated_name).write_text("\n".join(consolidated_sums) + "\n", encoding="utf-8")
     copied_files.append(consolidated_name)
 
+    release_kind = "pre-release" if is_prerelease_tag(tag) else "release"
     notes_parts = [
         f"# NemessixPaste `{tag}`",
         "",
-        "Automated multi-platform pre-release built and smoke-verified on GitHub Actions (`Windows x64`, `macOS arm64`, `Linux Debian/Ubuntu x64`).",
+        f"Automated multi-platform {release_kind} built and smoke-verified on GitHub Actions (`Windows x64`, `macOS arm64`, `Linux Debian/Ubuntu x64`).",
         "",
         f"- **Source commit**: `{verified_commit or 'unknown'}`",
     ]
@@ -304,11 +325,12 @@ def main() -> None:
         configured_pre = props.get("prerelease", "").strip()
         existing = list_git_tags(base_version)
         tag = resolve_tag(base_version, configured_pre, existing, requested_tag=args.requested_tag)
+        pre_flag = "true" if is_prerelease_tag(tag) else "false"
         gh_out = args.github_output or (Path(os.environ["GITHUB_OUTPUT"]) if os.environ.get("GITHUB_OUTPUT") else None)
         if gh_out is not None:
             with gh_out.open("a", encoding="utf-8") as stream:
-                stream.write(f"tag={tag}\n")
-        print(json.dumps({"tag": tag, "existingCount": len(existing)}))
+                stream.write(f"tag={tag}\nis_prerelease={pre_flag}\n")
+        print(json.dumps({"tag": tag, "isPrerelease": is_prerelease_tag(tag), "existingCount": len(existing)}))
     else:
         props = read_version_properties()
         validate_preview_tag(args.tag, props["version"].strip())

@@ -1,3 +1,14 @@
+# [0.1.0] - 2026-12-03
+
+## 首个公开开源正式版（macOS / Windows / Linux 三端对齐）
+
+NemessixPaste `0.1.0` 是遵循 GNU AGPL-3.0 协议的首个公开开源正式版，完成了全链路协议/存储/构建源彻底独立以及 macOS、Windows 11 与 Linux（Debian/Ubuntu）三端体验全面对齐：
+
+- **全链路彻底独立。** 使用独立的 mDNS 服务发现（`_nemessixpasteService._tcp.local.`）、HTTP 同步请求头（`nemessixpaste-*`）、WebSocket / SPAKE2 v3 / PeerAuth 加密域、独立 Chrome 扩展身份与 IndexedDB 命名空间，以及基于官方源码自托管构建的 OpenSSL `3.6.3`（`DestroyedTeam/openssl-builds`）。
+- **本地历史无损迁移。** 桌面端 SQLite 数据库切换至 `nemessixpaste.db`，首次启动自动将原 `0.0.1-preview.*` 的 `crosspaste.db`（含 `-wal` / `-shm`）无损迁移并完整保留历史记录，不干涉同机其他剪贴板软件。
+- **三端桌面深度对齐与无损 PNG 往返。** macOS、Windows 11（DWM 原生圆角、200%/250% 高分屏与高对比度、原生 `"PNG"` 读写、独立 `.msi`）与 Debian/Ubuntu Linux（X11 `INCR` 突破 4 MB 全屏截图、GNOME/XDG 动态深浅色、`WM_CLASS`、RFC 3986 多文件/多图回放、FTS5 检索转义、规范 `.deb`）均完成实机验收。
+- **升级提示。** 从 `0.0.1-preview.*` 升级后，因协议域已彻底独立，已配对的多台设备需使用 6 位 PIN 重新配对一次。
+
 # [0.0.1] - 2026-09-06
 
 ## preview.3 — Windows 与 Linux（Debian）双端验收收口

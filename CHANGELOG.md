@@ -4,10 +4,11 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-03
 
-### Independence & Open-Source Release Readiness
-- Completed full standalone protocol, storage, and extension independence from upstream CrossPaste:
+### First Public Open-Source Release & Full Independence
+- Graduated from `0.0.1-preview.*` to NemessixPaste's first public GNU AGPL-3.0 release (`v0.1.0`) with multi-platform GitHub Releases (`.msi`/`.zip`, macOS `.tar.gz`, Debian/Ubuntu `.deb`/`.tar.gz`), SHA-256 manifests, and SLSA build provenance attestations.
+- Completed full standalone protocol, storage, build-dependency, and extension independence from upstream CrossPaste:
   - Independent mDNS/DNS-SD discovery (`_nemessixpasteService._tcp.local.`, `nemessixpaste@`), HTTP sync headers (`nemessixpaste-sync-info`, `nemessixpaste-host`, `nemessixpaste-exchange-timestamp`), and WebSocket / SPAKE2 v3 / PeerAuth cryptographic domains (`nemessixpaste-*` / `NemessixPaste-*`).
   - Independent SQLite database (`nemessixpaste.db`) with automatic one-time migration from `crosspaste.db` (+ `-wal`/`-shm`) strictly inside NemessixPaste's own data directory for existing `0.0.1-preview.1`–`preview.3` users.
   - Independent Chrome extension public key / ID (`khcifolmhblmhkcpmdpgpcmneloadanh`) and browser IndexedDB namespaces (`nemessixpaste`, `nemessixpaste-blobs`).
