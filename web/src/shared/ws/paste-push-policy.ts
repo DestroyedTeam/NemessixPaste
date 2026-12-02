@@ -1,8 +1,8 @@
 /**
  * A paste_push whose hash we already ingested within this window is treated as
- * an echo of our own push bouncing off a peer (see #4619), not new user
- * content: it is still stored, but never written back to the system clipboard,
- * which is the edge that closes the feedback loop.
+ * an echo of our own push bouncing off a peer, not new user content: it is
+ * still stored, but never written back to the system clipboard, which is the
+ * edge that closes the feedback loop.
  */
 export const ECHO_SUPPRESS_MS = 10_000;
 

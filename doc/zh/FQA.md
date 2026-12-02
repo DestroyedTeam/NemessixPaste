@@ -15,18 +15,18 @@ NemessixPaste 使用 DNS-SD（DNS Service Discovery）进行服务发现，就�
 
 在 Mac 设备上，你可以执行下面的命令
 ```
-dns-sd -B _crosspasteService._tcp
+dns-sd -B _nemessixpasteService._tcp
 ```
 
 在 Windows 设备上，你需要首先安装 Bonjour SDK，https://download.developer.apple.com/Developer_Tools/bonjour_sdk_for_windows_v3.0/bonjoursdksetup.exe
 ```
-dns-sd -B _crosspasteService._tcp
+dns-sd -B _nemessixpasteService._tcp
 ```
 
 在 Linux 设备上，你需要确保安装了 ```avahi-utils``` 包，这里以 ubuntu 为例
 ```
 sudo apt-get install avahi-utils
-avahi-browse -r _crosspasteService._tcp
+avahi-browse -r _nemessixpasteService._tcp
 ```
 
 注意：已经添加到我的设备或者加入黑名单之后，这些设备不会再显示在附近的设备

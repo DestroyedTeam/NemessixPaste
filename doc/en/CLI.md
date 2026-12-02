@@ -276,7 +276,7 @@ To test the CLI against a development app instance without packaging a release b
 ./gradlew :cli:run --args="history -n 5"
 ```
 
-The `:cli:run` task links the host's debug executable and points it at `app/.user`, so the CLI discovers the dev instance's `cli-endpoint.json` instead of the installed app's. An explicit `NEMESSIXPASTE_USER_DATA_DIR` in your environment wins over the default, and the same variable also works when invoking a built CLI binary directly — useful for testing with a real TTY (colors, full terminal width). The Gradle helper still uses the legacy `CROSSPASTE_USER_DATA_DIR` spelling internally; the CLI accepts it only as a compatibility fallback:
+The `:cli:run` task links the host's debug executable and points it at `app/.user`, so the CLI discovers the dev instance's `cli-endpoint.json` instead of the installed app's. An explicit `NEMESSIXPASTE_USER_DATA_DIR` in your environment wins over the default, and the same variable also works when invoking a built CLI binary directly — useful for testing with a real TTY (colors, full terminal width):
 
 ```sh
 NEMESSIXPASTE_USER_DATA_DIR=app/.user cli/build/bin/macosArm64/debugExecutable/nemessixpaste-cli.kexe history

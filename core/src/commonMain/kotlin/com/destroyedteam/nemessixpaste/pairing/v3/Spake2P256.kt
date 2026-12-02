@@ -25,7 +25,7 @@ object Spake2P256 {
         "03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49"
 
     /** HKDF `info` for the PIN-to-`w` derivation (ADR D4). Frozen. */
-    const val W_INFO: String = "CrossPaste-v3-SPAKE2-w"
+    const val W_INFO: String = "NemessixPaste-v3-SPAKE2-w"
 
     /** Wide HKDF output length before reduction mod n (ADR D4): 48 bytes. */
     const val W_WIDE_LENGTH: Int = 48
@@ -118,7 +118,7 @@ private class DefaultSpake2ScalarDeriver(
 
     /**
      * ADR D4: `w = OS2IP(HKDF-SHA256(salt = SHA-256(pinContext), IKM = UTF-8(pin),
-     * info = "CrossPaste-v3-SPAKE2-w", L = 48)) mod n`. No memory-hard function —
+     * info = "NemessixPaste-v3-SPAKE2-w", L = 48)) mod n`. No memory-hard function —
      * the PIN is a one-time 30-second secret and SPAKE2 rules out offline grinding.
      */
     override suspend fun derive(

@@ -9,11 +9,26 @@ import com.destroyedteam.nemessixpaste.app.AppFileType
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import io.github.oshai.kotlinlogging.KotlinLogging
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 class DesktopDriverFactory(
     private val userDataPathProvider: UserDataPathProvider,
 ) : DriverFactory {
-    override val dbName: String = "crosspaste.db"
+    companion object {
+        internal const val CURRENT_DB_NAME: String = "nemessixpaste.db"
+
+        // Pre-1.0 NemessixPaste preview builds (0.0.1-preview.1..preview.3) stored the
+        // SQLite database under this filename inside NemessixPaste's own data directory.
+        internal const val LEGACY_PREVIEW_DB_NAME: String = "crosspaste.db"
+    }
+
+    private val logger = KotlinLogging.logger {}
+
+    override val dbName: String = CURRENT_DB_NAME
 
     override var sqlDriver: SqlDriver? = null
 
@@ -21,6 +36,7 @@ class DesktopDriverFactory(
 
     override fun createDriver(): SqlDriver {
         val path = userDataPathProvider.resolve(dbName, appFileType = AppFileType.DATA)
+        migrateLegacyPreviewDatabaseIfNeeded(path.toNioPath())
 
         val config =
             HikariConfig().apply {
@@ -49,6 +65,52 @@ class DesktopDriverFactory(
         migrateIfNeeded(driver, Database.Schema)
         sqlDriver = driver
         return driver
+    }
+
+    /**
+     * Losslessly renames an existing NemessixPaste preview database ([LEGACY_PREVIEW_DB_NAME] plus its
+     * optional `-wal` and `-shm` sidecar files inside NemessixPaste's own data directory) to
+     * [CURRENT_DB_NAME] on first startup after upgrading. Never overwrites an existing
+     * [CURRENT_DB_NAME] and never follows symbolic links.
+     */
+    internal fun migrateLegacyPreviewDatabaseIfNeeded(targetDbPath: Path) {
+        if (Files.exists(targetDbPath, LinkOption.NOFOLLOW_LINKS)) return
+        val dataDir = targetDbPath.parent ?: return
+        val legacyDbPath = dataDir.resolve(LEGACY_PREVIEW_DB_NAME)
+        if (!Files.isRegularFile(legacyDbPath, LinkOption.NOFOLLOW_LINKS)) return
+
+        val companionSuffixes = listOf("-wal", "-shm")
+        val movedPairs = mutableListOf<Pair<Path, Path>>()
+        try {
+            // Move WAL/SHM sidecars before the main DB file so targetDbPath only appears once
+            // its WAL sidecars are already in place (making interrupted moves safely retryable).
+            for (suffix in companionSuffixes) {
+                val legacySidecar = dataDir.resolve("$LEGACY_PREVIEW_DB_NAME$suffix")
+                val targetSidecar = dataDir.resolve("$CURRENT_DB_NAME$suffix")
+                if (
+                    Files.isRegularFile(legacySidecar, LinkOption.NOFOLLOW_LINKS) &&
+                    !Files.exists(targetSidecar, LinkOption.NOFOLLOW_LINKS)
+                ) {
+                    Files.move(legacySidecar, targetSidecar, StandardCopyOption.ATOMIC_MOVE)
+                    movedPairs += legacySidecar to targetSidecar
+                }
+            }
+            Files.move(legacyDbPath, targetDbPath, StandardCopyOption.ATOMIC_MOVE)
+            logger.info { "Migrated NemessixPaste preview database to $CURRENT_DB_NAME" }
+        } catch (e: Exception) {
+            // Roll back any companion files moved before the failure so the legacy DB stays intact.
+            for ((legacySidecar, targetSidecar) in movedPairs.asReversed()) {
+                runCatching {
+                    if (
+                        Files.exists(targetSidecar, LinkOption.NOFOLLOW_LINKS) &&
+                        !Files.exists(legacySidecar, LinkOption.NOFOLLOW_LINKS)
+                    ) {
+                        Files.move(targetSidecar, legacySidecar, StandardCopyOption.ATOMIC_MOVE)
+                    }
+                }
+            }
+            throw e
+        }
     }
 
     private fun migrateIfNeeded(

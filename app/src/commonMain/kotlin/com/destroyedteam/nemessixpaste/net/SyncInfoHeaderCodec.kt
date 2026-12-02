@@ -13,8 +13,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  *
  * Three sites must agree byte-for-byte on this format:
  *  - desktop/mobile clients attach [HEADER] on `/sync/telnet` to push their current
- *    (subnet-matched) address so a peer learns it without waiting for the next mDNS round
- *    (#4509 phase 3),
+ *    (subnet-matched) address so a peer learns it without waiting for the next mDNS round,
  *  - the server decodes it back in `SyncRouting` (also reused by the trust handshake),
  *  - the web client (`web/src/shared/api/sync.ts`) builds the same header via
  *    `btoa(JSON.stringify(syncInfo))`.
@@ -24,7 +23,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  */
 object SyncInfoHeaderCodec {
 
-    const val HEADER: String = "crosspaste-sync-info"
+    const val HEADER: String = "nemessixpaste-sync-info"
 
     @OptIn(ExperimentalEncodingApi::class)
     fun encode(syncInfo: SyncInfo): String =

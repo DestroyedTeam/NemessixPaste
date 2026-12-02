@@ -77,9 +77,8 @@ pre-populate permission-store entries.
   is now implemented and locally tested on Debian 13 / GNOME 48.7. It requires
   explicit installation and version compatibility checks, authenticates the
   installed application, permits only fixed paste chords, and rejects locked or
-  changed-target transactions. See the [trial setup](../../integrations/gnome/README.md)
-  and [bounded native acceptance](GnomeCompanionTrial-20260908.md). It is not a
-  default backend, a public release, or a claim of support for every GNOME version.
+  changed-target transactions. See the [trial setup](../../integrations/gnome/README.md).
+  It is not a default backend or a claim of support for every GNOME version.
 - **uinput helper:** tools such as
   [ydotool](https://github.com/ReimuNotMoe/ydotool) use a persistent virtual-input
   daemon with `/dev/uinput` access (usually root). They avoid the portal session
@@ -93,20 +92,19 @@ all Linux desktops.
 
 ## Verification scope
 
-On 2026-09-07, the user accepted shortcut invocation and automatic paste on
-Debian 13 ARM64 GNOME Wayland in Parallels. Enabling the already-installed tray
-extension restored the current app's panel icon without restarting that build.
-These are local observations. Icon artwork replacement and other desktop
-environments are tracked separately.
+Shortcut invocation, automatic paste, and live panel-icon registration were
+verified on Debian 13 ARM64 GNOME Wayland (GNOME Shell 48.7). Enabling the
+distribution AppIndicator extension restored the running app's panel icon
+without restarting. Other desktop environments and compositors are tracked
+separately.
 
-The user clarified that the persistent remote-control/sharing indicator is easy
-to click accidentally; doing so stops the session and interrupts the next paste.
-This is an interaction concern with the session's visible lifetime, not merely a
-hard-to-find first-run authorization entry. Keep the working portal backend until
-a separately tested optional companion is available; do not hide or patch the
-desktop's system-controlled indicator.
+Because the Wayland RemoteDesktop portal displays a persistent system sharing
+indicator that can be clicked accidentally (terminating the session and
+interrupting the next paste), keep the portable keyboard-only portal backend as
+the default and never hide or patch the desktop's system-controlled indicator.
 
-On 2026-09-08 the separately enabled GNOME companion passed the user's Firefox
-Enter-selection and double-click paste checks with no RemoteDesktop dialogue or
-sharing indicator. This does not change the portable default. The dated trial
-report preserves machine evidence, user acceptance, and the untested cases.
+When enabled explicitly on Debian 13 / GNOME 48.7, the opt-in GNOME companion
+passed Firefox Enter-selection and double-click paste checks without opening a
+RemoteDesktop dialog or sharing indicator. This does not change the portable
+default. See [ReleaseAcceptance-20261201-Linux.md](ReleaseAcceptance-20261201-Linux.md)
+for the broader Linux acceptance matrix and environment boundaries.

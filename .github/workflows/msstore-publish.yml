@@ -1,8 +1,9 @@
 name: "Publish to Microsoft Store (disabled)"
 
-# The fork has no Microsoft Store product, publisher or signing identity.
-# Keep this manual-only fail-closed stub until DestroyedTeam receives and
-# documents a fork-owned Store identity. It intentionally reads no secrets.
+# NemessixPaste has no Microsoft Store product, publisher, or Store signing
+# identity configured. Keep this manual-only fail-closed stub unless
+# DestroyedTeam provisions and documents a dedicated Store identity. It
+# intentionally reads no secrets.
 
 on:
   workflow_dispatch:
@@ -15,5 +16,5 @@ jobs:
     steps:
       - name: Refuse Store publication
         run: |
-          echo "::error::NemessixPaste Microsoft Store publishing is disabled: no fork-owned Store identity is configured."
+          echo "::error::NemessixPaste Microsoft Store publishing is disabled: no project-owned Store identity is configured."
           exit 1

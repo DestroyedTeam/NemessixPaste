@@ -10,7 +10,7 @@ package com.destroyedteam.nemessixpaste.pairing.v3
  *    M and N — never the M=N variant. Providers must not sort or otherwise
  *    symmetrize the roles; a role mismatch must fail key agreement.
  * 2. **PIN to w** (ADR D4): `w = OS2IP(HKDF-SHA256(salt = SHA-256(pinContext),
- *    IKM = UTF-8(pin digits), info = "CrossPaste-v3-SPAKE2-w", L = 48)) mod p`.
+ *    IKM = UTF-8(pin digits), info = "NemessixPaste-v3-SPAKE2-w", L = 48)) mod p`.
  *    No memory-hard function — the PIN is a one-time 30-second secret and
  *    SPAKE2 already rules out offline grinding.
  * 3. **Output** (ADR D5): [PakeSession.deriveSharedSecret] returns Ke, the

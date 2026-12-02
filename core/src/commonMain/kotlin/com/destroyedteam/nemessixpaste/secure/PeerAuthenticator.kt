@@ -72,8 +72,8 @@ class PeerAuthenticator(
     }
 
     companion object {
-        private val HKDF_SALT = "crosspaste-peer-auth-hkdf-v1".encodeToByteArray()
-        private val HKDF_INFO = "crosspaste-peer-auth-key-v1".encodeToByteArray()
-        private val AUTHENTICATION_DOMAIN = "crosspaste-peer-auth-message-v1".encodeToByteArray()
+        private val HKDF_SALT = "nemessixpaste-peer-auth-hkdf-v1".encodeToByteArray()
+        private val HKDF_INFO = "nemessixpaste-peer-auth-key-v1".encodeToByteArray()
+        private val AUTHENTICATION_DOMAIN = "nemessixpaste-peer-auth-message-v1".encodeToByteArray()
     }
 }

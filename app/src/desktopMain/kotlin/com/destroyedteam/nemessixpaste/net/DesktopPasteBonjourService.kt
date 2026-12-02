@@ -41,7 +41,7 @@ class DesktopPasteBonjourService(
 ) : PasteBonjourService {
 
     companion object {
-        private const val SERVICE_TYPE = "_crosspasteService._tcp.local."
+        private const val SERVICE_TYPE = "_nemessixpasteService._tcp.local."
 
         private const val ACTIVE_SCAN_TIMEOUT = 3000L // jmdns.list blocking time
         private const val INTERFACE_SCAN_INTERVAL = 5000L // Throttle for heavy scan per interface
@@ -113,7 +113,7 @@ class DesktopPasteBonjourService(
                             val serviceInfo =
                                 ServiceInfo.create(
                                     SERVICE_TYPE,
-                                    "crosspaste@${appInfo.appInstanceId}@${hostAddress.replace(".", "_")}",
+                                    "nemessixpaste@${appInfo.appInstanceId}@${hostAddress.replace(".", "_")}",
                                     endpointInfo.port,
                                     0,
                                     0,
@@ -185,7 +185,7 @@ class DesktopPasteBonjourService(
         appInstanceId: String,
         currentTime: Long,
     ) {
-        val servicePrefix = "crosspaste@$appInstanceId@"
+        val servicePrefix = "nemessixpaste@$appInstanceId@"
 
         // 1. Try to find from local cache first
         var targetService = jmdns.list(SERVICE_TYPE).find { it.name.startsWith(servicePrefix) }
@@ -306,7 +306,7 @@ class DesktopServiceListener(
         }
         runCatching {
             val serviceName = event.info.name
-            if (serviceName.startsWith("crosspaste@")) {
+            if (serviceName.startsWith("nemessixpaste@")) {
                 logger.debug { "Processing service removed: $serviceName" }
                 serviceName.split("@").takeIf { it.size == 3 }?.let { parts ->
                     val appInstanceId = parts[1]

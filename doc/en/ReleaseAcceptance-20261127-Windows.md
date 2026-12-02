@@ -5,9 +5,9 @@
 This report records the end-to-end engineering closure, real-device GUI calibration, bug fixes, installer packaging, and live **RealWorldInteraction (`rwi-mcp` `0.4.0-m3a.7`)** acceptance verification for **NemessixPaste Windows** (`windows-x64` `PRODUCTION` distribution and standalone `.msi` installer).
 
 - **Branch**: `codex/windows-acceptance` (branched from `origin/codex/mac-clipboard-reliability` @ `e7ae06c3bed3fa32a4d58c389cf4542ef93cbb91`, building on `22dc6b4c`)
-- **Target Guest OS**: Windows 11 Pro Insider / ARM64 (`win11-vm`, `10.211.55.3`), Session 1 interactive desktop (`4096 × 2228` @ `192 DPI` / `200%` native display scale)
+- **Target Guest OS**: Windows 11 Pro Insider / ARM64 (`<windows-11-arm64-vm>`, `<lan-ip>`), Session 1 interactive desktop (`4096 × 2228` @ `192 DPI` / `200%` native display scale)
 - **Live GUI Channel**: `rwi-mcp` `0.4.0-m3a.7` (`computer.targets`, `computer.discover`, `computer.bind_window`, `computer.bring_to_front`, `computer.snapshot`, `computer.click` single & native `click_count=2`, `computer.key_press`)
-- **Daily Host Isolation**: Host macOS `/Volumes/ChatGPT/NemessixPaste` (`main`), running `/Applications/NemessixPaste.app` (Data Protection Keychain), `/Users/vincentadamnemessis/PycharmProjects/RWI-Windows-renewal-transaction`, and guest proxy services (`Mihomo Party`) remained completely untouched throughout testing.
+- **Daily Host Isolation**: Host macOS `<repo-root>` (`main`), running `/Applications/NemessixPaste.app` (Data Protection Keychain), local automation workspace, and guest network services remained completely untouched throughout testing.
 
 ---
 
@@ -80,10 +80,10 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
 
 ### 4.3 Isolated Mac ↔ Windows SPAKE2 v3 Pairing & Bidirectional E2EE Sync
 
-- Started an isolated headless macOS QA instance (`appInstanceId = 2822F25B-2778-46E6-AEF3-A6556FCDDA6A`, custom `NEMESSIXPASTE_USER_DATA_DIR`, bound to `bridge100` `10.211.55.2` with `enableEncryptSync = true`).
+- Started an isolated headless macOS QA instance (`appInstanceId = 2822F25B-2778-46E6-AEF3-A6556FCDDA6A`, custom `NEMESSIXPASTE_USER_DATA_DIR`, bound to virtual bridge `<lan-ip>` with `enableEncryptSync = true`).
 - Windows mDNS discovered the isolated Mac peer on `attempt=0` (`/cli/pair/nearby?refresh=true` -> `credentialType: "V3_PIN"`).
 - Executed full SPAKE2 v3 handshake (`POST /cli/pair/initiate` -> 6-digit PIN from Mac `token --wait` -> `POST /cli/pair/submit` -> `200 OK`, `paired: true`, `peerFingerprint: "4eacde93"`).
-- Both peers converged to `SyncState.CONNECTED` (`connectState: 0`); RWI captured Windows `MainWindow -> Devices` showing `VincentAdamNemessis's MacBook Pro` as `Macos · In Sync`.
+- Both peers converged to `SyncState.CONNECTED` (`connectState: 0`); RWI captured Windows `MainWindow -> Devices` showing `<macos-host>` as `Macos · In Sync`.
 - Verified E2EE clipboard sync in both directions (`Mac -> Windows` delivered `MAC_TO_WIN_E2EE_同步_🔐_2026\r\nSecondLine_OK` with `remote = true`; `Windows -> Mac` delivered remote clip with `remote = true`), then tore down the isolated Mac QA home and temporary `np-mac-qa-sync` keychain item cleanly.
 
 ### 4.4 Standalone `.msi` Setup Wizard RWI Lifecycle
@@ -99,7 +99,7 @@ All Windows artifacts were compiled from the synced `codex/windows-acceptance` s
 
 ### 4.5 Mac-Issues-on-Windows Real-Device Parity Matrix (All Historical macOS Bug Classes)
 
-Every historical macOS clipboard/UI/sync regression tracked in `doc/zh/ClipboardReliability-20261019.md` and `codex/mac-clipboard-reliability` was audited and explicitly verified live on `win11-vm` via RWI (`0.4.0-m3a.7`) against the updated `app-desktop-0.0.1-ce34b51593ffc9885fdc847cf95a9e2.jar` build:
+Every historical macOS clipboard/UI/sync regression class tracked in `codex/mac-clipboard-reliability` was audited and explicitly verified live on `<windows-11-arm64-vm>` via RWI (`0.4.0-m3a.7`) against the updated `app-desktop-0.0.1-ce34b51593ffc9885fdc847cf95a9e2.jar` build:
 
 | Historical macOS Bug Class | Live Windows 11 Verification & Evidence | Result |
 | :--- | :--- | :---: |
@@ -130,7 +130,7 @@ Every historical macOS clipboard/UI/sync regression tracked in `doc/zh/Clipboard
   - `python3 scripts/check-product-identity.py` — **PASS**
   - `bash .github/scripts/check-fork-release-isolation.sh` — **PASS**
   - `python3 -m unittest discover -s scripts/tests` (`30/30` tests) — **PASS**
-- **Windows 11 VM Gates (`win11-vm`)**:
+- **Windows 11 VM Gates (`<windows-11-arm64-vm>`)**:
   - `.\gradlew.bat ktlintCheck :app:desktopTest --tests "com.destroyedteam.nemessixpaste.app.Windows*" --tests "com.destroyedteam.nemessixpaste.platform.windows.*" --tests "com.destroyedteam.nemessixpaste.ui.MainWindowTitlebarTest" --tests "com.destroyedteam.nemessixpaste.ui.base.RecallBrandMarkTest" --tests "com.destroyedteam.nemessixpaste.cli.CliPairingServiceTest" :app:createDistributable :app:packageMsi -PappEnv=PRODUCTION --no-daemon` — **PASS**
   - `python.exe -m unittest discover -s scripts\tests` (`30/30` tests) — **PASS**
   - `python.exe scripts\preview-package.py verify --target windows-x64` — **PASS**
@@ -140,6 +140,6 @@ Every historical macOS clipboard/UI/sync regression tracked in `doc/zh/Clipboard
 
 ## 6. Environment Boundaries & Known Constraints
 
-1. **Architecture Emulation Scope (`windows-x64` vs. `windows-arm64`)**: `windows-x64` binaries (`NemessixPaste.exe`, bundled x64 JBR 21, JNA/OpenSSL natives, and `nemessixpaste-cli.exe`) were built and accepted on Windows 11 ARM64 (`win11-vm`) under Microsoft's x64 emulation layer. Native `windows-arm64` packaging is currently blocked by upstream toolchain/dependency gaps (`cli/build.gradle.kts` relies on Kotlin/Native `mingwX64()` as Kotlin/Native does not provide a `mingwArm64` target, `app/openssl.yaml` does not ship `windows-arm64` `libcrypto`, and `gradle/libs.versions.toml` / `conveyor.conf` define `windows-x64` desktop natives only). Bare-metal physical `x64` hardware and Windows 10 (`DWMWCP_ROUND` graceful fallback on pre-22000 builds) remain outside this VM's hardware/OS boundary.
-2. **Parallels Display Scaling Boundary**: On this Parallels Desktop guest (`Win8DpiScaling = 1`), live OS-wide DPI changes require a Windows sign-out/sign-in cycle (which would terminate Session-1 `rwi-agent.exe`); `200%` (`192 DPI`) was verified natively at the OS level and `250%` (`2.5x`) was verified in Session 1 via JVM/Skiko UI scale (`-Dsun.java2d.uiScale=2.5`).
+1. **Architecture Emulation Scope (`windows-x64` vs. `windows-arm64`)**: `windows-x64` binaries (`NemessixPaste.exe`, bundled x64 JBR 21, JNA/OpenSSL natives, and `nemessixpaste-cli.exe`) were built and accepted on Windows 11 ARM64 (`<windows-11-arm64-vm>`) under Microsoft's x64 emulation layer. Native `windows-arm64` packaging is currently blocked by upstream toolchain/dependency gaps (`cli/build.gradle.kts` relies on Kotlin/Native `mingwX64()` as Kotlin/Native does not provide a `mingwArm64` target, `app/openssl.yaml` does not ship `windows-arm64` `libcrypto`, and `gradle/libs.versions.toml` / `conveyor.conf` define `windows-x64` desktop natives only). Bare-metal physical `x64` hardware and Windows 10 (`DWMWCP_ROUND` graceful fallback on pre-22000 builds) remain outside this VM's hardware/OS boundary.
+2. **Virtualized Display Scaling Boundary**: On this virtualized Windows 11 guest (`Win8DpiScaling = 1`), live OS-wide DPI changes require a Windows sign-out/sign-in cycle (which would terminate Session-1 `rwi-agent.exe`); `200%` (`192 DPI`) was verified natively at the OS level and `250%` (`2.5x`) was verified in Session 1 via JVM/Skiko UI scale (`-Dsun.java2d.uiScale=2.5`).
 3. **Open-Source Digital Signing Policy**: Following the zero-cost open-source desktop standard documented in [OpenSourceSigningPolicy.md](OpenSourceSigningPolicy.md) (benchmarked against `mihomo-party-org/clash-party`), Windows `.msi` and `.zip` releases are intentionally unsigned (`Publisher = Unknown`) and verified via per-artifact `.sha256` files, consolidated `SHA256SUMS-<tag>-<target>.txt`, `BUILD-INFO.json`, and GitHub Artifact Build Provenance Attestations (`actions/attest-build-provenance`). Free OSS Authenticode signing via SignPath Foundation can be layered in once the repository is public.

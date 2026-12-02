@@ -78,9 +78,9 @@ export const SyncApi = {
     );
 
     const reqConfig = toRequestConfig(config);
-    const extraHeaders: Record<string, string> = { "crosspaste-host": config.host };
+    const extraHeaders: Record<string, string> = { "nemessixpaste-host": config.host };
     if (clientSyncInfo) {
-      extraHeaders["crosspaste-sync-info"] = syncInfoHeader(clientSyncInfo);
+      extraHeaders["nemessixpaste-sync-info"] = syncInfoHeader(clientSyncInfo);
     }
     const response = await apiPost<TrustResponse>(
       reqConfig,
@@ -149,7 +149,7 @@ export const SyncApi = {
    * v2 SAS pairing, step 2 — POST /sync/trust/v2/confirm.
    * Call only after the user-entered code matched [computeLocalSAS]. The
    * desktop persists our crypt key and registers the SyncInfo carried in the
-   * crosspaste-sync-info header (the extension is not mDNS-discoverable).
+   * nemessixpaste-sync-info header (the extension is not mDNS-discoverable).
    */
   async confirmV2(
     config: {
@@ -170,8 +170,8 @@ export const SyncApi = {
       "/sync/trust/v2/confirm",
       JSON.parse(requestJson),
       {
-        "crosspaste-host": config.host,
-        "crosspaste-sync-info": syncInfoHeader(clientSyncInfo),
+        "nemessixpaste-host": config.host,
+        "nemessixpaste-sync-info": syncInfoHeader(clientSyncInfo),
       },
     );
     const valid = await NemessixPasteCrypto.verifyTrustConfirmResponse(
@@ -204,7 +204,7 @@ export const SyncApi = {
     const extraHeaders =
       exchangeGeneration === undefined
         ? undefined
-        : { "crosspaste-exchange-timestamp": String(exchangeGeneration) };
+        : { "nemessixpaste-exchange-timestamp": String(exchangeGeneration) };
     await apiPost<unknown>(toRequestConfig(config), "/sync/trust/v2/cancel", undefined, extraHeaders);
   },
 
@@ -276,8 +276,8 @@ export const SyncApi = {
       "/sync/pairing/v3/commit",
       JSON.parse(commitJson),
       {
-        "crosspaste-host": config.host,
-        "crosspaste-sync-info": syncInfoHeader(clientSyncInfo),
+        "nemessixpaste-host": config.host,
+        "nemessixpaste-sync-info": syncInfoHeader(clientSyncInfo),
       },
     );
     return JSON.stringify(ack);

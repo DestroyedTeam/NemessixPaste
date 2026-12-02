@@ -75,7 +75,7 @@ class PairingV3GoldenVectorTest {
     @Test
     fun testIntentSignaturePayloadVector() {
         assertEquals(
-            "0000001c43726f737350617374652d50616972696e672d76332d496e74656e74" +
+            "0000001f4e656d657373697850617374652d50616972696e672d76332d496e74656e74" +
                 "000000000400000003010000001001010101010101010101010101010101" +
                 "020000000d696e69746961746f722d617070030000000c6163636570746f722d617070" +
                 "04000000084d792050686f6e65" +
@@ -91,7 +91,7 @@ class PairingV3GoldenVectorTest {
     fun testIntentHashVector() =
         runTest {
             assertEquals(
-                "0f9a583e33b56dc11c188e2ef3199ac55c1bea89dd27153e439eee34dcf193ba",
+                "f180064d7dc4422d6aeb27218444e3fac9ea5f80d247039961bd1c99e9ca47e1",
                 PairingTranscriptCodec.intentHash(intent).toHexString(),
             )
         }
@@ -100,11 +100,11 @@ class PairingV3GoldenVectorTest {
     fun testOfferSignaturePayloadVector() =
         runTest {
             assertEquals(
-                "0000001b43726f737350617374652d50616972696e672d76332d4f66666572" +
+                "0000001e4e656d657373697850617374652d50616972696e672d76332d4f66666572" +
                     "000000000400000003010000002a" +
                     "5350414b45322d503235362d5348413235362d484b44462d5348413235362d484d41432d534841323536" +
                     "0200000010555555555555555555555555555555550300000020" +
-                    "0f9a583e33b56dc11c188e2ef3199ac55c1bea89dd27153e439eee34dcf193ba" +
+                    "f180064d7dc4422d6aeb27218444e3fac9ea5f80d247039961bd1c99e9ca47e1" +
                     "0400000008000000000000000105000000080000018bcfe56800" +
                     "060000000d696e69746961746f722d617070070000000c6163636570746f722d617070" +
                     "08000000206666666666666666666666666666666666666666666666666666666666666666" +
@@ -119,7 +119,7 @@ class PairingV3GoldenVectorTest {
     fun testOfferHashVector() =
         runTest {
             assertEquals(
-                "a06c9f991f78406138b300f948496961ed918b411559b6877c1506020dc3d496",
+                "f6168fb23526008947e55b00a82bc1c1b4b0900212ca7ee355c707e92092ef85",
                 PairingTranscriptCodec.offerHash(offer()).toHexString(),
             )
         }
@@ -139,7 +139,7 @@ class PairingV3GoldenVectorTest {
                     initiatorCryptPublicKey = ByteArray(32) { 0x22 },
                 )
             assertEquals(
-                "0000001943726f737350617374652d50616972696e672d76332d50494e" +
+                "0000001c4e656d657373697850617374652d50616972696e672d76332d50494e" +
                     "0000000004000000030100000010555555555555555555555555555555550200000008" +
                     "0000000000000001030000000c6163636570746f722d617070040000000d696e69746961746f722d617070" +
                     "05000000206666666666666666666666666666666666666666666666666666666666666666" +
@@ -149,14 +149,14 @@ class PairingV3GoldenVectorTest {
             )
 
             val pin = PairingPinGenerator.derivePin(ByteArray(PairingV3.PIN_SECRET_SIZE) { 0xBB.toByte() }, pinContext)
-            assertEquals("620632", pin.concatToString())
+            assertEquals("813750", pin.concatToString())
         }
 
     @Test
     fun testTranscriptHashVector() =
         runTest {
             assertEquals(
-                "19762d8c232bfbbab5a50741863f468b12f313a44f7e4ab7b7ccc8b4f846fdf3",
+                "2002efea153a40178dc82b0495b78177df53b3ca1507dc7cf257482c8bb71e51",
                 PairingTranscriptCodec.transcriptHash(transcript()).toHexString(),
             )
         }
@@ -168,36 +168,36 @@ class PairingV3GoldenVectorTest {
             val keys = PairingKeySchedule.deriveSessionKeys(transcriptHash, ByteArray(32) { 0xDD.toByte() })
 
             assertEquals(
-                "0f490d9974242f4b2c55b5151d33500b277628009bd044447766b7c63d4fda7d",
+                "34bfbbbee5384c88cfb5dd48fe24cd3959512e91155a4c1f5db1d88eab4534ca",
                 keys.confirmInitiator.toHexString(),
             )
             assertEquals(
-                "a4028730ce7201a1e10f726f2d3625e7709b30fc8e48057c6c864a1e40ab9fc3",
+                "4a4fd54b1212ab062416203a74601322782802bd901a62d49cad3154686c2fbd",
                 keys.confirmAcceptor.toHexString(),
             )
             assertEquals(
-                "3bbf8a39533c5f53532b5cf3839ee1b5ad5a9e35c607fb63a6d678f7ef4af872",
+                "c3cda4dd83817645cf549c295a84401347a322b27ee032b6d6ecd754cd987ca3",
                 keys.handshakeAead.toHexString(),
             )
             assertEquals(
-                "46ea71f85ac78c467626a858385dd93ee7badcc07794fef5a41f29bab3200ace",
+                "5a16c8440942e0109d4ce5deaf371871ba49817bc93f670cd2d0f3a7a0333b0a",
                 keys.receipt.toHexString(),
             )
 
             assertEquals(
-                "94bcca0048f9705686f9cc469a566bf90a1d913a8e6dec011ee7a4b05003edb4",
+                "57ce31cf270e7fb75c3e63ee21eee8f4752e6cf83081edfb86dfac04e7f91e3b",
                 PairingKeySchedule.initiatorConfirmation(keys, transcriptHash).toHexString(),
             )
             assertEquals(
-                "0045ca697e367408d2418a59f51a10a5538f687ce18c5b75412a4c6a91c441a8",
+                "a5fb07a483005d31cf9475f75df27ccd3d4461be1ff1f254d3e33b1c178fb2cd",
                 PairingKeySchedule.acceptorConfirmation(keys, transcriptHash).toHexString(),
             )
             assertEquals(
-                "d0baeb77b1944a8d4f01d4ab6eceea608bf6be06b1e6c0ae28316e2bda1726b9",
+                "82b292ee2c23153dfe7c2c41f4e19d4373aa4b2e8973956516462b7f66215465",
                 PairingKeySchedule.commitMac(keys, transcriptHash).toHexString(),
             )
             assertEquals(
-                "f1a5905dcfa005d24b7787fc366802580a20b10e31ea77b1cf4524359b101b60",
+                "d20162bc9e2db5a4a7b6278276cea1239de4beb05ca3e2d68ecb50e27e5221dd",
                 PairingKeySchedule.receiptMac(keys, transcriptHash).toHexString(),
             )
         }
@@ -206,7 +206,7 @@ class PairingV3GoldenVectorTest {
     fun testFullTranscriptEncodingVector() =
         runTest {
             assertEquals(
-                "0000002043726f737350617374652d50616972696e672d76332d5472616e736372697074" +
+                "000000234e656d657373697850617374652d50616972696e672d76332d5472616e736372697074" +
                     "000000000400000003010000002a" +
                     "5350414b45322d503235362d5348413235362d484b44462d5348413235362d484d41432d534841323536" +
                     "0200000010555555555555555555555555555555550300000008000000000000000104" +
@@ -220,8 +220,8 @@ class PairingV3GoldenVectorTest {
                     "777777770c00000020" +
                     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" +
                     "0d000000209999999999999999999999999999999999999999999999999999999999999999" +
-                    "0e000000200f9a583e33b56dc11c188e2ef3199ac55c1bea89dd27153e439eee34dcf193ba" +
-                    "0f00000020a06c9f991f78406138b300f948496961ed918b411559b6877c1506020dc3d496" +
+                    "0e00000020f180064d7dc4422d6aeb27218444e3fac9ea5f80d247039961bd1c99e9ca47e1" +
+                    "0f00000020f6168fb23526008947e55b00a82bc1c1b4b0900212ca7ee355c707e92092ef85" +
                     "100000000d00000001000000056361702d61",
                 PairingTranscriptCodec.encodeTranscript(transcript()).toHexString(),
             )

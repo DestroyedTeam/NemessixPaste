@@ -9,7 +9,7 @@ class NativeDriverFactory(
     private val dbPath: String,
 ) : DriverFactory {
 
-    override val dbName: String = "crosspaste.db"
+    override val dbName: String = "nemessixpaste.db"
 
     override var sqlDriver: SqlDriver? = null
 

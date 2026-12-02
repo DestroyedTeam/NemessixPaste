@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "NemessixPaste",
-  "description": "Private cross-device clipboard sync with NemessixPaste",
+  "description": "Cross-device LAN clipboard sync with NemessixPaste",
   "version": "0.0.1",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtV+dMYIzcX3QQEdzq2wJ0ng6OWmDIqGbVmKKxYji9WF7JjdFJwswnm1KOD48LUcTYMQlGai+wIMMLLaRII434RiqQ2HjWQZUOfPQCnnwJMehOgmisQltiCNlUwfnOgl7ACKjm+v+k2Fzvq7fMrwyHay6GiqAvkZ0tqWf6snNt4rjdS/7DDCZWULah72v3WN8FqCMyJ2ldI45JO2R6Q1EMgQZFCyff1bWcpBiQtu2DH0WviijPWO/xg/lwQ2lDnW6zR2TJqDCFGZ5eLJXEMF7wISx2cHViVkbLHSzKtILPTAKy5F7CxkfJsD10VIraoAYCC/4x5qMLHin3/57EYuitwIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxf2jsVm6riGs9txsegeBzw+uMcfrNloBNO/k6OhMe+GoMNj8wO55NqOrykpEnSFeRSqVVO8LMbf8OWHybAC+AM2cn+eC8vELjVnXdHxpebr0L/TtGkTMSE237JkmAeWDdZxT4jhDrqZAq8p1m2Az+vocpvHCi4W2Aj8NQ9/+QpwGB4+grWdZUlQsXXDQ1IZ+lHJV5IahrlPGE6/7IWNKcNA+vMeoIeGNJL1JJzB2l5Ci+rksgQP+IM6y419dUSNK0lqAANvGVs/FxTfAkqgOnf7NkykuymA3YI0M3ZHofMIqJGHpDNeW0NBitHWEMEv/W4qtmHbWsVD5TQxo/ZOFtQIDAQAB",
   "permissions": ["storage", "sidePanel", "alarms", "offscreen", "clipboardRead", "clipboardWrite", "downloads", "nativeMessaging"],
   "optional_host_permissions": ["http://*/*"],
   "side_panel": {

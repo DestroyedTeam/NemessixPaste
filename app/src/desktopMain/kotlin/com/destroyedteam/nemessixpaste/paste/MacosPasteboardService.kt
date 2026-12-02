@@ -100,9 +100,8 @@ class MacosPasteboardService(
                                                 appWindowManager.getCurrentActiveAppName()
                                             }.getOrNull()
 
-                                    // https://github.com/CrossPaste/crosspaste-desktop/issues/1874
-                                    // If it is the first time to read the pasteboard content and the source is NemessixPaste
-                                    // we should ignore its source
+                                    // On the initial clipboard read after launch, ignore NemessixPaste
+                                    // as the apparent source app to avoid misattributing pre-existing items.
                                     if (firstChange && source == AppName) {
                                         source = null
                                     }

@@ -20,8 +20,8 @@ export const WS_AUTH_VERSION = 1;
 export const WS_AUTH_ROLE_CLIENT_PROOF = "client-proof";
 export const WS_AUTH_ROLE_SERVER_PROOF = "server-proof";
 
-const HANDSHAKE_DOMAIN = "crosspaste-ws-handshake-v1";
-const ENVELOPE_DOMAIN = "crosspaste-ws-envelope-v1";
+const HANDSHAKE_DOMAIN = "nemessixpaste-ws-handshake-v1";
+const ENVELOPE_DOMAIN = "nemessixpaste-ws-envelope-v1";
 
 /** Subset of the K/JS `JsSecureMessageProcessor` surface used for MACs. */
 export interface WsAuthProcessor {

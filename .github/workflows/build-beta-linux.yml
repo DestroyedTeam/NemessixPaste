@@ -1,12 +1,12 @@
 name: "Build Beta (Linux)"
 
 # Manually-triggered beta build for Linux (amd64 + aarch64), intended for
-# community testing — e.g. the ARM64 request in #4581.
+# community testing.
 #
 # This deliberately does NOT reuse the release pipeline: it never uploads to
 # an external bucket, never mirrors an update site, and never touches
 # auto-update metadata. It only builds the two Linux machines and publishes
-# artifacts to this private fork's rolling "beta" GitHub pre-release. The
+# artifacts to this repository's rolling "beta" GitHub pre-release. The
 # "beta" tag does not match the `x.y.z.w` pattern that triggers
 # build-release.yml, so it cannot kick off a real release.
 #

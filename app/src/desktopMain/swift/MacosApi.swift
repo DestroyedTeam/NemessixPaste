@@ -34,10 +34,7 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
             for type in item.types {
                 if type.rawValue == "com.apple.is-remote-clipboard" {
                     isRemote.pointee = true
-                } else if
-                    type.rawValue == "com.destroyedteam.nemessixpaste" ||
-                    type.rawValue == "com.crosspaste"
-                {
+                } else if type.rawValue == "com.destroyedteam.nemessixpaste" {
                     isNemessixPaste.pointee = true
                 }
             }
@@ -1478,9 +1475,8 @@ public func applyNativeShelfMaterial(_ rawPtr: UnsafeRawPointer?, _ isDarkValue:
         applyShelfTopShape(contentView)
 
         let materialIdentifier = NSUserInterfaceItemIdentifier("NemessixPasteShelfMaterial")
-        let legacyIdentifier = NSUserInterfaceItemIdentifier("CrossPasteBackgroundLayer")
         containerView.subviews
-            .filter { $0.identifier == materialIdentifier || $0.identifier == legacyIdentifier }
+            .filter { $0.identifier == materialIdentifier }
             .forEach { $0.removeFromSuperview() }
 
         let materialView: NSView

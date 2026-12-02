@@ -108,7 +108,7 @@ fun Routing.pairingV3Routing(
                     val host = runCatching { call.request.origin.remoteAddress }.getOrNull()
                     logger.info { "pairing v3 commit accepted, trusting $appInstanceId" }
                     // Non-discoverable initiators (browser extension) self-register via
-                    // the crosspaste-sync-info header, mirroring the v2 confirm route;
+                    // the nemessixpaste-sync-info header, mirroring the v2 confirm route;
                     // mDNS-discovered peers still resolve from nearby devices.
                     val clientSyncInfo =
                         call.request.headers[SyncInfoHeaderCodec.HEADER]?.let { encoded ->

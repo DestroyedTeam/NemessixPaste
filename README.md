@@ -1,71 +1,91 @@
 <div align="center">
    <h1>NemessixPaste: Universal Pasteboard Across Devices</h1>
    <p>
-      <b>Copy anything and paste it on any device, seamlessly</b>
+      <b>Copy anything with byte-exact fidelity and paste it across macOS, Windows, and Linux seamlessly</b>
       <br />
       <br />
       <a href="https://github.com/DestroyedTeam/NemessixPaste/blob/main/README.zh-CN.md">简体中文</a>
        ·
-      <a href="UPSTREAM_NOTICES.md">License & source notices</a>
+      <a href="https://github.com/DestroyedTeam/NemessixPaste/releases">Releases</a>
+       ·
+      <a href="CHANGELOG.md">Changelog</a>
+       ·
+      <a href="UPSTREAM_NOTICES.md">License &amp; Source Notices</a>
       <br />
    </p>
 
-
-   [![Main CI Test](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml)
-   [![Build Release](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml/badge.svg)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml)
-   ![Dependabot](https://img.shields.io/badge/Dependabot-enabled-2cbe4e.svg?logo=dependabot&logoColor=white)
-   [![Compose-Multiplatform](https://img.shields.io/badge/UI-Compose%20Multiplatform-3a7af2?logo=jetpackcompose&logoColor=white)](https://github.com/JetBrains/compose-multiplatform)
-   [![Sqlite](https://img.shields.io/badge/Database-Sqlite-39477F?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+   [![Main CI](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml)
+   [![Native Previews](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-preview.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-preview.yml)
+   [![GitHub Release](https://img.shields.io/github/v/release/DestroyedTeam/NemessixPaste?include_prereleases&label=Release&color=2cbe4e)](https://github.com/DestroyedTeam/NemessixPaste/releases)
+   [![Compose Multiplatform](https://img.shields.io/badge/UI-Compose%20Multiplatform-3a7af2?logo=jetpackcompose&logoColor=white)](https://github.com/JetBrains/compose-multiplatform)
+   [![SQLite](https://img.shields.io/badge/Database-SQLite-39477F?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
    ![Kotlin](https://img.shields.io/badge/Lang-Kotlin-0095D5.svg?logo=kotlin&logoColor=white)
-   ![OS](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-2cbe4e)
+   ![OS](https://img.shields.io/badge/OS-macOS%20%7C%20Windows%20%7C%20Linux-2cbe4e)
    [![AGPL-3.0](https://img.shields.io/badge/License-AGPL%20v3-2cbe4e.svg)](https://github.com/DestroyedTeam/NemessixPaste/blob/main/LICENSE)
 
 </div>
 
-> [!NOTE]
-> NemessixPaste is a private DestroyedTeam fork of [CrossPaste](https://github.com/CrossPaste/crosspaste-desktop). It preserves upstream AGPL-3.0 attribution while using independent product, package, signing, storage, update, and native-host identities.
+**NemessixPaste** is a standalone, open-source, LAN-first universal clipboard manager and synchronizer maintained by **DestroyedTeam** under the **GNU AGPL-3.0** license. It is built for cross-platform reliability across macOS, Windows, and Linux with independent discovery, end-to-end encrypted sync, local storage, a native CLI, and a Chrome extension.
 
 ## ✨ Features
 
-- **🔄 Real-time Sharing**: Instantly share pasteboard content across devices, seamlessly.
-- **🖥️ Unified Cross-platform**: Consistent interface on Mac, Windows, and Linux. No need to change habits.
-- **📋 Rich Type Support**: Handle various pasteboard types: Text, Color, URL, HTML, RTF, Image, File.
-- **🔒 End-to-End Encryption**: Using asymmetric encryption to fully protect your data security.
-- **🌐 LAN-only Serverless**: Local storage, serverless architecture. Privacy protection, in your control.
-- **🧹 Smart Space Management**: Auto-cleanup options manage pasteboard storage without manual effort.
-- **🔍 Built-in OCR**: Extract text from images locally — no network calls, your screenshots never leave the device.
-- **🤖 MCP Server**: Expose your pasteboard history to AI assistants (Claude, etc.) via the Model Context Protocol.
-- **🌍 Chrome Extension**: Sync clipboard with the browser — copy on a web page, paste on any device.
-- **⌨️ Command-Line**: Copy, paste, and search your history from the terminal and scripts. See the [CLI guide](doc/en/CLI.md).
+- **🎯 Byte-Exact Clipboard Fidelity**: Preserves exact copied bytes without whitespace or newline stripping across Plain Text, URL, Color, HTML, RTF, Image, File, and nested Folder entries — plus full-payload deduplication and one-click plain-text paste.
+- **🖼️ Lossless PNG Round-Trip Across All Desktop OSes**: Captures and replays original PNG bytes with alpha transparency intact on macOS, Windows, and Linux — including `> 4 MiB` fullscreen 1080p/4K screenshots over bounded ICCCM X11 `INCR` on Linux.
+- **🖥️ Native macOS, Windows & Linux Parity**:
+  - **macOS**: Native menu bar tray, focus-restoring keyboard-first bottom recall shelf, and reliable double-click / multi-select paste.
+  - **Windows**: Windows 11 DWM rounded window chrome, live 200%/250% High-DPI and Windows High Contrast support, native lossless `"PNG"` clipboard capture, and standalone `.msi` installer.
+  - **Linux**: Standards-compliant Debian/Ubuntu `.deb` packaging, live GNOME/XDG Portal dark-mode synchronization, `WM_CLASS` grouping, Wayland GlobalShortcuts / keyboard portal + opt-in GNOME companion, and RFC 3986 multi-file/image URI replay.
+- **🔒 Serverless E2EE LAN Sync (SPAKE2 v3)**: Local-only, peer-to-peer architecture using mDNS discovery (`_nemessixpasteService._tcp.local.`), rotating 6-digit PIN verification over SPAKE2 (RFC 9382) backed by pinned constant-time OpenSSL, and authenticated encrypted WebSocket sync.
+- **🧠 Bounded Memory & Smart Cleanup**: G1GC tuning (`-Xmx512m`), configurable non-file paste and file-backup size limits, and automatic history cleanup keep resource usage predictable.
+- **🔍 Built-in Offline OCR**: Extracts text from images locally with zero network calls — screenshots never leave your devices.
+- **🤖 MCP Server**: Exposes clipboard history to AI assistants via the Model Context Protocol.
+- **🌍 Independent Chrome Extension**: Built-in browser extension (`web/`) with independent storage and automatic desktop handoff on the same machine.
+- **⌨️ Native Command-Line Interface & Headless Daemon**: Pipe, paste, search, fuzzy-pick, edit in `$EDITOR`, stream live pastes with `watch`, pair devices, or run headless on Linux servers. See the [CLI Guide](doc/en/CLI.md).
+
+## 📦 Download & Install
+
+Prebuilt multi-platform preview releases are published on [**GitHub Releases**](https://github.com/DestroyedTeam/NemessixPaste/releases):
+
+| Platform | Package | Install & First-Run Notes |
+| :--- | :--- | :--- |
+| **macOS** (Apple Silicon `arm64`) | `NemessixPaste-*-macos-arm64.tar.gz` | Extract `NemessixPaste.app` into `/Applications`. Builds are ad-hoc signed without paid Apple notarization; after verifying SHA-256, clear quarantine with `xattr -cr /Applications/NemessixPaste.app`. |
+| **Windows** (`x64`) | `NemessixPaste-*-windows-x64.msi` / `.zip` | Run the standalone `.msi` installer (per-user, Start Menu & Desktop shortcuts), or extract the portable `.zip` to a writable folder and launch `NemessixPaste.exe`. Unsigned builds may trigger SmartScreen — click **More info → Run anyway** after verifying SHA-256. |
+| **Linux** (Debian / Ubuntu `x64`) | `NemessixPaste-*-linux-x64.deb` / `.tar.gz` | Install the finalized `.deb` via `sudo apt install ./NemessixPaste-*-linux-x64.deb` (includes `/usr/bin/nemessixpaste` CLI and desktop entry), or extract the portable `.tar.gz`. |
+
+### Verifying Downloads (SHA-256 & Provenance)
+
+Every release ships with per-artifact `.sha256` files, a consolidated `SHA256SUMS-<tag>.txt`, build manifests, and zero-secret GitHub Artifact Build Provenance attestations. See the [Open-Source Signing & Supply-Chain Verification Policy](doc/en/OpenSourceSigningPolicy.md) for full details:
+
+```bash
+# macOS / Linux
+shasum -a 256 -c SHA256SUMS-<tag>.txt
+
+# Windows (PowerShell)
+Get-FileHash .\NemessixPaste-<tag>-windows-x64.msi -Algorithm SHA256
+
+# GitHub SLSA Build Provenance Attestation (optional, requires GitHub CLI)
+gh attestation verify NemessixPaste-<tag>-<target>.<ext> --repo DestroyedTeam/NemessixPaste
+```
 
 ## 🏗 Getting Started with Development
 
-1. clone the repository
+1. Clone the repository:
 
    ```bash
    git clone https://github.com/DestroyedTeam/NemessixPaste.git
    ```
 
-2. Compile and run the application
+2. Build and run the desktop application:
 
    ```bash
    cd NemessixPaste
    ./gradlew app:run
    ```
-   
-First start will download [JBR](https://github.com/JetBrains/JetBrainsRuntime) / gradle dependencies.
 
-If you encounter the following error:
-```log
-FAILURE: Build failed with an exception.
+First startup downloads [JetBrains Runtime (JBR)](https://github.com/JetBrains/JetBrainsRuntime) and Gradle dependencies automatically.
 
-* What went wrong:
-java.net.SocketException: Connection reset
-> java.net.SocketException: Connection reset
-```
-you might need a VPN to download these dependencies.
+If you encounter network resets (`java.net.SocketException: Connection reset`), configure a proxy in [`gradle.properties`](./gradle.properties):
 
-To configure a proxy for gradle, add the following settings to [gradle.properties](./gradle.properties), and adjust the parameters to match your proxy configuration:
 ```properties
 systemProp.https.proxyHost=localhost
 systemProp.https.proxyPort=8080
@@ -74,46 +94,54 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-
 ### 🌍 Building the Chrome Extension
 
-The Chrome extension lives in [`web/`](./web) and is built via Gradle. Node.js (>= 18) is required — the `npmInstall` task will fetch dependencies on first build.
+The Chrome extension lives in [`web/`](./web) and is built via Gradle (requires Node.js >= 18):
 
-1. Build the extension
+1. Build the unpacked extension:
 
    ```bash
    ./gradlew :web:build
    ```
 
-   The unpacked extension is emitted to `web/dist/`.
+   Output is emitted to `web/dist/`.
 
-2. Load it into Chrome
+2. Load it in Chrome:
 
    - Open `chrome://extensions/`
-   - Enable **Developer mode** in the top-right corner
-   - Click **Load unpacked** and select the `web/dist/` directory
+   - Enable **Developer mode**
+   - Click **Load unpacked** and select `web/dist/`
 
-The extension auto-discovers a NemessixPaste desktop app running on the same machine and syncs clipboard content with it. To iterate on extension code, run `npm run dev` inside `web/` for a fast Vite dev loop, then reload the extension in Chrome. The extension imports a Kotlin/JS `core` library produced by `./gradlew :core:jsBrowserProductionLibraryDistribution` (also run as part of `:web:build`) — re-run that task whenever you change `core/` sources.
+To iterate rapidly on extension UI code, run `npm run dev` inside `web/` and reload the extension in Chrome. Re-run `./gradlew :core:jsBrowserProductionLibraryDistribution` whenever you change shared `core/` Kotlin/JS sources.
 
 ## 🗺️ Roadmap
-NemessixPaste is evolving as a private fork! **v2.0** brings the Chrome extension into the sync mesh as a first-class platform. Here's what we're working on next:
 
-- [ ] **Command-line mode** — drive NemessixPaste from your terminal and shell scripts
-- [ ] **Plugin system** — let the community extend NemessixPaste with custom paste types and integrations
+**Already shipped in NemessixPaste:**
+- [x] **Cross-platform desktop parity** — macOS, Windows 11 (`.msi`/`.zip`), and Linux Debian/Ubuntu (`.deb`/`.tar.gz`) with byte-exact clipboard fidelity & lossless PNG round-trip
+- [x] **Native CLI & headless daemon** — terminal workflow (`nemessixpaste` / `nemessixpaste-cli`) and Linux server mode
+- [x] **Independent Chrome extension** — browser clipboard sync with same-machine desktop handoff
+- [x] **Offline OCR, MCP Server & SPAKE2 v3 E2EE LAN sync**
 
-This is just a small part of our plans. Want to learn more details and long-term plans? Check out our [full roadmap](doc/en/Roadmap.md).
+**Upcoming:**
+- [ ] **Plugin system** — extensible custom paste types and community integrations
+- [ ] **Additional Linux packaging & Wayland polish** — broader distro packaging (e.g., RPM/Flatpak) and compositor coverage
+- [ ] **Optional self-hosted relay & mobile clients** — opt-in cross-network sync without centralized cloud lock-in
+
+See the [full roadmap](doc/en/Roadmap.md) for more details.
 
 ## 🙋 FAQ
-Here are some [FAQs](doc/en/FQA.md) that have been collected. If you have other questions, please create an [issue](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose) to let us know.
 
-## 🤝 Support the project
-- **🌟 Star this repository**: This is the easiest way to support NemessixPaste.
-- **🪲 Report bugs**: Report any bugs you find on the [issue tracker](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose).
-- **📖 Translate**: Help translate and polish NemessixPaste into your [language](https://github.com/DestroyedTeam/NemessixPaste/tree/main/app/src/desktopMain/resources/i18n).
-- **📝 Contribute**: [Code](doc/en/Contributing.md), comment on issues, and any contributions that can help the project are welcome.
+Check the [FAQ](doc/en/FQA.md) and [Linux Desktop Integration](doc/en/LinuxDesktopIntegration.md) guides. If you run into an issue, please open a [GitHub issue](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose).
 
-## 📝 Upstream contributors
-<!-- contributors --><a href="https://github.com/guiyanakuang"><img src="https://wsrv.nl/?url=github.com/guiyanakuang.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="guiyanakuang" /></a>&nbsp;<a href="https://github.com/amir1376"><img src="https://wsrv.nl/?url=github.com/amir1376.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="amir1376" /></a>&nbsp;<a href="https://github.com/Blushyes"><img src="https://wsrv.nl/?url=github.com/Blushyes.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Blushyes" /></a>&nbsp;<a href="https://github.com/emmanuel-ferdman"><img src="https://wsrv.nl/?url=github.com/emmanuel-ferdman.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="emmanuel-ferdman" /></a>&nbsp;<a href="https://github.com/Fldicoahkiin"><img src="https://wsrv.nl/?url=github.com/Fldicoahkiin.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Fldicoahkiin" /></a>&nbsp;<a href="https://github.com/swording-k"><img src="https://wsrv.nl/?url=github.com/swording-k.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="swording-k" /></a>&nbsp;<a href="https://github.com/sunxiang0918"><img src="https://wsrv.nl/?url=github.com/sunxiang0918.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="sunxiang0918" /></a>&nbsp;<!-- contributors -->
+## 🤝 Support & Contribute
 
-## 💖 Upstream sponsors
-<!-- sponsors --><a href="https://github.com/liaokaime"><img src="https://wsrv.nl/?url=github.com/liaokaime.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="liaokai" /></a>&nbsp;<a href="https://github.com/jaepil-choi"><img src="https://wsrv.nl/?url=github.com/jaepil-choi.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Jaepil.Choi" /></a>&nbsp;<!-- sponsors -->
+- **🌟 Star this repository** to help others discover NemessixPaste.
+- **🪲 Report bugs** on the [issue tracker](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose).
+- **📖 Translate** UI strings under [`app/src/desktopMain/resources/i18n`](https://github.com/DestroyedTeam/NemessixPaste/tree/main/app/src/desktopMain/resources/i18n).
+- **📝 Contribute** code, tests, or documentation — see the [Contributing Guidelines](doc/en/Contributing.md).
+
+## ⚖️ License & Acknowledgments
+
+NemessixPaste is free and open-source software licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE) for the full license text.
+
+NemessixPaste is derived from [**CrossPaste**](https://github.com/CrossPaste/crosspaste-desktop) (**Copyright © 2024 Compile Future** and its upstream contributors). We gratefully acknowledge their foundational work and preserve all upstream copyright notices and provenance in [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md) and [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md). NemessixPaste is independently developed and maintained by DestroyedTeam and is not affiliated with or endorsed by upstream CrossPaste.

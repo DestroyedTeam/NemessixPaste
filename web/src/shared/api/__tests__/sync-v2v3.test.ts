@@ -140,7 +140,7 @@ describe("SyncApi.exchangeV2", () => {
 
     const exchangeRequest = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(fetchMock.mock.calls[1][0]).toContain("/sync/trust/v2/cancel");
-    expect(fetchMock.mock.calls[1][1].headers["crosspaste-exchange-timestamp"])
+    expect(fetchMock.mock.calls[1][1].headers["nemessixpaste-exchange-timestamp"])
       .toBe(String(exchangeRequest.timestamp));
   });
 
@@ -155,7 +155,7 @@ describe("SyncApi.exchangeV2", () => {
 
     const exchangeRequest = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(fetchMock.mock.calls[1][0]).toContain("/sync/trust/v2/cancel");
-    expect(fetchMock.mock.calls[1][1].headers["crosspaste-exchange-timestamp"])
+    expect(fetchMock.mock.calls[1][1].headers["nemessixpaste-exchange-timestamp"])
       .toBe(String(exchangeRequest.timestamp));
   });
 
@@ -187,7 +187,7 @@ describe("SyncApi.cancelV2", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://192.168.1.10:13129/sync/trust/v2/cancel");
     expect(init.method).toBe("POST");
-    expect(init.headers["crosspaste-exchange-timestamp"]).toBe("1234567890");
+    expect(init.headers["nemessixpaste-exchange-timestamp"]).toBe("1234567890");
   });
 
   it("omits the generation header when not provided", async () => {
@@ -197,7 +197,7 @@ describe("SyncApi.cancelV2", () => {
     await SyncApi.cancelV2(CONFIG);
 
     const [, init] = fetchMock.mock.calls[0];
-    expect(init.headers["crosspaste-exchange-timestamp"]).toBeUndefined();
+    expect(init.headers["nemessixpaste-exchange-timestamp"]).toBeUndefined();
   });
 });
 
@@ -254,8 +254,8 @@ describe("SyncApi.confirmV2", () => {
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://192.168.1.10:13129/sync/trust/v2/confirm");
-    expect(init.headers["crosspaste-host"]).toBe("192.168.1.10");
-    const headerSyncInfo = JSON.parse(atob(init.headers["crosspaste-sync-info"]));
+    expect(init.headers["nemessixpaste-host"]).toBe("192.168.1.10");
+    const headerSyncInfo = JSON.parse(atob(init.headers["nemessixpaste-sync-info"]));
     expect(headerSyncInfo.appInfo.pairingVersion).toBe(3);
   });
 
@@ -327,7 +327,7 @@ describe("SyncApi pairing v3 transport", () => {
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://192.168.1.10:13129/sync/pairing/v3/commit");
-    expect(init.headers["crosspaste-host"]).toBe("192.168.1.10");
-    expect(init.headers["crosspaste-sync-info"]).toBeTruthy();
+    expect(init.headers["nemessixpaste-host"]).toBe("192.168.1.10");
+    expect(init.headers["nemessixpaste-sync-info"]).toBeTruthy();
   });
 });

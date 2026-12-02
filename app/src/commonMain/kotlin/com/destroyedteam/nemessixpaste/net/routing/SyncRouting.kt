@@ -331,7 +331,7 @@ fun Routing.syncRouting(
                             ),
                     )
                 }.onSuccess { trustResponse ->
-                    val host = call.request.headers["crosspaste-host"]
+                    val host = call.request.headers["nemessixpaste-host"]
                     val clientSyncInfo = call.clientSyncInfo()
                     // Atomic release: decrements the refresh count only if this
                     // verifier was still pending (a QR token-cache trust never
@@ -503,7 +503,7 @@ fun Routing.syncRouting(
                         signature = signature,
                     )
                 }.onSuccess { response ->
-                    val host = call.request.headers["crosspaste-host"]
+                    val host = call.request.headers["nemessixpaste-host"]
                     val clientSyncInfo = call.clientSyncInfo()
                     // Consumes the pending exchange and unconditionally releases
                     // its refresh count + verifier — the stored entry, not the

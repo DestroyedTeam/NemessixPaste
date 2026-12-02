@@ -1,41 +1,38 @@
 # Pinned OpenSSL libcrypto binaries bundled with the desktop app for the
-# pairing v3 SPAKE2 backend (OpenSslPakeEcOps). Built by our own CI at
-# https://github.com/CrossPaste/openssl-builds (fork of whyoleg/openssl-builds;
-# sources from the official OpenSSL tarball, one fork change: the msvc step
-# passes vs_version=18 for current windows-latest images). Downloaded and
-# verified by the app:prepareOpenSslLibs Gradle task, then staged bare at
-# app/openssl/<target>/<libName> for conveyor.conf, which ships each library
-# into the JVM lib directory and signs it. Keep the K/Native prebuilt
-# (cryptography-provider-openssl3) version aligned when bumping so all
-# platforms review the same OpenSSL.
+# pairing v3 SPAKE2 backend (OpenSslPakeEcOps). These Apache-2.0 artifacts are
+# built directly from official OpenSSL release source tarballs in
+# DestroyedTeam/openssl-builds CI (with SHA-256 and GitHub SLSA build
+# provenance attestations), verified against the pinned SHA-256 checksums below
+# by the `app:prepareOpenSslLibs` Gradle task, and staged at
+# `app/openssl/<target>/<libName>` for packaging. Keep the K/Native prebuilt
+# (`cryptography-provider-openssl3`) version aligned when bumping so every target
+# reviews the same OpenSSL patch release.
 #
-# When bumping: check https://openssl-library.org/news/vulnerabilities/ for
-# the latest released 3.x patch line first, dispatch the fork's Build workflow
-# for that version, verify per the fork release-notes checklist (ecp_nistz256
-# assembly, exported symbols, macOS minos, RFC 9382 vectors), publish a fork
-# release, then update version and every url/sha256 here. The bundled
-# LICENSE.txt (app/third-party/licenses/openssl) rarely changes but confirm it
-# still matches the tag.
+# When bumping: check https://openssl-library.org/news/vulnerabilities/ for the
+# latest released 3.x patch line, trigger `DestroyedTeam/openssl-builds` CI
+# (verifying ecp_nistz256 assembly, exported symbols, macOS minos, glibc
+# baseline, and SHA256SUMS), then update version, URLs, SHA-256 digests, and
+# `app/third-party/licenses/openssl`.
 openssl:
   version: 3.6.3
   targets:
     macos-arm64:
-      url: https://github.com/CrossPaste/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-macos-arm64.dylib
-      sha256: bea941518760a9329f8b88dec6b72f8d0ecf1b269ba061cca25778255b757694
+      url: https://github.com/DestroyedTeam/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-macos-arm64.dylib
+      sha256: 3f61942f0b61cbc39f2fda7f2cf3cd0a93abdcd3105a0558a28a98d8668a7547
       libName: libcrypto.3.dylib
     macos-x64:
-      url: https://github.com/CrossPaste/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-macos-x64.dylib
-      sha256: 77192b978e8137ef5a78a04d8fd24d2209ac62e2189abb7436cb4371989d5f49
+      url: https://github.com/DestroyedTeam/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-macos-x64.dylib
+      sha256: c11145edfb97657b871aba0b90e9218a18717e4a14ed4fc951b56024726c70b9
       libName: libcrypto.3.dylib
     linux-x64:
-      url: https://github.com/CrossPaste/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-linux-x64.so
-      sha256: 8d415d70d33924a08a3a678cc98f0e143f7eef77202305cb51e5fc923e0d8ef9
+      url: https://github.com/DestroyedTeam/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-linux-x64.so
+      sha256: 74e0c21a6e51de168de675c3803e125c80c6737c99c7d255e8556e3dba7d462f
       libName: libcrypto.so.3
     linux-arm64:
-      url: https://github.com/CrossPaste/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-linux-arm64.so
-      sha256: 9153431769ed569e85304b4ca194a142d8b298a297788334d1fe7f8dc3e2e2e5
+      url: https://github.com/DestroyedTeam/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-linux-arm64.so
+      sha256: 4780b0965104b09360e09144730ff1ff5c29d0f63a503ca8b25394857204722e
       libName: libcrypto.so.3
     windows-x64:
-      url: https://github.com/CrossPaste/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-windows-x64.dll
-      sha256: 5f57d6daa71ee2dbb17feaa9ccd93153cd28c2c0369e083bc986975fb40211e0
+      url: https://github.com/DestroyedTeam/openssl-builds/releases/download/3.6.3/libcrypto-3.6.3-windows-x64.dll
+      sha256: c3812aa0efba3a5aae0c6cfe1715dcb6df9e85e48c56422adbd9895022d6a0ab
       libName: libcrypto-3-x64.dll

@@ -11,22 +11,13 @@ import com.sun.jna.platform.win32.WinReg
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
 import okio.Path
-import okio.Path.Companion.toOkioPath
 import okio.Path.Companion.toPath
-import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.security.MessageDigest
-import java.util.Locale
 
-internal const val LEGACY_APP_NAME: String = "CrossPaste"
 internal const val WINDOWS_RUN_REGISTRY_KEY: String = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 internal const val LINUX_LAUNCHER_NAME: String = "nemessixpaste"
 internal const val CURRENT_LINUX_DESKTOP_FILE: String = "nemessixpaste.desktop"
-internal const val LEGACY_LINUX_DESKTOP_FILE: String = "crosspaste.desktop"
-internal const val LEGACY_MAC_BUNDLE_ID: String = "com.crosspaste.mac"
-
-private const val LEGACY_MAC_ARCHIVE_SUFFIX = ".disabled-by-nemessixpaste"
 
 internal fun resolveMacLauncherPath(appPath: Path): Path {
     // Compose Desktop reports the bundle's Contents directory, while Conveyor
@@ -38,8 +29,7 @@ internal fun resolveMacLauncherPath(appPath: Path): Path {
 
 internal fun windowsRunRegistryValue(executablePath: Path): String = "\"$executablePath\" --minimize"
 
-internal fun windowsRunRegistryValueNamesToRemove(): List<String> =
-    listOf(LEGACY_APP_NAME, AppName).distinctBy { it.lowercase(Locale.ROOT) }
+internal fun windowsRunRegistryValueNamesToRemove(): List<String> = listOf(AppName)
 
 internal fun windowsLauncherPath(appPath: Path): Path {
     val composeLauncher = appPath.resolve("$AppName.exe")
@@ -76,8 +66,7 @@ internal fun resolveLinuxAutoStartLauncherPath(
         ?.takeIf { path -> path.isAbsolute && path.name.isNotEmpty() }
 }
 
-internal fun linuxAutostartDesktopFileNamesToRemove(): List<String> =
-    listOf(LEGACY_LINUX_DESKTOP_FILE, CURRENT_LINUX_DESKTOP_FILE)
+internal fun linuxAutostartDesktopFileNamesToRemove(): List<String> = listOf(CURRENT_LINUX_DESKTOP_FILE)
 
 /**
  * Quotes one argv element according to the Desktop Entry Specification's two
@@ -132,79 +121,6 @@ internal fun linuxAutoStartDesktopEntry(
         X-MATE-Autostart-Delay=10
         X-KDE-autostart-after=panel
         """.trimIndent()
-}
-
-internal fun legacyMacLaunchAgentArchiveFileName(
-    sourceFileName: String,
-    sourceIdentity: ByteArray,
-    variant: Int,
-): String {
-    require(variant >= 0) { "Archive variant must not be negative" }
-    val baseName = "$sourceFileName$LEGACY_MAC_ARCHIVE_SUFFIX"
-    if (variant == 0) return baseName
-
-    val digest =
-        MessageDigest
-            .getInstance("SHA-256")
-            .digest(sourceIdentity)
-            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
-    return if (variant == 1) "$baseName.$digest" else "$baseName.$digest.$variant"
-}
-
-private fun archiveIdentity(path: java.nio.file.Path): ByteArray? =
-    when {
-        Files.isSymbolicLink(path) ->
-            byteArrayOf(1) + Files.readSymbolicLink(path).toString().encodeToByteArray()
-        Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ->
-            byteArrayOf(2) + Files.readAllBytes(path)
-        else -> null
-    }
-
-/**
- * Moves the legacy LaunchAgent out of launchd's login scan directory without
- * replacing any existing archive. The first archive name stays stable; when
- * it is occupied by different content, a deterministic content-hash variant
- * is used instead. An identical existing archive is treated as a safe dedupe.
- */
-internal fun archiveLegacyMacLaunchAgent(
-    source: Path,
-    archiveDirectory: Path,
-): Path? {
-    val sourceNio = source.toNioPath()
-    if (!Files.exists(sourceNio, LinkOption.NOFOLLOW_LINKS)) return null
-
-    val archiveDirectoryNio = archiveDirectory.toNioPath()
-    Files.createDirectories(archiveDirectoryNio)
-    val sourceIdentity = archiveIdentity(sourceNio) ?: source.name.encodeToByteArray()
-    var variant = 0
-
-    while (true) {
-        val archiveName =
-            legacyMacLaunchAgentArchiveFileName(
-                sourceFileName = source.name,
-                sourceIdentity = sourceIdentity,
-                variant = variant,
-            )
-        val destination = archiveDirectoryNio.resolve(archiveName)
-        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            val destinationIdentity = archiveIdentity(destination)
-            if (destinationIdentity != null && destinationIdentity.contentEquals(sourceIdentity)) {
-                Files.delete(sourceNio)
-                return destination.toOkioPath()
-            }
-            variant += 1
-            continue
-        }
-
-        try {
-            Files.move(sourceNio, destination)
-            return destination.toOkioPath()
-        } catch (_: FileAlreadyExistsException) {
-            // A concurrent writer claimed this candidate. Re-evaluate it and
-            // continue to the next deterministic variant without overwriting.
-            variant += 1
-        }
-    }
 }
 
 internal fun escapeXmlText(value: String): String =
@@ -303,23 +219,11 @@ class MacAppStartUpService(
 
     private val plistPath = appPathProvider.userHome.resolve("Library/LaunchAgents/$plist")
 
-    private val legacyPlistPath =
-        appPathProvider.userHome.resolve("Library/LaunchAgents/$LEGACY_MAC_BUNDLE_ID.plist")
-
-    private val disabledLaunchAgentsPath =
-        appPathProvider.userHome.resolve("Library/LaunchAgents.disabled")
-
     private fun expectedPlist(): String =
         macLaunchAgentPlist(
             bundleID = bundleID,
             launcherPath = resolveMacLauncherPath(appPathProvider.pasteAppPath),
         )
-
-    private fun archiveLegacyAutoStartUp() {
-        archiveLegacyMacLaunchAgent(legacyPlistPath, disabledLaunchAgentsPath)?.let { archivedPath ->
-            logger.info { "Archived legacy auto startup at $archivedPath" }
-        }
-    }
 
     override fun followConfig() {
         if (configManager.getCurrentConfig().enableAutoStartUp) {
@@ -340,9 +244,6 @@ class MacAppStartUpService(
 
     override fun makeAutoStartUp() {
         runCatching {
-            // Retire NemessixPaste first. If archival fails, do not create a
-            // second login launcher that could start both products.
-            archiveLegacyAutoStartUp()
             if (!isAutoStartUp()) {
                 logger.info { "Create or repair auto startup" }
                 filePersist
@@ -356,7 +257,6 @@ class MacAppStartUpService(
 
     override fun removeAutoStartUp() {
         runCatching {
-            archiveLegacyAutoStartUp()
             if (Files.exists(plistPath.toNioPath(), LinkOption.NOFOLLOW_LINKS)) {
                 logger.info { "Remove auto startup" }
                 Files.delete(plistPath.toNioPath())
@@ -422,7 +322,7 @@ class WindowsAppStartUpService internal constructor(
 
     private val appExePath = windowsLauncherPath(appPathProvider.pasteAppPath)
 
-    // This private fork has no Microsoft Store identity. Reusing NemessixPaste's PFN
+    // NemessixPaste has no Microsoft Store identity yet. Reusing another app's PFN
     // would register a command that launches a different product, so Store startup
     // stays disabled until NemessixPaste has its own assigned package identity.
     private fun getRegValue(): String? = if (isMicrosoftStore) null else windowsRunRegistryValue(appExePath)
@@ -457,9 +357,6 @@ class WindowsAppStartUpService internal constructor(
 
     override fun makeAutoStartUp() {
         runCatching {
-            // Run value names are case-insensitive on Windows; deleting the
-            // canonical legacy name retires every casing of the legacy entry.
-            registryStore.deleteValueIfExists(LEGACY_APP_NAME)
             val registryValue = getRegValue()
             if (registryValue == null) {
                 logger.warn { "Auto startup is unavailable until NemessixPaste has a Microsoft Store identity." }
@@ -535,9 +432,6 @@ class LinuxAppStartUpService(
                 }
                 return@runCatching
             }
-            // Do not register the fork until the legacy entry is gone; this
-            // keeps the next login from launching both applications.
-            deleteDesktopFile(LEGACY_LINUX_DESKTOP_FILE)
             val desktopFilePath = appPathProvider.userHome.resolve(".config/autostart/$desktopFile")
             if (!desktopFilePath.toFile().exists() || desktopFilePath.toFile().readText() != expectedDesktopFile) {
                 logger.info { "Make auto startup" }

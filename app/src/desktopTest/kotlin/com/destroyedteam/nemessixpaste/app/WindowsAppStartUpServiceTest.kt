@@ -91,25 +91,24 @@ class WindowsAppStartUpServiceTest {
     }
 
     @Test
-    fun `removes legacy and fork-owned Run registry values`() {
+    fun `removes only NemessixPaste Run registry value`() {
         val valueNames = windowsRunRegistryValueNamesToRemove()
 
         assertEquals(
-            listOf("CrossPaste", "NemessixPaste"),
+            listOf("NemessixPaste"),
             valueNames,
         )
-        assertTrue(valueNames.map(String::lowercase).distinct().size == valueNames.size)
     }
 
     @Test
-    fun `followConfig writes exact quoted Run value for paths with spaces and retires legacy Run entry`() {
+    fun `followConfig writes exact quoted Run value for paths with spaces without touching other apps`() {
         val store = FakeWindowsRunRegistryStore()
-        store.setValue(LEGACY_APP_NAME.lowercase(Locale.ROOT), "\"C:\\Legacy\\$LEGACY_APP_NAME.exe\" --minimize")
+        store.setValue("OtherClipboardApp", "\"C:\\Apps\\OtherClipboardApp.exe\" --minimize")
         val (service, configManager, _) = createService(appDirName = "NemessixPaste Acceptance", registryStore = store)
 
         service.followConfig()
 
-        assertNull(store.getValue(LEGACY_APP_NAME))
+        assertEquals("\"C:\\Apps\\OtherClipboardApp.exe\" --minimize", store.getValue("OtherClipboardApp"))
         assertTrue(service.isAutoStartUp())
         val actual = store.getValue("NemessixPaste")
         assertTrue(actual != null && actual.startsWith("\"") && actual.endsWith("\" --minimize"))
@@ -119,7 +118,8 @@ class WindowsAppStartUpServiceTest {
         service.followConfig()
 
         assertFalse(service.isAutoStartUp())
-        assertTrue(store.rawEntries().isEmpty())
+        assertNull(store.getValue("NemessixPaste"))
+        assertEquals("\"C:\\Apps\\OtherClipboardApp.exe\" --minimize", store.getValue("OtherClipboardApp"))
     }
 
     @Test

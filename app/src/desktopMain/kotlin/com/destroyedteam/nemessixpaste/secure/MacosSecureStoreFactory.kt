@@ -13,51 +13,22 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.runBlocking
 
 internal const val NEMESSIXPASTE_KEYCHAIN_SERVICE_PREFIX = "nemessixpaste-"
-internal const val LEGACY_UPSTREAM_KEYCHAIN_SERVICE_PREFIX = "crosspaste-"
 
-/**
- * Resolve the NemessixPaste credential, importing the legacy CrossPaste value
- * when this is the first launch after the product/data-directory migration.
- *
- * The legacy item is deliberately retained here. It is safe to remove only
- * after the new item has been read back and the encrypted identity has been
- * decrypted successfully; local cleanup performs that final step after a
- * verified launch.
- */
-internal fun resolvePasswordWithLegacyMigration(
-    primaryService: String,
-    legacyService: String,
+internal fun resolveKeychainPassword(
+    service: String,
     account: String,
     getPassword: (String, String) -> String?,
-    setPassword: (String, String, String) -> Boolean,
-): String? {
-    getPassword(primaryService, account)?.let { return it }
+): String? = getPassword(service, account)
 
-    val legacyPassword = getPassword(legacyService, account) ?: return null
-    if (setPassword(primaryService, account, legacyPassword)) {
-        val importedPassword = getPassword(primaryService, account)
-        if (importedPassword == legacyPassword) return importedPassword
-    }
-
-    // Keep the current launch working even if importing the credential failed.
-    // The legacy item remains intact, so a later launch can retry safely.
-    return legacyPassword
-}
-
-internal suspend fun <T> resolveKeychainValueWithLegacyFallback(
-    primaryService: String,
-    legacyService: String,
+internal suspend fun <T> resolveKeychainValue(
+    service: String,
     account: String,
     getPassword: (String, String) -> String?,
     resolvePassword: suspend (String, String) -> T?,
 ): Triple<String, String, T>? {
-    getPassword(primaryService, account)?.let { password ->
-        resolvePassword(primaryService, password)?.let { return Triple(primaryService, password, it) }
-    }
-    getPassword(legacyService, account)?.let { password ->
-        resolvePassword(legacyService, password)?.let { return Triple(legacyService, password, it) }
-    }
-    return null
+    val password = getPassword(service, account) ?: return null
+    val value = resolvePassword(service, password) ?: return null
+    return Triple(service, password, value)
 }
 
 class MacosSecureStoreFactory(
@@ -80,15 +51,13 @@ class MacosSecureStoreFactory(
         runBlocking {
             val serviceSuffix = "${appEnvUtils.getCurrentAppEnv().name}-${appInfo.appInstanceId}"
             val service = "$NEMESSIXPASTE_KEYCHAIN_SERVICE_PREFIX$serviceSuffix"
-            val legacyService = "$LEGACY_UPSTREAM_KEYCHAIN_SERVICE_PREFIX$serviceSuffix"
             val file = filePersist.path.toFile()
             if (file.exists()) {
                 logger.info { "Found secureKeyPair encrypt file" }
                 val bytes = file.readBytes()
                 val resolved =
-                    resolveKeychainValueWithLegacyFallback(
-                        primaryService = service,
-                        legacyService = legacyService,
+                    resolveKeychainValue(
+                        service = service,
                         account = appInfo.userName,
                         getPassword = MacosKeychainHelper::getPassword,
                     ) { candidateService, password ->
@@ -105,21 +74,8 @@ class MacosSecureStoreFactory(
                     }
 
                 if (resolved != null) {
-                    val (candidateService, candidatePassword, secureStore) = resolved
-                    if (candidateService == legacyService) {
-                        val imported =
-                            MacosKeychainHelper.setPassword(service, appInfo.userName, candidatePassword) &&
-                                MacosKeychainHelper.getPassword(service, appInfo.userName) == candidatePassword
-                        if (imported) {
-                            logger.info { "Migrated legacy credential to NemessixPaste keychain service" }
-                        } else {
-                            logger.warn {
-                                "Could not persist migrated NemessixPaste credential; legacy item retained"
-                            }
-                        }
-                    }
                     logger.info { "Unlocked the NemessixPaste secure identity" }
-                    return@runBlocking secureStore
+                    return@runBlocking resolved.third
                 }
 
                 error(
@@ -134,12 +90,10 @@ class MacosSecureStoreFactory(
             val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
             val data = secureKeyPairSerializer.encodeSecureKeyPair(secureKeyPair)
             val password =
-                resolvePasswordWithLegacyMigration(
-                    primaryService = service,
-                    legacyService = legacyService,
+                resolveKeychainPassword(
+                    service = service,
                     account = appInfo.userName,
                     getPassword = MacosKeychainHelper::getPassword,
-                    setPassword = MacosKeychainHelper::setPassword,
                 )
 
             val secretKey =

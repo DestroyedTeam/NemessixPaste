@@ -98,7 +98,7 @@ class E2eCommand : CliktCommand(name = "nemessixpaste-e2e") {
         help =
             "Force mDNS advertising on this IPv4 address (optionally IP/prefixLength, default /24) " +
                 "instead of auto-enumerated interfaces. Use when the peer's real interface toward the " +
-                "target is filtered out as virtual — e.g. a Parallels host-only vnic when the target is " +
+                "target is filtered out as virtual — e.g. a virtual host-only interface when the target is " +
                 "a VM reached over host-only networking. The address must be on the target's subnet so " +
                 "the target can subnet-match and register a SyncHandler (required for push scenarios).",
     )
@@ -249,8 +249,8 @@ private fun parseTarget(spec: String): TargetSpec {
 }
 
 /**
- * Parse an `--advertise-address` value: a bare IPv4 (`10.37.129.2`, prefix defaults to /24)
- * or IPv4 with an explicit prefix length (`10.37.129.2/24`).
+ * Parse an `--advertise-address` value: a bare IPv4 (`192.0.2.10`, prefix defaults to /24)
+ * or IPv4 with an explicit prefix length (`192.0.2.10/24`).
  */
 private fun parseAdvertiseAddress(spec: String): Pair<Inet4Address, Short> {
     val (ipPart, prefixPart) =

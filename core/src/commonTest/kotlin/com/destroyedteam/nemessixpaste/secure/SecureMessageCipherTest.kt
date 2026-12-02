@@ -74,13 +74,13 @@ class SecureMessageCipherTest {
                 )
             val ciphertext =
                 codecs.base64Decode(
-                    "/oE+PuPy6qonhFKIWUnZVzw7FX4lT0YyWfiCyECHt1lSmNGQ0HAIZs9O6AUJ2XTByxqzeOHqEVQf3YX9ma4T2g==",
+                    "/oE+PuPy6qonhFKIWUnZV4ROz7GTVb9GQfg1j5HECFJO7MAw5prspJVzxICw8y1X6hEem4h/N8qI4jjdfixmsg==",
                 )
 
             val cipher = SecureMessageCipher(receiverPrivate, senderPublic)
 
             assertEquals(
-                "crosspaste-secure-message-cipher-fixture-v1",
+                "nemessixpaste-secure-message-cipher-fixture-v1",
                 cipher.decrypt(ciphertext).decodeToString(),
             )
         }

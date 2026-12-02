@@ -23,15 +23,15 @@ object PairingV3 {
      */
     const val CIPHERSUITE_SPAKE2_P256: String = "SPAKE2-P256-SHA256-HKDF-SHA256-HMAC-SHA256"
 
-    const val DOMAIN_INTENT: String = "CrossPaste-Pairing-v3-Intent"
-    const val DOMAIN_OFFER: String = "CrossPaste-Pairing-v3-Offer"
-    const val DOMAIN_PIN: String = "CrossPaste-Pairing-v3-PIN"
-    const val DOMAIN_TRANSCRIPT: String = "CrossPaste-Pairing-v3-Transcript"
+    const val DOMAIN_INTENT: String = "NemessixPaste-Pairing-v3-Intent"
+    const val DOMAIN_OFFER: String = "NemessixPaste-Pairing-v3-Offer"
+    const val DOMAIN_PIN: String = "NemessixPaste-Pairing-v3-PIN"
+    const val DOMAIN_TRANSCRIPT: String = "NemessixPaste-Pairing-v3-Transcript"
 
-    const val LABEL_CONFIRM_INITIATOR: String = "crosspaste-v3-confirm-initiator"
-    const val LABEL_CONFIRM_ACCEPTOR: String = "crosspaste-v3-confirm-acceptor"
-    const val LABEL_HANDSHAKE_AEAD: String = "crosspaste-v3-handshake-aead"
-    const val LABEL_COMMIT_RECEIPT: String = "crosspaste-v3-commit-receipt"
+    const val LABEL_CONFIRM_INITIATOR: String = "nemessixpaste-v3-confirm-initiator"
+    const val LABEL_CONFIRM_ACCEPTOR: String = "nemessixpaste-v3-confirm-acceptor"
+    const val LABEL_HANDSHAKE_AEAD: String = "nemessixpaste-v3-handshake-aead"
+    const val LABEL_COMMIT_RECEIPT: String = "nemessixpaste-v3-commit-receipt"
 
     const val CONTEXT_INITIATOR_CONFIRM: String = "INITIATOR-CONFIRM"
     const val CONTEXT_ACCEPTOR_CONFIRM: String = "ACCEPTOR-CONFIRM"

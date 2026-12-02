@@ -1,35 +1,50 @@
 # NemessixPaste identity boundary
 
-## Active identity
+## Active independent identity
 
-- Product/repository/local canonical folder: NemessixPaste
-- Kotlin packages, SQLDelight and generated resources: com.destroyedteam.nemessixpaste
-- JVM entry: com.destroyedteam.nemessixpaste.NemessixPaste
-- CLI: nemessixpaste / nemessixpaste-cli
-- JavaScript module: @nemessixpaste/core; NemessixPaste-prefixed exports
-- macOS bundle/native host: com.destroyedteam.nemessixpaste
-- New JVM overrides: nemessixpaste.*; new environment: NEMESSIXPASTE_*
-- Only fork-controlled release/update endpoints are used by the product.
+NemessixPaste is 100% independent of upstream CrossPaste across product
+branding, network protocols, local/browser storage, OS integrations, and the
+Chrome extension:
+
+- Product / repository / canonical folder: `NemessixPaste`
+- Kotlin packages, SQLDelight, and generated resources: `com.destroyedteam.nemessixpaste`
+- JVM entry point: `com.destroyedteam.nemessixpaste.NemessixPaste`
+- CLI: `nemessixpaste` / `nemessixpaste-cli`
+- JavaScript module: `@nemessixpaste/core`; `NemessixPaste`-prefixed exports
+- macOS bundle / native host: `com.destroyedteam.nemessixpaste`
+- JVM overrides and environment variables: `nemessixpaste.*` / `NEMESSIXPASTE_*`
+- Network discovery and sync protocol:
+  - DNS-SD / mDNS service: `_nemessixpasteService._tcp.local.` (instance prefix `nemessixpaste@`)
+  - HTTP sync headers: `nemessixpaste-sync-info`, `nemessixpaste-host`, `nemessixpaste-exchange-timestamp`
+  - WebSocket, Pairing v3 (SPAKE2), and PeerAuth cryptographic domains: `nemessixpaste-*` / `NemessixPaste-*`
+- Local and browser storage:
+  - Desktop SQLite database: `nemessixpaste.db` (plus `-wal` / `-shm`)
+  - Browser extension IndexedDB: `nemessixpaste` and `nemessixpaste-blobs`
+- Chrome extension identity: independent public manifest key and extension ID `khcifolmhblmhkcpmdpgpcmneloadanh`
+- Release and update channels: only DestroyedTeam-controlled release endpoints are used; upstream update channels and store identities are disabled and guarded.
+
+### Coexistence and interoperability boundary
+
+- NemessixPaste does **not** discover, pair, or synchronize with upstream CrossPaste instances.
+- NemessixPaste runs safely side-by-side with upstream CrossPaste on the same machine without touching upstream CrossPaste's data directories, macOS LaunchAgents, Windows Run registry keys, or Keychain entries.
 
 ## Deliberate legacy exceptions
 
-Do not replace these by search-and-replace:
+Only the following narrow legacy references remain by design; do not remove
+them blindly by search-and-replace:
 
-1. SQLite crosspaste.db (including WAL/SHM) and browser IndexedDB crosspaste /
-   crosspaste-blobs: retained inside the independent product data directory.
-   Renaming without a coordinated desktop/CLI/browser migration would hide data.
-2. Legacy data directories, LaunchAgents, keychain service prefixes, guide names,
-   and pasteboard marker: read only for migration/recognition. New writes use
-   the branded product identity. Regression fixtures preserve the old spelling.
-3. DNS-SD service names, HTTP headers, websocket authentication domains, pairing
-   domain separators/HKDF labels: byte-level protocol compatibility. Renaming
-   these changes discovery and cryptographic transcripts, not just presentation.
-4. Installed extension ID/public manifest key and allowed native origins: stable
-   profile compatibility; independent store identity is a separate migration.
-5. Original license notices, upstream issue links, archived documentation and
-   third-party pinned download URLs: truthful provenance, not product branding.
-6. Release-isolation tests intentionally contain forbidden upstream names.
+1. **One-time SQLite database filename migration**: automatic migration of
+   `crosspaste.db` (plus `-wal` / `-shm` sidecars) to `nemessixpaste.db`
+   strictly inside NemessixPaste's own data directory, preserving history for
+   existing NemessixPaste `0.0.1-preview.1`–`preview.3` users.
+2. **AGPL-3.0 attribution and provenance**:
+   upstream attribution notices (`UPSTREAM_NOTICES.md`, `LICENSE`,
+   `doc/UPSTREAM_CHANGELOG.md`, and the in-app About legal notice).
+3. **Release-isolation and identity guard tests**: verification scripts and
+   test fixtures intentionally reference forbidden upstream identifiers to
+   prevent accidental regressions.
 
-All current source paths/classes/packages/resources use NemessixPaste. The
-compatibility literals above do not imply ownership of upstream code or remove
-AGPL obligations. See UPSTREAM_NOTICES.md and LICENSE.
+All active source paths, classes, packages, protocols, storage namespaces, and
+resources use NemessixPaste. Neither this boundary nor the renaming implies
+ownership of upstream code or alters GNU AGPL-3.0 obligations. See
+`UPSTREAM_NOTICES.md` and `LICENSE`.

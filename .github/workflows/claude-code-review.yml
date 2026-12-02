@@ -15,7 +15,7 @@ jobs:
       github.event.comment.user.type != 'Bot' &&
       github.event.comment.user.login != 'github-actions[bot]' &&
       contains(github.event.comment.body, '@claude review') &&
-      contains('guiyanakuang', github.event.comment.user.login)
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     outputs:
       should-review: ${{ steps.check.outputs.should-review }}

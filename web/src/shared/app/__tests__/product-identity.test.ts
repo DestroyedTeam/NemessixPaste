@@ -4,16 +4,16 @@ import { AppUrls } from "../app-urls";
 import { NemessixPasteWebService } from "../nemessix-paste-web-service";
 
 describe("NemessixPaste extension identity", () => {
-  it("brands the installed extension while retaining the compatibility key", () => {
+  it("brands the installed extension with its independent public key", () => {
     expect(manifest.name).toBe("NemessixPaste");
-    expect(manifest.description).toContain("NemessixPaste");
+    expect(manifest.description).toBe("Cross-device LAN clipboard sync with NemessixPaste");
     expect(manifest.action.default_title).toBe("Open NemessixPaste");
     expect(manifest.key).toBe(
-      "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtV+dMYIzcX3QQEdzq2wJ0ng6OWmDIqGbVmKKxYji9WF7JjdFJwswnm1KOD48LUcTYMQlGai+wIMMLLaRII434RiqQ2HjWQZUOfPQCnnwJMehOgmisQltiCNlUwfnOgl7ACKjm+v+k2Fzvq7fMrwyHay6GiqAvkZ0tqWf6snNt4rjdS/7DDCZWULah72v3WN8FqCMyJ2ldI45JO2R6Q1EMgQZFCyff1bWcpBiQtu2DH0WviijPWO/xg/lwQ2lDnW6zR2TJqDCFGZ5eLJXEMF7wISx2cHViVkbLHSzKtILPTAKy5F7CxkfJsD10VIraoAYCC/4x5qMLHin3/57EYuitwIDAQAB",
+      "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxf2jsVm6riGs9txsegeBzw+uMcfrNloBNO/k6OhMe+GoMNj8wO55NqOrykpEnSFeRSqVVO8LMbf8OWHybAC+AM2cn+eC8vELjVnXdHxpebr0L/TtGkTMSE237JkmAeWDdZxT4jhDrqZAq8p1m2Az+vocpvHCi4W2Aj8NQ9/+QpwGB4+grWdZUlQsXXDQ1IZ+lHJV5IahrlPGE6/7IWNKcNA+vMeoIeGNJL1JJzB2l5Ci+rksgQP+IM6y419dUSNK0lqAANvGVs/FxTfAkqgOnf7NkykuymA3YI0M3ZHofMIqJGHpDNeW0NBitHWEMEv/W4qtmHbWsVD5TQxo/ZOFtQIDAQAB",
     );
   });
 
-  it("never manufactures an upstream download URL when no fork release exists", async () => {
+  it("falls back to the project repository when no download URL is configured", async () => {
     const fetchMock = vi.fn();
     const originalFetch = globalThis.fetch;
     globalThis.fetch = fetchMock as typeof fetch;

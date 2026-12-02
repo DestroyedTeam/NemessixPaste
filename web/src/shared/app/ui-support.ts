@@ -16,7 +16,7 @@ export function openUrlInBrowser(url: string): void {
   }
 }
 
-/** Open the NemessixPaste project home, or a localized fork website when configured. */
+/** Open the NemessixPaste project home, or a localized website when configured. */
 export async function openNemessixPasteWebInBrowser(path = ""): Promise<void> {
   const url = await NemessixPasteWebService.getLocalizedUrl(path);
   openUrlInBrowser(url);
