@@ -1,29 +1,15 @@
 # [0.0.1] - 2026-09-06
 
-## preview.3 — Windows acceptance closure
+## preview.3 — Windows & Linux (Debian) acceptance closure
 
-Windows now matches the macOS reliability bar rather than trailing it. Every historical
-macOS clipboard bug class was re-verified on a real Windows 11 desktop, not assumed to be
-Mac-only:
+Windows and Linux (Debian/Ubuntu) now match the macOS reliability bar rather than trailing it. Every historical macOS clipboard bug class, plus cross-OS E2EE sync (`Linux <-> macOS` and `Linux <-> Windows 11`), was verified on real desktop machines:
 
-- **Lossless image round-trip.** Windows captures and replays the original PNG bytes
-  instead of a re-encoded bitmap, so alpha channels and byte-identical payloads survive a
-  copy/paste cycle. A file drop on the clipboard no longer also produces a phantom PNG
-  snapshot entry.
-- **Live DPI and theme correctness.** 200% and 250% scaling, light/dark, and Windows High
-  Contrast all keep the shelf, cards and dialog copy intact with no clipped labels.
-- **Native window chrome.** The recall shelf, main window and editor use Windows 11 DWM
-  rounded corners with an opaque themed surface, so no black or white corner artefacts
-  appear at any scale.
-- **Reliable delivery.** Enter-paste, double-click on any card (including the 2nd and 3rd),
-  Shift multi-select, and target-window readback were exercised in Notepad, browsers, chat
-  clients and terminals, with no stuck modifier keys after the shelf closes.
-- **Honest packaging.** A standalone `.msi` wizard with a Tile N icon, plus SHA-256
-  manifests for every artefact. Releases are intentionally unsigned, following the
-  zero-cost open-source signing policy in `doc/en/OpenSourceSigningPolicy.md`.
-
-The Linux CI runners now install a CJK font, so the scaled-layout tests measure layout
-instead of font coverage.
+- **Lossless image round-trip.** Windows and Linux both capture and replay the original PNG bytes (including `> 4 MiB` X11 `INCR` fullscreen 1080p screenshots on Linux) instead of re-encoded bitmaps, preserving alpha channels and byte-exact payloads. A file drop on Windows no longer produces a phantom PNG snapshot entry.
+- **Linux desktop & GNOME parity.** Sets AWT `WM_CLASS = "NemessixPaste"`, follows live GNOME/XDG Portal dark mode, positions the inline editor cleanly above `SearchWindow`, registers `application/rtf`, replays RFC 3986 `text/uri-list` + `x-special/gnome-copied-files` for files and stacked multi-images, fixes `umask 0002` single-instance reopen, and quotes SQLite FTS5 special-character queries (`O'Brien`, colons, boolean keywords).
+- **Live DPI and theme correctness.** 200% and 250% scaling, light/dark, and Windows High Contrast all keep the shelf, cards and dialog copy intact with no clipped labels.
+- **Native window chrome.** The recall shelf, main window and editor use Windows 11 DWM rounded corners with an opaque themed surface, so no black or white corner artefacts appear at any scale.
+- **Reliable delivery & cross-OS sync.** Verified real-device SPAKE2 v3 pairing and bidirectional E2EE sync across plain text, URLs, HTML (`CF_HTML` <-> `text/html`), RTF, lossless `~8 MiB` 1080p PNGs, stacked images/files, and nested folders across Linux, macOS, and Windows 11, plus Windows backslash path-prefix cleanup in `DefaultPasteItemReader`.
+- **Honest packaging.** Standalone Windows `.msi` & `.zip`, macOS ARM64 `.tar.gz`, and standards-compliant Debian/Ubuntu `.deb` & `.tar.gz` packages with consolidated SHA-256 manifests. Releases follow the zero-cost open-source signing policy in `doc/en/OpenSourceSigningPolicy.md`.
 
 ## First NemessixPaste preview
 NemessixPaste starts its own version sequence at 0.0.1. This is preview.1, not a stable release. Device and pairing pages now use the selected application language, including connection states, pairing instructions, countdowns and accessible labels. App, CLI and package versions share the same release identifier.

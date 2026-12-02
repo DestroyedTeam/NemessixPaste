@@ -1,17 +1,25 @@
 name: Private native preview
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       preview_tag:
-        description: Versioned private preview tag (no automatic publication)
-        required: true
-        default: v0.0.1-preview.3
+        description: Optional preview tag override (defaults to next unused vX.Y.Z-preview.N)
+        required: false
+        default: ''
+      publish_release:
+        description: Automatically tag and publish a GitHub Pre-release after all 3 platforms pass
+        required: false
+        type: boolean
+        default: true
   pull_request:
     branches: [main]
     paths:
       - '.github/workflows/build-preview.yml'
       - 'scripts/preview-package.py'
+      - 'scripts/preview-release.py'
       - 'scripts/packaged-runtime-guard.py'
       - 'scripts/tests/test_packaged_runtime_guard.py'
       - 'scripts/macos-bundle-version.py'
@@ -20,6 +28,7 @@ on:
       - 'scripts/tests/test_macos_bundle_version.py'
       - 'scripts/tests/test_linux_deb_finalize.py'
       - 'scripts/tests/test_preview_package.py'
+      - 'scripts/tests/test_preview_release.py'
       - 'app/build.gradle.kts'
       - 'app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/**'
       - 'app/src/**/ui/management/**'
@@ -29,21 +38,47 @@ on:
       - 'app/jbr.yaml'
       - 'app/openssl.yaml'
 
-# Packages stay in this private repository. No upstream bucket/store, signing
-# secret, rolling tag deletion or automatic update-channel publication.
-# id-token + attestations permissions enable zero-secret GitHub SLSA build
-# provenance attestations when supported by the repository plan.
+# Packages stay in this repository's GitHub Pre-releases and Actions artifacts.
+# No upstream bucket/store, paid signing secret, rolling tag deletion, or
+# external auto-update channel is enabled. Only the final `publish-release` job
+# holds `contents: write`, and only after all three platform builds and smoke
+# gates succeed on `main` (or explicit `workflow_dispatch`).
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 concurrency:
   group: private-preview-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  resolve-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Resolve immutable preview release tag
+        id: resolve
+        run: |
+          git fetch --tags origin
+          python scripts/preview-release.py resolve-tag \
+            --requested-tag "${{ inputs.preview_tag || '' }}"
+
   package:
+    needs: [resolve-tag]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +96,7 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: "1"
-      PREVIEW_INPUT: ${{ inputs.preview_tag || 'v0.0.1-preview.3' }}
+      PREVIEW_INPUT: ${{ needs.resolve-tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -86,6 +121,7 @@ jobs:
           python scripts/check-product-identity.py
           bash .github/scripts/check-fork-release-isolation.sh
           python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_preview_release.py' -v
           python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
           python -m unittest discover -s scripts/tests -p 'test_linux_deb_finalize.py' -v
           python -m unittest discover -s scripts/tests -p 'test_packaged_runtime_guard.py' -v
@@ -199,3 +235,62 @@ jobs:
         env:
           TEST_OUTCOME: ${{ steps.native_tests.outcome }}
         run: test "$TEST_OUTCOME" = success
+
+  publish-release:
+    needs: [resolve-tag, package]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      PYTHONUTF8: "1"
+      RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Download verified Windows x64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-windows-x64-${{ github.sha }}
+          path: downloaded-artifacts/windows-x64
+      - name: Download verified macOS arm64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-macos-arm64-${{ github.sha }}
+          path: downloaded-artifacts/macos-arm64
+      - name: Download verified Linux (Debian) x64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-linux-x64-${{ github.sha }}
+          path: downloaded-artifacts/linux-x64
+      - name: Verify cross-platform artifacts, checksums, and render release notes
+        run: |
+          python scripts/preview-release.py prepare-assets \
+            --tag "$RELEASE_TAG" \
+            --artifacts-dir downloaded-artifacts \
+            --output-dir release-assets \
+            --notes-file release-notes.md \
+            --expected-commit "${{ github.sha }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      - name: Refuse overwriting an existing immutable tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag ${RELEASE_TAG} already exists on origin; refusing to move or overwrite an immutable release tag."
+            exit 1
+          fi
+      - name: Tag commit and publish GitHub Pre-release
+        run: |
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "NemessixPaste ${RELEASE_TAG}" \
+            --notes-file release-notes.md
