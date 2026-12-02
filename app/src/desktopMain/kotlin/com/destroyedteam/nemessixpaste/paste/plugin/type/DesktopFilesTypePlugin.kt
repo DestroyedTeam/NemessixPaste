@@ -160,14 +160,27 @@ class DesktopFilesTypePlugin(
     ) {
         pasteItem as FilesPasteItem
         val fileList: List<File> = pasteItem.getFilePaths(userDataPathProvider).map { it.toFile() }
+        if (platform.isLinux()) {
+            // Publish RFC 3986 percent-encoded file:/// URIs as a String flavor before
+            // javaFileListFlavor: OpenJDK's X11 DataTransferer rejects InputStream for
+            // text/uri-list but accepts String and emits exact ASCII-encoded UTF-8 URIs.
+            val uriList =
+                fileList.joinToString(separator = "\r\n", postfix = "\r\n") {
+                    it.toPath().toUri().toASCIIString()
+                }
+            map[PasteDataFlavors.URI_LIST_STRING_FLAVOR.toPasteDataFlavor()] = uriList
+        }
         map[DataFlavor.javaFileListFlavor.toPasteDataFlavor()] = fileList
         if (mixedCategory) {
-            map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
-                ByteArrayInputStream(
-                    fileList
-                        .joinToString(separator = "\n") { it.absolutePath }
-                        .encodeToByteArray(),
-                )
+            if (!platform.isLinux()) {
+                map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
+                    ByteArrayInputStream(
+                        fileList
+                            .joinToString(separator = "\r\n", postfix = "\r\n") {
+                                it.toPath().toUri().toASCIIString()
+                            }.encodeToByteArray(),
+                    )
+            }
             map.putIfAbsent(
                 DataFlavor.stringFlavor.toPasteDataFlavor(),
                 fileList.joinToString(separator = "\n") { it.name },
@@ -183,7 +196,7 @@ class DesktopFilesTypePlugin(
                 fileList.joinToString(
                     separator = "\n",
                     prefix = "copy\n",
-                ) { it.toURI().toString() }
+                ) { it.toPath().toUri().toASCIIString() }
             val inputStream = ByteArrayInputStream(content.encodeToByteArray())
             map[PasteDataFlavors.GNOME_COPIED_FILES_FLAVOR.toPasteDataFlavor()] = inputStream
         }

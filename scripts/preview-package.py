@@ -152,7 +152,8 @@ def verify(image, target):
     if target.startswith("windows-"):
         verify_windows_accessibility(image)
     if not target.startswith("windows-"):
-        for name in ("launcher", "cli"):
+        executable_keys = ("launcher", "cli", "restartHelper") if target.startswith("linux-") else ("launcher", "cli")
+        for name in executable_keys:
             if not os.access(paths[name], os.X_OK):
                 raise ValueError(f"Packaged {name} is not executable")
     if target.startswith("macos-"):

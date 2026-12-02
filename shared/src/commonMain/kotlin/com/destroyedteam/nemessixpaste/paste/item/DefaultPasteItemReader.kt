@@ -15,9 +15,16 @@ class DefaultPasteItemReader : PasteItemReader {
             is TextPasteItem -> pasteItem.text
             is UrlPasteItem -> pasteItem.url
             is ColorPasteItem -> pasteItem.toHexString()
-            is FilesPasteItem -> pasteItem.relativePathList.joinToString(", ") { it.substringAfterLast("/") }
-            is ImagesPasteItem -> pasteItem.relativePathList.joinToString(", ") { it.substringAfterLast("/") }
+            is FilesPasteItem -> pasteItem.relativePathList.joinToString(", ", transform = ::displayNameForRelativePath)
+            is ImagesPasteItem ->
+                pasteItem.relativePathList.joinToString(
+                    ", ",
+                    transform = ::displayNameForRelativePath,
+                )
         }
+
+    private fun displayNameForRelativePath(relativePath: String): String =
+        relativePath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
 
     override fun getSearchContent(pasteItem: PasteItem): String? =
         when (pasteItem) {

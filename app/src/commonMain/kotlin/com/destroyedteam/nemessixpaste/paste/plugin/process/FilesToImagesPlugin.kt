@@ -10,6 +10,7 @@ import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.utils.extension
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.isDirectory
 
 class FilesToImagesPlugin(
     private val userDataPathProvider: UserDataPathProvider,
@@ -27,10 +28,9 @@ class FilesToImagesPlugin(
     ): List<PasteItem> =
         pasteItems.map { pasteAppearItem ->
             if (pasteAppearItem is FilesPasteItem) {
-                if (pasteAppearItem
-                        .getFilePaths(userDataPathProvider)
-                        .map { path -> path.extension }
-                        .all { fileUtils.canPreviewImage(it) }
+                val paths = pasteAppearItem.getFilePaths(userDataPathProvider)
+                if (paths.isNotEmpty() &&
+                    paths.all { !it.isDirectory && fileUtils.canPreviewImage(it.extension) }
                 ) {
                     val basePath = pasteAppearItem.basePath
                     if (basePath == null) {

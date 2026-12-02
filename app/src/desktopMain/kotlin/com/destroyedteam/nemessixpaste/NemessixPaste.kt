@@ -45,6 +45,7 @@ import com.destroyedteam.nemessixpaste.paste.GuidePasteDataService
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.path.DesktopAppPathProvider
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.platform.linux.LinuxAwtIdentity
 import com.destroyedteam.nemessixpaste.presist.FilePersist
 import com.destroyedteam.nemessixpaste.rendering.RenderingService
 import com.destroyedteam.nemessixpaste.sync.PastePullService
@@ -188,6 +189,9 @@ class NemessixPaste {
                 if (!headless) {
                     // Initialize AWT Toolkit to prevent potential deadlock issues
                     java.awt.Toolkit.getDefaultToolkit()
+                    if (platform.isLinux()) {
+                        LinuxAwtIdentity.configureAppClassName()
+                    }
                 }
 
                 val koin = koinApplication.koin
@@ -357,12 +361,20 @@ class NemessixPaste {
 
         private fun showStartupFailureDialog(error: Throwable) {
             val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName.orEmpty()
+            val platformHint =
+                when {
+                    platform.isMacos() ->
+                        "\n\nLocal development builds use a build-bound signature. If macOS asked for " +
+                            "access to the login keychain, reopen NemessixPaste and approve that request; " +
+                            "the installer never creates or unlocks a separate keychain."
+                    platform.isLinux() ->
+                        "\n\nCheck the application log under ~/.local/share/.nemessixpaste/logs " +
+                            "and verify your desktop keyring / display session is available."
+                    else -> ""
+                }
             val message =
                 "NemessixPaste could not start.\n\n$detail\n\n" +
-                    "The existing clipboard data was left in place.\n\n" +
-                    "Local development builds use a build-bound signature. If macOS asked for " +
-                    "access to the login keychain, reopen NemessixPaste and approve that request; " +
-                    "the installer never creates or unlocks a separate keychain."
+                    "The existing clipboard data was left in place.$platformHint"
             System.err.println(message)
             if (headless) return
 

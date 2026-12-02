@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType
 import org.jetbrains.kotlin.konan.target.Family
 import org.jetbrains.kotlin.konan.target.HostManager
 import java.io.FileReader
+import java.nio.file.Files
 import java.util.Properties
 
 val versionProperties = Properties()
@@ -73,6 +74,37 @@ val generateCliVersion =
         }
     }
 
+// GitHub Actions Windows runners switched D:\ from NTFS to ReFS (actions/runner-images#15315).
+// Kotlin/Native's bundled LLVM 21 ld.lld fails to commit executables on ReFS with
+// `failed to write output ...: not supported` (FILE_RENAME_POSIX_SEMANTICS).
+// When the checkout lives on ReFS on Windows, stage mingwX64 linked binaries on an NTFS
+// temp directory (C:\) while keeping test reports and `cli/dist/` inside the workspace.
+val windowsRefsNtfsBinRoot: File? =
+    if (HostManager.hostIsMingw) {
+        val projectFsType =
+            runCatching { Files.getFileStore(projectDir.toPath()).type() }.getOrNull()
+        if (projectFsType.equals("ReFS", ignoreCase = true)) {
+            listOfNotNull(
+                System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let(::File),
+                File(System.getenv("SystemDrive") ?: "C:", "Temp"),
+            ).firstOrNull { candidate ->
+                runCatching {
+                    candidate.mkdirs()
+                    Files
+                        .getFileStore(candidate.toPath())
+                        .type()
+                        .equals("NTFS", ignoreCase = true)
+                }.getOrDefault(false)
+            }?.resolve(
+                "nemessixpaste-cli-bin-${projectDir.absolutePath.hashCode().toUInt().toString(16)}",
+            )
+        } else {
+            null
+        }
+    } else {
+        null
+    }
+
 kotlin {
     // All five release targets are declared statically so a single Gradle
     // invocation can build every target the host toolchain supports (Apple
@@ -121,6 +153,11 @@ kotlin {
             // GNU ld only hits it when konan compiler caches are enabled (host
             // builds), which is why cross-links from macOS don't reproduce it
             allowMultipleDefinition?.let { getTest("debug").linkerOpts(it) }
+            if (isMingwTarget && windowsRefsNtfsBinRoot != null) {
+                all {
+                    outputDirectory = windowsRefsNtfsBinRoot.resolve("${target.name}/$name")
+                }
+            }
         }
 
         // The CLI sources predate the five-target split and are written as

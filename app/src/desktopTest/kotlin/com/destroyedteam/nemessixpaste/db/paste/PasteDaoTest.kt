@@ -923,4 +923,15 @@ class PasteDaoTest {
                 ),
             )
         }
+
+    @Test
+    fun `searchPasteData handles apostrophes, colons, quotes, and FTS5 keywords without syntax errors`() =
+        runTest {
+            val id = pasteDao.createPasteData(createTestPasteData(text = "Report for O'Brien at 10:30:00 NOT OR AND"))
+
+            assertEquals(listOf(id), pasteDao.searchPasteData(listOf("O'Brien"), limit = 10).map { it.id })
+            assertEquals(listOf(id), pasteDao.searchPasteData(listOf("10:30:00"), limit = 10).map { it.id })
+            assertEquals(listOf(id), pasteDao.searchPasteData(listOf("NOT", "OR", "AND"), limit = 10).map { it.id })
+            assertTrue(pasteDao.searchPasteData(listOf("quote\"inside"), limit = 10).isEmpty())
+        }
 }

@@ -25,8 +25,16 @@ class MultiImagesPlugin(
                 }
 
             if (allMemoryImages) {
+                // Prefer lossless native image/png representations over AWT's
+                // re-encoded image/x-java-image copy (which can be larger while
+                // stripping PNG metadata chunks).
+                val losslessPngItems =
+                    pasteItems.filter { item ->
+                        item.identifiers.any { it.equals("image/png", ignoreCase = true) }
+                    }
+                val candidates = losslessPngItems.ifEmpty { pasteItems }
                 val maxSizeImagePasteItem =
-                    pasteItems.maxBy { it.size } as ImagesPasteItem
+                    candidates.maxBy { it.size } as ImagesPasteItem
 
                 pasteItems
                     .filter { it != maxSizeImagePasteItem }

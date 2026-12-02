@@ -26,14 +26,22 @@ class DesktopWriteTransferableBuilder {
         if (currentFiles != null) {
             val files = (currentFiles + previousFiles).distinct()
             map[fileFlavor] = files
-            if (mixedCategory && files.isNotEmpty()) {
-                map[PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()] =
-                    files
-                        .joinToString(separator = "\r\n", postfix = "\r\n") {
-                            it.toPath().toUri().toASCIIString()
-                        }.byteInputStream()
-            }
             val gnomeFlavor = PasteDataFlavors.GNOME_COPIED_FILES_FLAVOR.toPasteDataFlavor()
+            val uriListFlavor = PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor()
+            val uriListStringFlavor = PasteDataFlavors.URI_LIST_STRING_FLAVOR.toPasteDataFlavor()
+            val uriListText =
+                files.joinToString(separator = "\r\n", postfix = "\r\n") {
+                    it.toPath().toUri().toASCIIString()
+                }
+            if (map.containsKey(uriListStringFlavor) && files.isNotEmpty()) {
+                map[uriListStringFlavor] = uriListText
+            }
+            if (!map.containsKey(uriListStringFlavor) &&
+                (mixedCategory || map.containsKey(uriListFlavor)) &&
+                files.isNotEmpty()
+            ) {
+                map[uriListFlavor] = uriListText.byteInputStream()
+            }
             if (map.containsKey(gnomeFlavor)) {
                 map[gnomeFlavor] =
                     files

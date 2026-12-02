@@ -59,10 +59,14 @@ class DesktopUISupport(
     }
 
     override fun openUrlInBrowser(url: String) {
+        val normalized = normalizeUrl(url)
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
             runCatching {
-                Desktop.getDesktop().browse(URI(normalizeUrl(url)))
+                Desktop.getDesktop().browse(URI(normalized))
             }.onFailure { e ->
+                if (platform.isLinux() && openWithXdgOpen(normalized)) {
+                    return
+                }
                 logger.warn(e) { "Failed to open url: $url" }
                 notificationManager.sendNotification(
                     title = { it.getText("error_open_link_failed") },
@@ -70,6 +74,8 @@ class DesktopUISupport(
                     messageType = MessageType.Error,
                 )
             }
+        } else if (platform.isLinux() && openWithXdgOpen(normalized)) {
+            return
         } else {
             notificationManager.sendNotification(
                 title = { it.getText("failed_to_open_browser") },
@@ -126,11 +132,23 @@ class DesktopUISupport(
 
     override fun browseFile(filePath: Path) {
         if (fileUtils.existFile(filePath)) {
+            val file = filePath.toFile()
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE_FILE_DIR)) {
                 val desktop = Desktop.getDesktop()
-                desktop.browseFileDirectory(filePath.toFile())
+                desktop.browseFileDirectory(file)
             } else {
-                if (platform.isWindows() && openFileInExplorer(filePath.toFile())) {
+                if (platform.isWindows() && openFileInExplorer(file)) {
+                    return
+                }
+                if (platform.isLinux()) {
+                    actionScope.launch {
+                        if (!openFileInLinuxFileManager(file)) {
+                            notificationManager.sendNotification(
+                                title = { it.getText("failed_to_browse_file_pasteboard") },
+                                messageType = MessageType.Error,
+                            )
+                        }
+                    }
                     return
                 }
                 notificationManager.sendNotification(
@@ -196,10 +214,50 @@ class DesktopUISupport(
             logger.error(e) { "Failed to open file in explorer" }
         }.getOrElse { false }
 
+    private fun openFileInLinuxFileManager(file: File): Boolean {
+        val showItemsCmd = linuxShowItemsCommand(file)
+        val showedItem =
+            runCatching {
+                val process =
+                    ProcessBuilder(showItemsCmd)
+                        .redirectErrorStream(true)
+                        .start()
+                process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0
+            }.getOrDefault(false)
+        if (showedItem) return true
+
+        val directory = if (file.isDirectory) file else (file.parentFile ?: file)
+        return openWithXdgOpen(directory.absolutePath)
+    }
+
+    private fun openWithXdgOpen(target: String): Boolean =
+        runCatching {
+            ProcessBuilder("xdg-open", target)
+                .redirectErrorStream(true)
+                .start()
+            true
+        }.onFailure { e ->
+            logger.warn(e) { "Failed to launch xdg-open for $target" }
+        }.getOrDefault(false)
+
     override fun openFile(filePath: Path) {
         if (fileUtils.existFile(filePath)) {
+            val file = filePath.toFile()
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-                Desktop.getDesktop().open(filePath.toFile())
+                runCatching {
+                    Desktop.getDesktop().open(file)
+                }.onFailure { e ->
+                    if (platform.isLinux() && openWithXdgOpen(file.absolutePath)) {
+                        return
+                    }
+                    logger.warn(e) { "Failed to open file: $filePath" }
+                    notificationManager.sendNotification(
+                        title = { it.getText("failed_to_open_file") },
+                        messageType = MessageType.Error,
+                    )
+                }
+            } else if (platform.isLinux() && openWithXdgOpen(file.absolutePath)) {
+                return
             } else {
                 notificationManager.sendNotification(
                     title = { it.getText("failed_to_open_file") },
@@ -288,4 +346,28 @@ class DesktopUISupport(
                 )
         }
     }
+}
+
+internal fun linuxShowItemsCommand(file: File): List<String> {
+    val safeUri =
+        file
+            .toPath()
+            .toAbsolutePath()
+            .normalize()
+            .toUri()
+            .toASCIIString()
+            .replace("'", "%27")
+    return listOf(
+        "gdbus",
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.FileManager1",
+        "--object-path",
+        "/org/freedesktop/FileManager1",
+        "--method",
+        "org.freedesktop.FileManager1.ShowItems",
+        "['$safeUri']",
+        "",
+    )
 }

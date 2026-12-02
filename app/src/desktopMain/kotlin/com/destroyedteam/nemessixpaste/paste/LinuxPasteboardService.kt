@@ -1,8 +1,10 @@
 package com.destroyedteam.nemessixpaste.paste
 
+import com.destroyedteam.nemessixpaste.app.AppName
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11ClipboardReader
 import com.destroyedteam.nemessixpaste.platform.linux.api.XFixes
@@ -11,17 +13,16 @@ import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.utils.getControlUtils
 import com.sun.jna.NativeLong
 import com.sun.jna.platform.unix.X11
-import com.sun.jna.platform.unix.X11.XA_PRIMARY
 import com.sun.jna.ptr.IntByReference
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.Clipboard
+import java.awt.datatransfer.SystemFlavorMap
 import java.awt.datatransfer.Transferable
 import java.nio.charset.Charset
 
@@ -43,6 +44,32 @@ class LinuxPasteboardService(
         // Generous headroom for XWayland's bridge to start serving the new
         // selection; native X11 owners typically answer the first probe.
         private const val CLIPBOARD_READY_TIMEOUT_MS = 2000L
+
+        private val PREFERRED_DIRECT_IMAGE_TARGETS =
+            listOf(
+                "image/png",
+                "image/jpeg",
+                "image/tiff",
+            )
+
+        /**
+         * Registers Linux clipboard MIME types missing from OpenJDK's default
+         * `flavormap.properties` (such as `application/rtf`, commonly advertised
+         * by LibreOffice, Qt, and GTK rich-text editors).
+         */
+        internal fun registerNativeFormats() {
+            runCatching {
+                val map = SystemFlavorMap.getDefaultFlavorMap() as? SystemFlavorMap ?: return
+                map.addUnencodedNativeForFlavor(
+                    DesktopRtfTypePlugin.APPLICATION_RTF_DATA_FLAVOR,
+                    DesktopRtfTypePlugin.APPLICATION_RTF_ID,
+                )
+                map.addFlavorForUnencodedNative(
+                    DesktopRtfTypePlugin.APPLICATION_RTF_ID,
+                    DesktopRtfTypePlugin.APPLICATION_RTF_DATA_FLAVOR,
+                )
+            }
+        }
     }
 
     override val logger: KLogger = KotlinLogging.logger {}
@@ -51,15 +78,23 @@ class LinuxPasteboardService(
 
     private var changeCount = configManager.getCurrentConfig().lastPasteboardChangeCount
 
+    @Volatile
     override var owner: Boolean = false
 
+    @Volatile
     override var ownerTransferable: Transferable? = null
 
     override val systemClipboard: Clipboard = Toolkit.getDefaultToolkit().systemClipboard
 
     private var job: Job? = null
 
+    private val captureConsumer =
+        BoundedClipboardConsumer(serviceScope) { error ->
+            logger.error(error) { "Failed to consume captured Linux clipboard" }
+        }
+
     init {
+        registerNativeFormats()
         startRemotePasteboardListener()
     }
 
@@ -68,7 +103,7 @@ class LinuxPasteboardService(
             val firstChange = changeCount == configManager.getCurrentConfig().lastPasteboardChangeCount
 
             if (firstChange && !configManager.getCurrentConfig().enableSkipPreLaunchPasteboardContent) {
-                onChange(this, true)
+                onChange(firstChange = true)
             }
 
             val x11 = X11Api.INSTANCE
@@ -91,12 +126,6 @@ class LinuxPasteboardService(
                     XFixes.INSTANCE.XFixesSelectSelectionInput(
                         display,
                         rootWindow,
-                        XA_PRIMARY,
-                        NativeLong(XFIXES_SET_SELECTION_OWNER_NOTIFY_MASK),
-                    )
-                    XFixes.INSTANCE.XFixesSelectSelectionInput(
-                        display,
-                        rootWindow,
                         clipboardAtom,
                         NativeLong(XFIXES_SET_SELECTION_OWNER_NOTIFY_MASK),
                     )
@@ -109,11 +138,10 @@ class LinuxPasteboardService(
                             if (event.type == (eventBaseReturn + XFixes.XFixesSelectionNotify)) {
                                 val selectionNotify = XFixesSelectionNotifyEvent(event.pointer)
 
-                                // Ignore selected events and keep copy events
                                 if (selectionNotify.selection?.toLong() == clipboardAtom.toLong()) {
                                     logger.info { "notify change event" }
                                     changeCount++
-                                    onChange(this)
+                                    onChange()
                                 }
                                 selectionNotify.clear()
                             }
@@ -127,11 +155,8 @@ class LinuxPasteboardService(
             }
         }
 
-    private suspend fun onChange(
-        scope: CoroutineScope,
-        firstChange: Boolean = false,
-    ) {
-        val source =
+    private suspend fun onChange(firstChange: Boolean = false) {
+        var source =
             if (firstChange) {
                 null
             } else {
@@ -141,20 +166,49 @@ class LinuxPasteboardService(
                     }.getOrNull()
             }
 
+        if (firstChange && source == AppName) {
+            source = null
+        }
+
         if (sourceExclusionService.isExcluded(source)) {
             logger.debug { "Ignoring excluded source: $source" }
+            return
+        }
+
+        // If this process currently owns the AWT clipboard, check in-memory
+        // identity first without triggering any X11 selection transfer.
+        if (owner && getPasteboardContentsBySafe() === ownerTransferable) {
             return
         }
 
         // XFixes only says the selection owner changed, not that the owner can
         // already serve data. Under XWayland the bridge keeps failing conversions
         // ("Owner failed to convert data") for hundreds of ms after the notify,
-        // so probe TARGETS directly and start the AWT read only once the owner
-        // actually answers — the read below then almost always succeeds first try.
-        if (!X11ClipboardReader.awaitClipboardReadable(CLIPBOARD_READY_TIMEOUT_MS)) {
+        // so probe TARGETS directly and start the read only once the owner
+        // actually answers. Returning the advertised TARGETS also lets us
+        // pre-read image payloads via bounded ICCCM INCR BEFORE OpenJDK's AWT
+        // XSelection touches the clipboard owner (OpenJDK truncates at 4 MB or
+        // throws "INCR data is missed." and can wedge single-transfer owners).
+        val targets = X11ClipboardReader.awaitClipboardTargets(CLIPBOARD_READY_TIMEOUT_MS)
+        if (targets == null) {
             logger.warn {
                 "Clipboard owner not ready within ${CLIPBOARD_READY_TIMEOUT_MS}ms, reading anyway"
             }
+        }
+
+        val preloadedImages = preloadNativeImageTarget(targets)
+        if (preloadedImages.isNotEmpty() && isPureImageSelection(targets)) {
+            val (mimeType, bytes) = preloadedImages.entries.first()
+            val direct = LinuxDirectBytesTransferable(mimeType, bytes)
+            ownerTransferable = direct
+            val capturedSource = source
+            captureConsumer.submit {
+                pasteConsumer.consume(
+                    DesktopReadTransferable(direct),
+                    PasteSourceContext(source = capturedSource, remote = false),
+                )
+            }
+            return
         }
 
         val contents =
@@ -171,14 +225,54 @@ class LinuxPasteboardService(
         if (contents != ownerTransferable) {
             contents?.let {
                 ownerTransferable = it
-                scope.launch(CoroutineName("LinuxPasteboardServiceConsumer")) {
-                    val pasteTransferable = DesktopReadTransferable(correctHtmlEncoding(it))
+                val capturedSource = source
+                captureConsumer.submit {
+                    val pasteTransferable =
+                        DesktopReadTransferable(
+                            LinuxLargePayloadTransferable(
+                                delegate = correctHtmlEncoding(it),
+                                preloadedTargets = preloadedImages,
+                            ),
+                        )
                     pasteConsumer.consume(
                         pasteTransferable,
-                        PasteSourceContext(source = source, remote = false),
+                        PasteSourceContext(source = capturedSource, remote = false),
                     )
                 }
             }
+        }
+    }
+
+    private fun preloadNativeImageTarget(targets: List<String>?): Map<String, ByteArray> {
+        if (targets.isNullOrEmpty()) return emptyMap()
+        val normalized = targets.map { it.lowercase() }
+        // Never pre-read raw image icons when a file manager copied file URIs.
+        if ("text/uri-list" in normalized || "x-special/gnome-copied-files" in normalized) {
+            return emptyMap()
+        }
+        val preferred =
+            PREFERRED_DIRECT_IMAGE_TARGETS.firstOrNull { candidate -> candidate in normalized }
+                ?: return emptyMap()
+        val exactTarget = targets.first { it.equals(preferred, ignoreCase = true) }
+        val bytes = X11ClipboardReader.readClipboardTarget(exactTarget) ?: return emptyMap()
+        return mapOf(preferred to bytes)
+    }
+
+    private fun isPureImageSelection(targets: List<String>?): Boolean {
+        if (targets.isNullOrEmpty()) return false
+        return targets.none { raw ->
+            val lower = raw.lowercase()
+            lower == "text/uri-list" ||
+                lower == "x-special/gnome-copied-files" ||
+                lower == "utf8_string" ||
+                lower == "string" ||
+                lower == "compound_text" ||
+                lower == "text" ||
+                lower.startsWith("text/plain") ||
+                lower.startsWith("text/html") ||
+                lower.startsWith("text/rtf") ||
+                lower.startsWith("application/rtf") ||
+                lower.startsWith("application/x-java-file-list")
         }
     }
 
@@ -224,15 +318,23 @@ class LinuxPasteboardService(
             transferable
         }
 
+    @Synchronized
     override fun start() {
         if (job?.isActive != true) {
             job = run()
         }
     }
 
+    @Synchronized
     override fun stop() {
         job?.cancel()
         configManager.updateConfig("lastPasteboardChangeCount", changeCount)
+    }
+
+    override suspend fun shutdown() {
+        stop()
+        captureConsumer.close()
+        super.shutdown()
     }
 
     override fun lostOwnership(

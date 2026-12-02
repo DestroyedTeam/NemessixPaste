@@ -196,7 +196,14 @@ fun BubbleWindow(windowIcon: Painter?) {
                 0.5f
             }
 
-        val bubbleY = searchPos.y - windowSize.height - gap + appSizeValue.sideSearchTopBarHeight
+        val bubbleY =
+            computeBubbleWindowY(
+                searchWindowY = searchPos.y,
+                bubbleWindowHeight = windowSize.height,
+                gap = gap,
+                sideSearchTopBarHeight = appSizeValue.sideSearchTopBarHeight,
+                isLinux = platform.isLinux(),
+            )
         return WindowPosition(x = clampedBubbleX, y = bubbleY)
     }
 
@@ -372,4 +379,23 @@ private fun BubbleWindowContent(
             }
         }
     }
+}
+
+/**
+ * Computes the vertical screen position of [BubbleWindow] above `SearchWindow`.
+ *
+ * On Linux (XWayland / GNOME Mutter), two `alwaysOnTop` windows stack by active
+ * focus; overlapping `SearchWindow`'s top bar allows `SearchWindow` to obscure
+ * the editor's bottom `Cancel` / `Save` controls. Place the bubble cleanly
+ * above `SearchWindow` on Linux while preserving macOS/Windows overlap.
+ */
+internal fun computeBubbleWindowY(
+    searchWindowY: Dp,
+    bubbleWindowHeight: Dp,
+    gap: Dp,
+    sideSearchTopBarHeight: Dp,
+    isLinux: Boolean,
+): Dp {
+    val overlap = if (isLinux) 0.dp else sideSearchTopBarHeight
+    return (searchWindowY - bubbleWindowHeight - gap + overlap).coerceAtLeast(0.dp)
 }

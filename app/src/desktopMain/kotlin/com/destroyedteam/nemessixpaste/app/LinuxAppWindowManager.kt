@@ -174,8 +174,11 @@ class LinuxAppWindowManager(
             return
         }
         logger.info { "unActive main window" }
-        bringToBack(preparePaste())
-        hideMainWindow()
+        val prepared = preparePaste()
+        withContext(mainDispatcher) {
+            hideMainWindow()
+        }
+        bringToBack(prepared)
     }
 
     override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean =
@@ -220,6 +223,12 @@ class LinuxAppWindowManager(
         }
 
     override suspend fun focusBubbleWindow() {
+        withContext(mainDispatcher) {
+            bubbleComposeWindow?.let { window ->
+                window.toFront()
+                window.requestFocus()
+            }
+        }
         X11Api.bringToFront(bubbleWindow, source = NativeLong(1))
     }
 
@@ -232,6 +241,7 @@ class LinuxAppWindowManager(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
     ) {
+        if (size <= 0) return
         if (WaylandSession.enabled) {
             for (i in 0 until size) {
                 if (i > 0) delay(1000.milliseconds)
@@ -247,14 +257,18 @@ class LinuxAppWindowManager(
             return
         }
         logger.info { "unActive search window" }
-        bringToBack(preparePaste(0, PasteboardCommit.IMMEDIATE))
+        val firstPrepared = preparePaste(0, PasteboardCommit.IMMEDIATE)
+        withContext(mainDispatcher) {
+            hideSearchWindow()
+        }
+        bringToBack(firstPrepared)
+        if (!firstPrepared) return
         for (i in 1 until size) {
             delay(1000.milliseconds)
             if (preparePaste(i, PasteboardCommit.IMMEDIATE)) {
                 toPaste()
             }
         }
-        hideSearchWindow()
     }
 
     private suspend fun bringToBack(toPaste: Boolean) {

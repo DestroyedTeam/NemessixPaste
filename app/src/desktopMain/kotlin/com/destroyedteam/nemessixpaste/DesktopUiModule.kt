@@ -60,8 +60,10 @@ import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionPreferenceRe
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopThemeDetector
 import com.destroyedteam.nemessixpaste.ui.theme.ReducedMotionPreferenceReader
 import com.destroyedteam.nemessixpaste.ui.theme.SystemContrastSource
+import com.destroyedteam.nemessixpaste.ui.theme.SystemDarkSource
 import com.destroyedteam.nemessixpaste.ui.theme.ThemeDetector
 import com.destroyedteam.nemessixpaste.ui.theme.createDesktopSystemContrastSource
+import com.destroyedteam.nemessixpaste.ui.theme.createDesktopSystemDarkSource
 import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
 import com.github.kwhat.jnativehook.mouse.NativeMouseListener
 import org.koin.core.module.Module
@@ -132,7 +134,12 @@ fun desktopUiModule(): Module =
                 if (source is AutoCloseable) get<AppExitService>().beforeExitList.add { source.close() }
             }
         }
-        single<ThemeDetector> { DesktopThemeDetector(get(), get()) }
+        single<SystemDarkSource> {
+            createDesktopSystemDarkSource(get()).also { source ->
+                if (source is AutoCloseable) get<AppExitService>().beforeExitList.add { source.close() }
+            }
+        }
+        single<ThemeDetector> { DesktopThemeDetector(get(), get(), get()) }
         single<ReducedMotionPreferenceReader> { DesktopReducedMotionPreferenceReader(get()) }
         single { DesktopReducedMotionDetector(get()) }
         single<UISupport> {

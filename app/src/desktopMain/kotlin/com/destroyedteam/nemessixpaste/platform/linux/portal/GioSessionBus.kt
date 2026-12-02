@@ -226,13 +226,15 @@ internal class GioSessionBus(
     fun subscribe(
         iface: String,
         member: String,
+        arg0: String? = null,
         callback: (String, List<Any?>) -> Unit,
-    ): CompletableFuture<Int> = submit { subscribeOnThread(iface, member, callback = callback) }
+    ): CompletableFuture<Int> = submit { subscribeOnThread(iface, member, arg0 = arg0, callback = callback) }
 
     private fun subscribeOnThread(
         iface: String,
         member: String,
         sender: String = DESTINATION,
+        arg0: String? = null,
         callback: (String, List<Any?>) -> Unit,
     ): Int {
         val native =
@@ -250,7 +252,7 @@ internal class GioSessionBus(
                 iface,
                 member,
                 null,
-                null,
+                arg0,
                 0,
                 native,
                 null,
@@ -275,8 +277,12 @@ internal class GioSessionBus(
         }
         return when (type) {
             "s", "o", "g" -> glib.g_variant_get_string(value, null).getString(0, "UTF-8")
+            "i" -> glib.g_variant_get_int32(value)
+            "x" -> glib.g_variant_get_int64(value)
             "u" -> glib.g_variant_get_uint32(value).toLong() and 0xffffffffL
             "t" -> glib.g_variant_get_uint64(value)
+            "d" -> glib.g_variant_get_double(value)
+            "y" -> glib.g_variant_get_byte(value).toInt() and 0xff
             "b" -> glib.g_variant_get_boolean(value) != 0
             "v" -> {
                 val unboxed = glib.g_variant_get_variant(value)
@@ -448,9 +454,17 @@ private interface Glib : Library {
         length: Pointer?,
     ): Pointer
 
+    fun g_variant_get_int32(value: Pointer): Int
+
+    fun g_variant_get_int64(value: Pointer): Long
+
     fun g_variant_get_uint32(value: Pointer): Int
 
     fun g_variant_get_uint64(value: Pointer): Long
+
+    fun g_variant_get_double(value: Pointer): Double
+
+    fun g_variant_get_byte(value: Pointer): Byte
 
     fun g_variant_get_boolean(value: Pointer): Int
 
