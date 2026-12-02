@@ -8,12 +8,13 @@ on:
         required: true
         type: string
 
-# DestroyedTeam/NemessixPaste does not yet have the Apple/Conveyor signing
-# secrets required below. Keep package builds manual-only so pushing a version
-# tag cannot start a predictably failing release. A manual dispatch remains for
-# controlled provisioning tests and fails closed at the secret-dependent steps
-# until fork-owned credentials are configured. Artifacts stay private and no
-# external release/update channel is enabled.
+# DestroyedTeam/NemessixPaste does not use paid Apple/Conveyor signing secrets
+# for default open-source releases (see build-preview.yml and
+# doc/en/OpenSourceSigningPolicy.md). Keep Conveyor package builds manual-only
+# so pushing a version tag cannot start a failing release. A manual dispatch
+# remains for controlled provisioning tests and fails closed at secret-dependent
+# steps unless project-owned credentials are configured. Artifacts stay attached
+# to workflow runs and no external release/update channel is enabled.
 permissions:
   contents: read
 
@@ -324,9 +325,8 @@ jobs:
 
       # Multi-arch Linux builds emit the apt repository as an output/debian/
       # directory tree instead of flat files at the site root. Surface the
-      # .debs at the top level of the private workflow artifact and drop the
-      # rest of the apt repository metadata, which is not published by this
-      # fork while its update infrastructure is disabled.
+      # .debs at the top level of the workflow artifact and drop the rest of
+      # the apt repository metadata while external update hosting is disabled.
       - name: Flatten Linux debs
         run: |
           if [ -d output/debian ]; then
@@ -347,10 +347,10 @@ jobs:
           done > checksum.txt
         working-directory: ./output
 
-      # The repository is private and has no fork-owned public release/update
-      # endpoint. Keep packages inside GitHub Actions until that infrastructure
-      # and its signing identities are explicitly provisioned.
-      - name: Upload private NemessixPaste build artifacts
+      # No external Conveyor update endpoint or signing infrastructure is
+      # configured here. Keep packages attached to GitHub Actions workflow runs
+      # unless dedicated publishing credentials are explicitly provisioned.
+      - name: Upload NemessixPaste Conveyor build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: nemessixpaste-${{ env.RELEASE_VERSION }}-packages

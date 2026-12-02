@@ -117,7 +117,7 @@ class SyncClientApi(
                 trustRequest,
                 typeInfo<TrustRequest>(),
                 headersBuilder = {
-                    append("crosspaste-host", host)
+                    append("nemessixpaste-host", host)
                 },
                 urlBuilder = {
                     toUrl()
@@ -222,7 +222,7 @@ class SyncClientApi(
                 request,
                 typeInfo<TrustConfirmRequest>(),
                 headersBuilder = {
-                    append("crosspaste-host", host)
+                    append("nemessixpaste-host", host)
                 },
                 urlBuilder = {
                     toUrl()

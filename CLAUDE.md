@@ -121,7 +121,7 @@ Everything else stays untagged in the fast tier. Do not "fix" a slow test by tag
 
 ## Windows cmd.exe / PowerShell Interop Pitfalls
 
-Lessons from #4633 (native messaging bridge never launched). They apply to any generated script, manifest, or config that Windows will execute:
+Lessons learned from the Windows native messaging bridge. They apply to any generated script, manifest, or config that Windows will execute:
 
 - **Never normalize Windows paths to forward slashes when the path will be executed by cmd.exe** (`.bat`/`.cmd` hosts, `cmd /c` invocations — e.g. Chromium launches non-`.exe` native messaging hosts via `cmd /d /s /c "<path>"`). cmd.exe cannot execute a forward-slash path. In JSON, keep backslashes and escape them (`\\`) instead of converting to `/`. Forward-slash paths appearing to work in manual tests (PowerShell `Start-Process`, Win32 APIs) proves nothing about cmd.exe.
 - **Never embed literal non-ASCII paths in generated `.bat` files.** The files are written as UTF-8 but cmd.exe reads them in the OEM code page (e.g. GBK), garbling non-ASCII (e.g. Chinese user profile) paths. Derive paths at run time instead (`%~dp0` for script-relative files); cmd expands it in Unicode.

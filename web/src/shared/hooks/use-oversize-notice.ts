@@ -10,8 +10,8 @@ import {
 
 /**
  * Drain oversize-paste notices persisted by the service worker and surface
- * them as in-panel notifications. A download CTA is shown only after the fork
- * publishes its own release URL; it must never point at an upstream package.
+ * them as in-panel notifications. A download CTA is shown only when
+ * `AppUrls.downloadUrl` is configured for NemessixPaste releases.
  *
  * The service worker always enqueues a notice first, then sends a drain ping.
  * We drain on mount (to catch any queued while the panel was closed) and on

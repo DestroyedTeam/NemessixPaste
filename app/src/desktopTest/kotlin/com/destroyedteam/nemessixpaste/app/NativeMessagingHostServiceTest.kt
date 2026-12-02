@@ -13,12 +13,9 @@ import kotlin.test.assertTrue
 class NativeMessagingHostServiceTest {
 
     @Test
-    fun bundledExtensionIds_preserveInstalledAndLegacyOrigins() {
+    fun bundledExtensionIds_useIndependentNemessixPasteOrigin() {
         assertEquals(
-            listOf(
-                "aajpcfbdbnaidaaljamjpmmjcfebhmlh",
-                "nhgceglolckclkadihbcjgnbdlfbkkal",
-            ),
+            listOf("khcifolmhblmhkcpmdpgpcmneloadanh"),
             NativeMessagingHostService.CHROME_EXTENSION_IDS,
         )
     }

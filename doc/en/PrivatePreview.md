@@ -1,4 +1,4 @@
-# Private native previews
+# Native previews & release packaging
 
 The tested macOS installation is the behavioral baseline. A successful compilation
 of shared Kotlin code is **not** proof of equivalent platform behavior.
@@ -56,24 +56,25 @@ and OpenSSL. This is a manual native-host target; it does not add an ARM64 runne
 to the existing x64 Actions matrix. The CLI may be cross-compiled separately and
 must still be included and verified on the target.
 
-Debian 13.6 ARM64 was tested in Parallels with GNOME **X11**. User-assisted recall
-and paste, Mac pairing, and scoped bidirectional sync checks passed. GNOME
-Wayland global recall remains unsupported by the current application backend.
-See the [dated acceptance report](Debian13Acceptance-20260907.md) for the exact
-installed source, archive checksum, tests and open defects. Do not generalize
-that result to all Linux sessions or architectures.
+Debian 13.6 ARM64 was tested in an ARM64 Linux VM with GNOME (Wayland + XWayland
+and X11). User-assisted recall and paste, cross-OS pairing, and scoped
+bidirectional E2EE sync checks passed. See the
+[Linux release acceptance report](ReleaseAcceptance-20261201-Linux.md) for the
+exact installed artifacts, checksums, tests, and environment boundaries. Do not
+generalize that result to all Linux sessions or architectures.
 
-## First interactive acceptance matrix
+## Interactive acceptance matrix
 
-1. Windows 11 in Parallels: opening/settings, shortcut show/hide, arrow-first
+1. Windows 11 guest VM: opening/settings, shortcut show/hide, arrow-first
    selection, double-click non-first Link paste, return focus, rich text/code
-   whitespace, images/files, tray, restart and idle wake.
-2. The available Apple Silicon guest is Windows ARM64: x64 software runs through
-   Windows emulation. Record that separately from native x64 execution/performance.
-3. Ubuntu 24.04: initially X11. Wayland/compositor permissions, global shortcuts
+   whitespace, images/files, tray, restart, and idle wake.
+2. When running on an Apple Silicon host with a Windows ARM64 guest, `x64`
+   binaries run through Windows emulation. Record that separately from native
+   `x64` execution and performance.
+3. Ubuntu 24.04: initially X11. Wayland/compositor permissions, global shortcuts,
    and tray extensions require a separate actual-desktop acceptance pass.
-4. Mac/Windows LAN sync: disable Parallels shared clipboard before the test so it
-   cannot produce a false positive. Use synthetic fixtures and verify both
-   directions, byte preservation and reconnect behavior.
+4. Cross-OS LAN sync: disable host/guest shared clipboard integration before
+   testing so it cannot produce a false positive. Use synthetic fixtures and
+   verify both directions, byte preservation, and reconnect behavior.
 5. Do not call public-network sync complete until a separately designed and
    deployed self-hosted pairing/relay service has passed its own acceptance.

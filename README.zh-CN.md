@@ -1,71 +1,91 @@
 <div align="center">
-   <h1>NemessixPaste: 跨设备的通用粘贴板</h1>
+   <h1>NemessixPaste：跨设备的通用粘贴板</h1>
    <p>
-      <b>在任意设备间复制粘贴，就像在同一台设备上操作一样自然流畅</b>
+      <b>以逐字节无损保真在 macOS、Windows 与 Linux 之间自由复制粘贴</b>
       <br />
       <br />
       <a href="https://github.com/DestroyedTeam/NemessixPaste/blob/main/README.md">English</a>
        ·
-      <a href="UPSTREAM_NOTICES.md">License & source notices</a>
+      <a href="https://github.com/DestroyedTeam/NemessixPaste/releases">下载发布版</a>
+       ·
+      <a href="CHANGELOG.md">更新日志</a>
+       ·
+      <a href="UPSTREAM_NOTICES.md">协议与来源声明</a>
       <br />
    </p>
 
-
-   [![Main CI Test](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml)
-   [![Build Release](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml/badge.svg)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-release.yml)
-   ![Dependabot](https://img.shields.io/badge/Dependabot-enabled-2cbe4e.svg?logo=dependabot&logoColor=white)
-   [![Compose-Multiplatform](https://img.shields.io/badge/UI-Compose%20Multiplatform-3a7af2?logo=jetpackcompose&logoColor=white)](https://github.com/JetBrains/compose-multiplatform)
-   [![Sqlite](https://img.shields.io/badge/Database-Sqlite-39477F?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+   [![Main CI](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/ci.yml)
+   [![Native Previews](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-preview.yml/badge.svg?branch=main)](https://github.com/DestroyedTeam/NemessixPaste/actions/workflows/build-preview.yml)
+   [![GitHub Release](https://img.shields.io/github/v/release/DestroyedTeam/NemessixPaste?include_prereleases&label=Release&color=2cbe4e)](https://github.com/DestroyedTeam/NemessixPaste/releases)
+   [![Compose Multiplatform](https://img.shields.io/badge/UI-Compose%20Multiplatform-3a7af2?logo=jetpackcompose&logoColor=white)](https://github.com/JetBrains/compose-multiplatform)
+   [![SQLite](https://img.shields.io/badge/Database-SQLite-39477F?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
    ![Kotlin](https://img.shields.io/badge/Lang-Kotlin-0095D5.svg?logo=kotlin&logoColor=white)
-   ![OS](https://img.shields.io/badge/OS-Windows%20%7C%20macOS%20%7C%20Linux-2cbe4e)
+   ![OS](https://img.shields.io/badge/OS-macOS%20%7C%20Windows%20%7C%20Linux-2cbe4e)
    [![AGPL-3.0](https://img.shields.io/badge/License-AGPL%20v3-2cbe4e.svg)](https://github.com/DestroyedTeam/NemessixPaste/blob/main/LICENSE)
 
 </div>
 
-> [!NOTE]
-> NemessixPaste 是 DestroyedTeam 基于 [CrossPaste](https://github.com/CrossPaste/crosspaste-desktop) 维护的私有分支。项目保留上游 AGPL-3.0 署名，但产品名、包标识、签名、数据目录、更新通道和 Native Host 均为独立身份。
+**NemessixPaste** 是由 **DestroyedTeam** 独立维护、基于 **GNU AGPL-3.0** 协议公开发布的开源局域网通用剪贴板管理器与同步工具。它面向 macOS、Windows 与 Linux 提供一致的桌面体验，拥有完全独立的发现协议、端到端加密同步、本地存储、原生命令行工具与 Chrome 扩展。
 
-## ✨ 特性
+## ✨ 核心特性
 
-- **🔄 实时共享**：设备之间实时共享粘贴板内容，操作自然流畅。
-- **🖥️ 跨平台统一体验**：Mac、Windows 和 Linux 版本界面一致，操作习惯无需改变。
-- **📋 丰富的类型支持**：轻松处理多种粘贴数据类型，包括文本、颜色、URL、HTML 富文本、图片和文件。
-- **🔒 端到端加密保护**：采用非对称加密算法，全方位保障数据安全。
-- **🌐 仅局域网无服务器**: 本地存储，无服务器架构。你的数据，唯你所有。隐私保护，由你掌控。
-- **🧹 智能空间管理**：提供多样化的自动清理选项，高效管理粘贴板存储空间，无需手动干预。
-- **🔍 内置 OCR**：本地从图片中提取文字，全程离线，截图永远不会离开你的设备。
-- **🤖 MCP 服务**：通过 Model Context Protocol 把粘贴板历史暴露给 AI 助手（如 Claude 等）使用。
-- **🌍 Chrome 扩展**：粘贴板与浏览器互通——网页里复制，任意设备粘贴。
-- **⌨️ 命令行工具**：在终端与脚本中复制、粘贴、搜索历史。参见[命令行指南](doc/zh/CLI.md)。
+- **🎯 逐字节剪贴板保真**：严格保留原始内容字节，不裁剪首尾空白或换行；完整支持纯文本、链接、颜色、HTML、RTF、图片、文件及嵌套文件夹，并提供全载荷去重与一键粘贴为纯文本。
+- **🖼️ 三端无损 PNG 往返**：macOS、Windows 与 Linux 均直接捕获并回写原始 PNG 字节与 Alpha 透明通道；Linux 端支持有界 ICCCM X11 `INCR` 传输，无损处理超过 `4 MiB` 的全屏 1080p/4K 截图。
+- **🖥️ macOS / Windows / Linux 桌面体验对齐**：
+  - **macOS**：原生菜单栏托盘、键盘优先底部唤起面板、稳定焦点归还、可靠双击与多选粘贴。
+  - **Windows**：Windows 11 DWM 原生圆角窗口、实时 200%/250% 高分屏缩放与 Windows 高对比度主题、原生无损 `"PNG"` 剪贴板读写与独立 `.msi` 安装程序。
+  - **Linux**：符合规范的 Debian/Ubuntu `.deb` 安装包、GNOME/XDG Portal 深浅色实时跟随、`WM_CLASS` 窗口归组、Wayland GlobalShortcuts / 键盘 Portal 与可选 GNOME Companion、RFC 3986 多文件/多图 URI 回放。
+- **🔒 无服务器局域网端到端加密同步（SPAKE2 v3）**：纯本地、无云端架构；通过 mDNS（`_nemessixpasteService._tcp.local.`）发现设备，基于固定版本恒定时间 OpenSSL 的 SPAKE2（RFC 9382）6 位动态配对码验证身份，并通过认证加密 WebSocket 实时同步。
+- **🧠 有界内存与智能清理**：内置 G1GC 内存上限控制（`-Xmx512m`）、可配置非文件条目与文件备份体积上限及自动历史清理。
+- **🔍 本地离线 OCR**：全程离线从图片中提取文字，截图不会离开你的设备。
+- **🤖 内置 MCP 服务**：通过 Model Context Protocol 将剪贴板历史安全暴露给 AI 助手使用。
+- **🌍 独立 Chrome 扩展**：位于 `web/` 的独立浏览器扩展，使用独立存储并在同机桌面端运行时自动让位。
+- **⌨️ 原生命令行工具与 Headless 守护进程**：支持管道复制、粘贴、搜索、全屏模糊挑选、`$EDITOR` 原地编辑、`watch` 实时流式监听、终端配对及 Linux 服务器无界面常驻。详见[命令行指南](doc/zh/CLI.md)。
+
+## 📦 下载与安装
+
+多平台预构建发布包均发布于 [**GitHub Releases**](https://github.com/DestroyedTeam/NemessixPaste/releases)：
+
+| 平台 | 安装包 | 安装与首次运行说明 |
+| :--- | :--- | :--- |
+| **macOS**（Apple Silicon `arm64`） | `NemessixPaste-*-macos-arm64.tar.gz` | 解压并将 `NemessixPaste.app` 拖入 `/Applications`。构建采用免费 ad-hoc 签名（未做 Apple 付费公证）；校验 SHA-256 后，可执行 `xattr -cr /Applications/NemessixPaste.app` 解除隔离标记。 |
+| **Windows**（`x64`） | `NemessixPaste-*-windows-x64.msi` / `.zip` | 运行独立 `.msi` 安装包（按当前用户安装，自动创建开始菜单与桌面快捷方式），或解压便携 `.zip` 至可写目录并运行 `NemessixPaste.exe`。未签名安装包首次运行可能触发 SmartScreen，核对 SHA-256 后点击 **更多信息 → 仍要运行**。 |
+| **Linux**（Debian / Ubuntu `x64`） | `NemessixPaste-*-linux-x64.deb` / `.tar.gz` | 使用 `sudo apt install ./NemessixPaste-*-linux-x64.deb` 安装（自动配置 `/usr/bin/nemessixpaste` 命令与桌面入口），或解压便携 `.tar.gz` 运行。 |
+
+### 校验下载包（SHA-256 与构建溯源）
+
+每次发布都会附带单文件 `.sha256`、汇总 `SHA256SUMS-<tag>.txt`、构建清单及零密钥 GitHub Artifact 构建溯源证明（SLSA）。完整规范见[开源签名与供应链校验政策](doc/en/OpenSourceSigningPolicy.md)：
+
+```bash
+# macOS / Linux
+shasum -a 256 -c SHA256SUMS-<tag>.txt
+
+# Windows (PowerShell)
+Get-FileHash .\NemessixPaste-<tag>-windows-x64.msi -Algorithm SHA256
+
+# GitHub SLSA 构建溯源校验（可选，需要 GitHub CLI）
+gh attestation verify NemessixPaste-<tag>-<target>.<ext> --repo DestroyedTeam/NemessixPaste
+```
 
 ## 🏗 开发起步
 
-1. 克隆仓库
+1. 克隆仓库：
 
    ```bash
    git clone https://github.com/DestroyedTeam/NemessixPaste.git
    ```
 
-2. 编译并启动应用
+2. 编译并启动应用：
 
    ```bash
    cd NemessixPaste
-   ./gradlew clean app:run
+   ./gradlew app:run
    ```
 
-首次启动将下载 [JBR](https://github.com/JetBrains/JetBrainsRuntime) / gradle 依赖.
+首次启动会自动下载 [JetBrains Runtime (JBR)](https://github.com/JetBrains/JetBrainsRuntime) 与 Gradle 依赖。
 
-如果遇到如下错误:
-```log
-FAILURE: Build failed with an exception.
+如果遇到网络连接重置（`java.net.SocketException: Connection reset`），可以在 [`gradle.properties`](./gradle.properties) 中配置代理：
 
-* What went wrong:
-java.net.SocketException: Connection reset
-> java.net.SocketException: Connection reset
-```
-你可能需要 vpn 来下载这些依赖
-
-为 gradle 配置代理，在 [gradle.properties](./gradle.properties) 内添加如下配置，并修改参数为你的代理配置:
 ```properties
 systemProp.https.proxyHost=localhost
 systemProp.https.proxyPort=8080
@@ -74,47 +94,54 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-另外，上游 CrossPaste 项目的[技术博客](https://crosspaste.com/blog/introduction)也正在连载（大概每周一篇），如果你对开发跨平台应用感兴趣，欢迎阅读。
-
 ### 🌍 本地构建 Chrome 扩展
 
-Chrome 扩展位于 [`web/`](./web) 目录下，通过 Gradle 构建。需要本机安装 Node.js（>= 18），首次构建时 `npmInstall` 任务会自动拉取依赖。
+Chrome 扩展位于 [`web/`](./web) 目录，通过 Gradle 构建（需要 Node.js >= 18）：
 
-1. 构建扩展
+1. 构建未打包扩展：
 
    ```bash
    ./gradlew :web:build
    ```
 
-   构建产物（未打包的扩展）输出到 `web/dist/`。
+   构建产物输出到 `web/dist/`。
 
-2. 加载到 Chrome
+2. 加载到 Chrome：
 
    - 打开 `chrome://extensions/`
-   - 在右上角开启 **开发者模式**
-   - 点击 **加载已解压的扩展程序**，选择 `web/dist/` 目录
+   - 开启右上角 **开发者模式**
+   - 点击 **加载已解压的扩展程序**，选择 `web/dist/`
 
-扩展会自动发现同一台机器上运行的 NemessixPaste 桌面端，并与之同步粘贴板内容。如果想快速迭代扩展代码，可以在 `web/` 目录下执行 `npm run dev` 进入 Vite 开发模式，然后在 Chrome 中点击重新加载扩展即可。扩展依赖由 `./gradlew :core:jsBrowserProductionLibraryDistribution` 生成的 Kotlin/JS `core` 库（`:web:build` 任务也会自动构建一次），修改 `core/` 源码后需要重跑这个任务，`npm run dev` 才能拿到最新产物。
+日常调试可在 `web/` 目录下执行 `npm run dev` 进行快速迭代；修改 `core/` 共享 Kotlin/JS 源码后，需重新运行 `./gradlew :core:jsBrowserProductionLibraryDistribution`。
 
 ## 🗺️ 路线图
-NemessixPaste 作为私有分支正在持续改进！**v2.0** 把 Chrome 扩展作为一等公民接入了同步网络。接下来我们正在筹备：
 
-- [ ] **命令行模式**：让 NemessixPaste 可以在终端和 Shell 脚本中被驱动
-- [ ] **插件系统**：让社区可以为 NemessixPaste 扩展自定义粘贴类型与集成能力
+**NemessixPaste 当前已支持：**
+- [x] **三端桌面体验对齐** — macOS、Windows 11（`.msi`/`.zip`）与 Linux Debian/Ubuntu（`.deb`/`.tar.gz`）的逐字节保真与无损 PNG 往返
+- [x] **原生命令行工具与 Headless 守护进程** — `nemessixpaste` / `nemessixpaste-cli` 终端工作流与 Linux 服务器常驻模式
+- [x] **独立 Chrome 扩展** — 浏览器剪贴板同步与同机桌面端自动协同
+- [x] **本地离线 OCR、MCP 服务与 SPAKE2 v3 局域网端到端加密同步**
 
-这只是我们计划的一小部分。想了解更多细节和长期规划？查看我们的[完整路线图](doc/zh/Roadmap.md)。
+**后续规划：**
+- [ ] **插件系统** — 支持社区扩展自定义粘贴类型与第三方集成
+- [ ] **更多 Linux 打包与 Wayland 适配** — 扩展 RPM/Flatpak 等发行版格式与更多合成器支持
+- [ ] **可选自托管中继与移动端客户端** — 在不依赖中心化云服务的前提下支持跨网同步
+
+更多详情请查看[完整路线图](doc/zh/Roadmap.md)。
 
 ## 🙋 常见问题
-这是当前收集的一些[常见问题](doc/zh/FQA.md)，如果你有其他问题，请创建 [issue](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose) 让我们知道。
 
-## 🤝 支持项目
-- **🌟 Star 这个项目**：这是支持 NemessixPaste 最简单的方法。
-- **🪲 报告错误**：在[问题追踪器](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose)上报告你发现的任何错误。
-- **📖 翻译**：帮助 NemessixPaste 翻译、润色到你的[语言](https://github.com/DestroyedTeam/NemessixPaste/tree/main/app/src/desktopMain/resources/i18n)。
-- **📝 贡献**：[贡献代码](doc/zh/Contributing.md)、评论 issue，欢迎一切可以帮助到项目的贡献。
+请先阅读[常见问题](doc/zh/FQA.md)与 [Linux 桌面集成说明](doc/en/LinuxDesktopIntegration.md)。如遇其他问题，欢迎提交 [GitHub Issue](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose)。
 
-## 📝 上游贡献者
-<!-- contributors --><a href="https://github.com/guiyanakuang"><img src="https://wsrv.nl/?url=github.com/guiyanakuang.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="guiyanakuang" /></a>&nbsp;<a href="https://github.com/amir1376"><img src="https://wsrv.nl/?url=github.com/amir1376.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="amir1376" /></a>&nbsp;<a href="https://github.com/Blushyes"><img src="https://wsrv.nl/?url=github.com/Blushyes.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Blushyes" /></a>&nbsp;<a href="https://github.com/emmanuel-ferdman"><img src="https://wsrv.nl/?url=github.com/emmanuel-ferdman.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="emmanuel-ferdman" /></a>&nbsp;<a href="https://github.com/Fldicoahkiin"><img src="https://wsrv.nl/?url=github.com/Fldicoahkiin.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Fldicoahkiin" /></a>&nbsp;<a href="https://github.com/swording-k"><img src="https://wsrv.nl/?url=github.com/swording-k.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="swording-k" /></a>&nbsp;<a href="https://github.com/sunxiang0918"><img src="https://wsrv.nl/?url=github.com/sunxiang0918.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="sunxiang0918" /></a>&nbsp;<!-- contributors -->
+## 🤝 支持与参与贡献
 
-## 💖 上游赞助者
-<!-- sponsors --><a href="https://github.com/liaokaime"><img src="https://wsrv.nl/?url=github.com/liaokaime.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="liaokai" /></a>&nbsp;<a href="https://github.com/jaepil-choi"><img src="https://wsrv.nl/?url=github.com/jaepil-choi.png&w=120&h=120&fit=cover&mask=circle&output=png" width="60" height="60" alt="Jaepil.Choi" /></a>&nbsp;<!-- sponsors -->
+- **🌟 Star 本仓库**：帮助更多人发现 NemessixPaste。
+- **🪲 报告问题**：在[问题追踪器](https://github.com/DestroyedTeam/NemessixPaste/issues/new/choose)反馈缺陷或建议。
+- **📖 协助翻译**：完善 [`app/src/desktopMain/resources/i18n`](https://github.com/DestroyedTeam/NemessixPaste/tree/main/app/src/desktopMain/resources/i18n) 中的多语言词条。
+- **📝 贡献代码与文档**：阅读[贡献指南](doc/zh/Contributing.md)了解提交流程。
+
+## ⚖️ 开源协议与致谢
+
+NemessixPaste 是基于 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布的自由开源软件，完整协议正文见 [`LICENSE`](LICENSE)。
+
+NemessixPaste 衍生自 [**CrossPaste**](https://github.com/CrossPaste/crosspaste-desktop)（**Copyright © 2024 Compile Future** 及上游各位贡献者）。我们衷心感谢上游项目的奠基性工作，并在 [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md) 与 [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) 中完整保留了上游版权声明与历史记录。NemessixPaste 由 DestroyedTeam 独立开发与维护，与上游 CrossPaste 项目无隶属或背书关系。

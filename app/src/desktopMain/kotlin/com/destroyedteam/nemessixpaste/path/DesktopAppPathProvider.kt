@@ -2,7 +2,6 @@ package com.destroyedteam.nemessixpaste.path
 
 import com.destroyedteam.nemessixpaste.app.AppFileType
 import com.destroyedteam.nemessixpaste.config.DevConfig
-import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider.Companion.LEGACY_UPSTREAM_DIR_NAME
 import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider.Companion.USER_DATA_DIR_NAME
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.utils.getAppEnvUtils
@@ -192,11 +191,7 @@ class WindowsAppPathProvider : AppPathProvider {
 
     private fun getAppExePath(): Path = resolveWindowsRuntimeLibraryPath(systemProperty.get("java.home"))
 
-    private fun getUserPath(): Path =
-        resolveNemessixPasteUserDataDirectory(
-            destination = userHome.resolve(USER_DATA_DIR_NAME),
-            legacyCandidates = listOf(userHome.resolve(LEGACY_UPSTREAM_DIR_NAME)),
-        )
+    private fun getUserPath(): Path = ensureNemessixPasteUserDataDirectory(userHome.resolve(USER_DATA_DIR_NAME))
 
     override fun resolve(
         fileName: String?,
@@ -247,10 +242,7 @@ class MacosAppPathProvider : AppPathProvider {
             userHome
                 .resolve("Library")
                 .resolve("Application Support")
-        return resolveNemessixPasteUserDataDirectory(
-            destination = appSupportRoot.resolve("NemessixPaste"),
-            legacyCandidates = listOf(appSupportRoot.resolve("CrossPaste")),
-        )
+        return ensureNemessixPasteUserDataDirectory(appSupportRoot.resolve("NemessixPaste"))
     }
 
     override fun resolve(
@@ -327,13 +319,8 @@ class LinuxAppPathProvider : AppPathProvider {
     private fun getAppExePath(): Path = resolveLinuxRuntimeLibraryPath(systemProperty.get("java.home"))
 
     private fun getUserPath(): Path =
-        resolveNemessixPasteUserDataDirectory(
-            destination = userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME),
-            legacyCandidates =
-                listOf(
-                    userHome.resolve(LOCAL).resolve(SHARE).resolve(LEGACY_UPSTREAM_DIR_NAME),
-                    userHome.resolve(LOCAL).resolve("shard").resolve(LEGACY_UPSTREAM_DIR_NAME),
-                ),
+        ensureNemessixPasteUserDataDirectory(
+            userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME),
         )
 
     override fun resolve(

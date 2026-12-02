@@ -109,9 +109,9 @@ class LinuxAppStartUpServiceTest {
     }
 
     @Test
-    fun `removes legacy and fork-owned desktop files`() {
+    fun `removes only NemessixPaste autostart desktop file`() {
         assertEquals(
-            listOf("crosspaste.desktop", "nemessixpaste.desktop"),
+            listOf("nemessixpaste.desktop"),
             linuxAutostartDesktopFileNamesToRemove(),
         )
     }

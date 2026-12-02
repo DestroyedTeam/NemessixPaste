@@ -1,9 +1,10 @@
 name: "Publish Update Site (disabled)"
 
-# NemessixPaste does not yet have a DestroyedTeam-owned update endpoint or a
-# release signing policy. This workflow is deliberately manual-only and always
-# fails closed. Replace this stub only after the fork has its own bucket/domain,
-# credentials, signed metadata and rollback procedure.
+# NemessixPaste distributes releases through GitHub Releases and does not use
+# an external Conveyor auto-update endpoint. This workflow is deliberately
+# manual-only and always fails closed. Replace this stub only if DestroyedTeam
+# configures a dedicated bucket/domain, credentials, signed metadata, and
+# rollback procedure.
 
 on:
   workflow_dispatch:
@@ -16,5 +17,5 @@ jobs:
     steps:
       - name: Refuse external publication
         run: |
-          echo "::error::NemessixPaste update publishing is disabled: no fork-owned release infrastructure is configured."
+          echo "::error::NemessixPaste external update-site publishing is disabled: no external update endpoint is configured."
           exit 1

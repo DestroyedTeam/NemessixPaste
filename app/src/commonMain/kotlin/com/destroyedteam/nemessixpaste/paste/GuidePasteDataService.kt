@@ -27,7 +27,6 @@ abstract class GuidePasteDataService(
 
     companion object {
         const val NEMESSIXPASTE_GUIDE = "NemessixPaste Guide"
-        const val LEGACY_UPSTREAM_GUIDE = "CrossPaste Guide"
         const val NEMESSIXPASTE_GITHUB_URL = "https://github.com/DestroyedTeam/NemessixPaste"
     }
 
@@ -52,9 +51,7 @@ abstract class GuidePasteDataService(
     private fun getGuideIndexFromJson(jsonObject: JsonObject): Int? = jsonObject["guideIndex"]?.jsonPrimitive?.int
 
     suspend fun updateData() {
-        val pasteDataList =
-            listOf(NEMESSIXPASTE_GUIDE, LEGACY_UPSTREAM_GUIDE)
-                .flatMap { pasteDao.searchBySource(it) }
+        val pasteDataList = pasteDao.searchBySource(NEMESSIXPASTE_GUIDE)
         if (pasteDataList.isNotEmpty()) {
             pasteDataList.forEach { pasteData ->
                 pasteData.pasteAppearItem?.let { pasteItem ->

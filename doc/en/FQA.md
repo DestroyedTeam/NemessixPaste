@@ -15,18 +15,18 @@ You can verify if DNS-SD is working correctly using the following methods:
 
 For Mac devices, execute:
 ```
-dns-sd -B _crosspasteService._tcp
+dns-sd -B _nemessixpasteService._tcp
 ```
 
 For Windows devices, first install Bonjour SDK from https://download.developer.apple.com/Developer_Tools/bonjour_sdk_for_windows_v3.0/bonjoursdksetup.exe, then run:
 ```
-dns-sd -B _crosspasteService._tcp
+dns-sd -B _nemessixpasteService._tcp
 ```
 
 For Linux devices, ensure you have the avahi-utils package installed. For Ubuntu, you can install it with:
 ```
 sudo apt-get install avahi-utils
-avahi-browse -r _crosspasteService._tcp
+avahi-browse -r _nemessixpasteService._tcp
 ```
 
 Note: Devices that have already been added to "My Devices" or blacklisted will not appear in nearby devices.

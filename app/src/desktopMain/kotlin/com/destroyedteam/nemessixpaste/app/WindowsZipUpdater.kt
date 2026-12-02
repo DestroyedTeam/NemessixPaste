@@ -145,7 +145,7 @@ class WindowsZipUpdater(
     val overrideMetadataUrl: String? =
         baseUrlOverride?.let { "${it.trimEnd('/')}/metadata.properties" }
 
-    /** False in normal builds until this private fork publishes its own signed feed. */
+    /** False in normal builds until NemessixPaste publishes its own signed feed. */
     val releaseFeedConfigured: Boolean = baseUrlOverride != null || OFFICIAL_RELEASE_FEED_CONFIGURED
 
     private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)

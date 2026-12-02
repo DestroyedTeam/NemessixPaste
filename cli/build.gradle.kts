@@ -289,9 +289,7 @@ hostNativeTarget
             // Anything else (internal error, crash, signal) still fails the
             // build — checked in doLast below.
             isIgnoreExitValue = true
-            if (System.getenv("NEMESSIXPASTE_USER_DATA_DIR").isNullOrBlank() &&
-                System.getenv("CROSSPASTE_USER_DATA_DIR").isNullOrBlank()
-            ) {
+            if (System.getenv("NEMESSIXPASTE_USER_DATA_DIR").isNullOrBlank()) {
                 environment(
                     "NEMESSIXPASTE_USER_DATA_DIR",
                     rootProject.layout.projectDirectory

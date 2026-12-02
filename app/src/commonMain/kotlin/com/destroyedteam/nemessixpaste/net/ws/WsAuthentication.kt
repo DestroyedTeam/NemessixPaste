@@ -108,7 +108,7 @@ object WsAuthenticationCodec {
         targetAppInstanceId: String,
         challenge: WsAuthChallenge,
     ): ByteArray =
-        CanonicalWriter("crosspaste-ws-handshake-v1")
+        CanonicalWriter("nemessixpaste-ws-handshake-v1")
             .field(1, role)
             .field(2, sourceAppInstanceId)
             .field(3, targetAppInstanceId)
@@ -123,7 +123,7 @@ object WsAuthenticationCodec {
         targetAppInstanceId: String,
         envelope: WsEnvelope,
     ): ByteArray =
-        CanonicalWriter("crosspaste-ws-envelope-v1")
+        CanonicalWriter("nemessixpaste-ws-envelope-v1")
             .field(1, sessionId)
             .field(2, sequence)
             .field(3, sourceAppInstanceId)

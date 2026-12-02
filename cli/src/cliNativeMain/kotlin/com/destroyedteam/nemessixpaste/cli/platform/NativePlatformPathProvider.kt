@@ -23,19 +23,12 @@ interface NativePlatformPathProvider {
          * cli-endpoint.json instead of the installed app's.
          */
         const val USER_DATA_DIR_ENV = "NEMESSIXPASTE_USER_DATA_DIR"
-
-        /** Accepted so existing development scripts do not stop resolving their target. */
-        const val LEGACY_USER_DATA_DIR_ENV = "CROSSPASTE_USER_DATA_DIR"
     }
 
     fun getDefaultUserDataPath(): Path
 }
 
-fun userDataDirOverride(): String? =
-    (
-        getEnv(NativePlatformPathProvider.USER_DATA_DIR_ENV)
-            ?: getEnv(NativePlatformPathProvider.LEGACY_USER_DATA_DIR_ENV)
-    )?.takeIf { it.isNotBlank() }
+fun userDataDirOverride(): String? = getEnv(NativePlatformPathProvider.USER_DATA_DIR_ENV)?.takeIf { it.isNotBlank() }
 
 @OptIn(ExperimentalNativeApi::class)
 fun createNativePlatformPathProvider(): NativePlatformPathProvider {

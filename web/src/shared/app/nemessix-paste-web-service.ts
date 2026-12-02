@@ -3,8 +3,8 @@ import { getActiveLanguage } from "@/shared/i18n/i18n-core";
 
 /**
  * Mirrors the Kotlin [NemessixPasteWebService]. A localized site is optional;
- * until the fork publishes one, every web link resolves to the canonical
- * NemessixPaste repository rather than an upstream NemessixPaste download.
+ * until one is configured, every web link resolves to the canonical
+ * NemessixPaste repository.
  *
  * The desktop app fetches `/api/meta.json` and caches `localePathMap`;
  * we do the same here (lazy, in-memory) with a hard-coded fallback for
@@ -58,7 +58,7 @@ function resolveLocalePath(language: string): string {
 export const NemessixPasteWebService = {
   refresh,
 
-  /** Build a localized URL when the fork publishes a site; otherwise use its repository. */
+  /** Build a localized URL when a site is configured; otherwise use the project repository. */
   getWebUrl(language: string, path = ""): string {
     const localizedWebBaseUrl = AppUrls.localizedWebBaseUrl;
     if (!localizedWebBaseUrl) return AppUrls.homeUrl;

@@ -276,7 +276,7 @@ nemessixpaste --generate-completion fish > ~/.config/fish/completions/nemessixpa
 ./gradlew :cli:run --args="history -n 5"
 ```
 
-`:cli:run` 任务会链接宿主平台的 debug 可执行文件，并把它指向 `app/.user`，因此 CLI 会发现 dev 实例的 `cli-endpoint.json` 而不是已安装应用的。环境中显式设置的 `NEMESSIXPASTE_USER_DATA_DIR` 优先于默认值；该变量同样适用于直接运行已构建的 CLI 二进制——适合在真实 TTY 下测试（颜色、完整终端宽度）。Gradle helper 内部仍使用旧的 `CROSSPASTE_USER_DATA_DIR` 拼写；CLI 仅将它作为兼容回退：
+`:cli:run` 任务会链接宿主平台的 debug 可执行文件，并把它指向 `app/.user`，因此 CLI 会发现 dev 实例的 `cli-endpoint.json` 而不是已安装应用的。环境中显式设置的 `NEMESSIXPASTE_USER_DATA_DIR` 优先于默认值；该变量同样适用于直接运行已构建的 CLI 二进制——适合在真实 TTY 下测试（颜色、完整终端宽度）：
 
 ```sh
 NEMESSIXPASTE_USER_DATA_DIR=app/.user cli/build/bin/macosArm64/debugExecutable/nemessixpaste-cli.kexe history

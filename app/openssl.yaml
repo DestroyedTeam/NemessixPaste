@@ -1,21 +1,16 @@
-# Pinned OpenSSL libcrypto binaries bundled with the desktop app for the
-# pairing v3 SPAKE2 backend (OpenSslPakeEcOps). Built by our own CI at
-# https://github.com/CrossPaste/openssl-builds (fork of whyoleg/openssl-builds;
-# sources from the official OpenSSL tarball, one fork change: the msvc step
-# passes vs_version=18 for current windows-latest images). Downloaded and
-# verified by the app:prepareOpenSslLibs Gradle task, then staged bare at
-# app/openssl/<target>/<libName> for conveyor.conf, which ships each library
-# into the JVM lib directory and signs it. Keep the K/Native prebuilt
-# (cryptography-provider-openssl3) version aligned when bumping so all
-# platforms review the same OpenSSL.
+# Pinned third-party OpenSSL libcrypto binaries bundled with the desktop app for
+# the pairing v3 SPAKE2 backend (OpenSslPakeEcOps). These Apache-2.0 artifacts are
+# downloaded from their recorded release URLs (originally built from official
+# OpenSSL sources via whyoleg/openssl-builds) and verified against the pinned
+# SHA-256 checksums below by the `app:prepareOpenSslLibs` Gradle task, then staged
+# at `app/openssl/<target>/<libName>` for packaging. Keep the K/Native prebuilt
+# (`cryptography-provider-openssl3`) version aligned when bumping so every target
+# reviews the same OpenSSL patch release.
 #
-# When bumping: check https://openssl-library.org/news/vulnerabilities/ for
-# the latest released 3.x patch line first, dispatch the fork's Build workflow
-# for that version, verify per the fork release-notes checklist (ecp_nistz256
-# assembly, exported symbols, macOS minos, RFC 9382 vectors), publish a fork
-# release, then update version and every url/sha256 here. The bundled
-# LICENSE.txt (app/third-party/licenses/openssl) rarely changes but confirm it
-# still matches the tag.
+# When bumping: check https://openssl-library.org/news/vulnerabilities/ for the
+# latest released 3.x patch line, build and verify from an independent CI pipeline
+# (ecp_nistz256 assembly, exported symbols, macOS minos, RFC 9382 vectors), then
+# update version, URLs, SHA-256 digests, and `app/third-party/licenses/openssl`.
 openssl:
   version: 3.6.3
   targets:

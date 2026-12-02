@@ -124,9 +124,9 @@ function readClipboard(): Promise<ClipboardResult> {
 }
 
 /**
- * Fallback clipboard write via a synthetic copy event. Some Chromium forks
- * (e.g. Brave) reject navigator.clipboard.write in offscreen documents with
- * "Document is not focused" (#4619); execCommand("copy") with a copy-event
+ * Fallback clipboard write via a synthetic copy event. Some Chromium-based
+ * browsers (e.g. Brave) reject navigator.clipboard.write in offscreen documents
+ * with "Document is not focused"; execCommand("copy") with a copy-event
  * listener is the documented offscreen-safe path. Text and HTML only —
  * clipboardData.setData cannot carry images.
  */

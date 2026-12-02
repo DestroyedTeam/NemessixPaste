@@ -5,23 +5,14 @@ umask 077
 
 readonly APP_NAME="NemessixPaste"
 readonly BUNDLE_ID="com.destroyedteam.nemessixpaste"
-readonly LEGACY_APP_NAME="CrossPaste"
-readonly LEGACY_BUNDLE_ID="com.crosspaste.mac"
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly SOURCE_APP="${REPO_ROOT}/app/build/compose/binaries/main/app/${APP_NAME}.app"
 readonly TARGET_APP="/Applications/${APP_NAME}.app"
-readonly LEGACY_APP="/Applications/${LEGACY_APP_NAME}.app"
 readonly JBR_HOME="${REPO_ROOT}/app/jbr/jbrsdk-21.0.9-osx-aarch64-b1163.94/Contents/Home"
 readonly LAUNCH_AGENTS_DIRECTORY="${HOME}/Library/LaunchAgents"
-readonly DISABLED_LAUNCH_AGENTS_DIRECTORY="${HOME}/Library/LaunchAgents.disabled"
 readonly CURRENT_LAUNCH_AGENT="${LAUNCH_AGENTS_DIRECTORY}/${BUNDLE_ID}.plist"
-readonly LEGACY_LAUNCH_AGENT="${LAUNCH_AGENTS_DIRECTORY}/${LEGACY_BUNDLE_ID}.plist"
-readonly LEGACY_DISABLED_LAUNCH_AGENT="${DISABLED_LAUNCH_AGENTS_DIRECTORY}/${LEGACY_BUNDLE_ID}.plist.disabled-by-nemessixpaste"
-readonly LEGACY_LAUNCH_AGENT_BACKUP_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Legacy LaunchAgents"
-readonly LEGACY_APP_SUPPORT="${HOME}/Library/Application Support/CrossPaste"
 readonly CURRENT_APP_SUPPORT="${HOME}/Library/Application Support/NemessixPaste"
-readonly LEGACY_APP_CONFIG="${LEGACY_APP_SUPPORT}/appConfig.json"
 readonly CURRENT_APP_CONFIG="${CURRENT_APP_SUPPORT}/appConfig.json"
 readonly ROLLBACK_ROOT="${HOME}/Library/Application Support/NemessixPaste Installer/Previous"
 readonly LEGACY_ROLLBACK_APP="${ROLLBACK_ROOT}/${APP_NAME}.app"
@@ -40,19 +31,12 @@ install_transaction_dir=""
 backup_app=""
 rollback_staging=""
 rollback_archive_created_this_run=""
-runtime_state_backup_dir=""
-legacy_launch_agent_backup_dir=""
 install_in_progress=false
 install_verified=false
 had_existing_target=false
 runtime_prepared=false
-launch_agent_state_preserved=false
 current_was_running=false
-legacy_was_running=false
 current_agent_was_loaded=false
-legacy_agent_was_loaded=false
-legacy_launch_agent_existed=false
-legacy_disabled_launch_agent_existed=false
 target_registration_attempted=false
 
 usage() {
@@ -72,209 +56,13 @@ it as an installed app.
 
 --verify-only builds/signs/verifies an isolated staging copy and exits before
 stopping any process or changing /Applications. It also runs the isolated
-LaunchAgent lifecycle and relocation/rollback self-tests without touching
-~/Library. --no-launch never starts a RunAtLoad LaunchAgent.
+LaunchAgent lifecycle and rollback self-tests without touching ~/Library.
+--no-launch never starts a RunAtLoad LaunchAgent.
 EOF
 }
 
 path_exists() {
     [[ -e "$1" || -L "$1" ]]
-}
-
-copy_path_preserving_metadata() {
-    local source_path="$1"
-    local destination_path="$2"
-
-    /bin/mkdir -p "$(/usr/bin/dirname "$destination_path")"
-    /bin/rm -rf "$destination_path"
-    /usr/bin/ditto "$source_path" "$destination_path"
-}
-
-atomic_restore_path() {
-    local snapshot_path="$1"
-    local destination_path="$2"
-    local destination_directory
-    local destination_name
-    local restore_staging
-
-    destination_directory="$(/usr/bin/dirname "$destination_path")"
-    destination_name="$(/usr/bin/basename "$destination_path")"
-    /bin/mkdir -p "$destination_directory"
-    restore_staging="${destination_directory}/.${destination_name}.nemessixpaste-restore-${$}-${RANDOM}"
-    /bin/rm -rf "$restore_staging"
-    if ! /usr/bin/ditto "$snapshot_path" "$restore_staging"; then
-        /bin/rm -rf "$restore_staging"
-        return 1
-    fi
-    if ! /bin/mv -f "$restore_staging" "$destination_path"; then
-        /bin/rm -rf "$restore_staging"
-        return 1
-    fi
-}
-
-preserve_legacy_launch_agent_files() {
-    runtime_state_backup_dir="${staging_dir}/runtime-state"
-    /bin/mkdir -p "$runtime_state_backup_dir"
-
-    legacy_launch_agent_existed=false
-    legacy_disabled_launch_agent_existed=false
-    if path_exists "$LEGACY_LAUNCH_AGENT"; then
-        copy_path_preserving_metadata \
-            "$LEGACY_LAUNCH_AGENT" \
-            "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist"
-        legacy_launch_agent_existed=true
-    fi
-    if path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
-        copy_path_preserving_metadata \
-            "$LEGACY_DISABLED_LAUNCH_AGENT" \
-            "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")"
-        legacy_disabled_launch_agent_existed=true
-    fi
-    launch_agent_state_preserved=true
-}
-
-restore_preserved_legacy_launch_agent_files() {
-    local restore_failed=false
-
-    [[ "$launch_agent_state_preserved" == true ]] || return 0
-    if [[ "$legacy_launch_agent_existed" == true ]]; then
-        if ! atomic_restore_path \
-            "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist" \
-            "$LEGACY_LAUNCH_AGENT"; then
-            echo "Failed to restore ${LEGACY_LAUNCH_AGENT}." >&2
-            restore_failed=true
-        fi
-    fi
-    if [[ "$legacy_disabled_launch_agent_existed" == true ]]; then
-        if ! atomic_restore_path \
-            "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")" \
-            "$LEGACY_DISABLED_LAUNCH_AGENT"; then
-            echo "Failed to restore ${LEGACY_DISABLED_LAUNCH_AGENT}." >&2
-            restore_failed=true
-        fi
-    fi
-
-    if [[ "$restore_failed" == true ]]; then
-        return 1
-    fi
-    launch_agent_state_preserved=false
-}
-
-require_atomic_move_supported() {
-    local source_path="$1"
-    local destination_directory="$2"
-    local source_device
-    local destination_device
-
-    source_device="$(/usr/bin/stat -f '%d' "$source_path")"
-    destination_device="$(/usr/bin/stat -f '%d' "$destination_directory")"
-    if [[ "$source_device" != "$destination_device" ]]; then
-        echo "Refusing a non-atomic legacy LaunchAgent move across filesystems: ${source_path}" >&2
-        return 1
-    fi
-}
-
-relocate_launch_agent_files() {
-    local active_source="$1"
-    local disabled_source="$2"
-    local backup_directory="$3"
-    local active_destination="${backup_directory}/active/$(/usr/bin/basename "$active_source")"
-    local disabled_destination="${backup_directory}/preexisting-disabled/$(/usr/bin/basename "$disabled_source")"
-
-    /bin/mkdir -p \
-        "$(/usr/bin/dirname "$active_destination")" \
-        "$(/usr/bin/dirname "$disabled_destination")"
-    if path_exists "$active_source"; then
-        require_atomic_move_supported "$active_source" "$backup_directory"
-        /bin/mv "$active_source" "$active_destination"
-    fi
-    if path_exists "$disabled_source"; then
-        require_atomic_move_supported "$disabled_source" "$backup_directory"
-        /bin/mv "$disabled_source" "$disabled_destination"
-    fi
-}
-
-retire_legacy_launch_agent_files() {
-    local backup_template
-
-    if [[ "$legacy_launch_agent_existed" != true && "$legacy_disabled_launch_agent_existed" != true ]]; then
-        return 0
-    fi
-
-    # Refuse to silently consume or lose a launch file that appeared/disappeared
-    # while the application bundle was being replaced.
-    if [[ "$legacy_launch_agent_existed" == true ]]; then
-        if ! path_exists "$LEGACY_LAUNCH_AGENT"; then
-            echo "Legacy LaunchAgent disappeared during installation: ${LEGACY_LAUNCH_AGENT}" >&2
-            return 1
-        fi
-    elif path_exists "$LEGACY_LAUNCH_AGENT"; then
-        echo "Legacy LaunchAgent appeared during installation: ${LEGACY_LAUNCH_AGENT}" >&2
-        return 1
-    fi
-    if [[ "$legacy_disabled_launch_agent_existed" == true ]]; then
-        if ! path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
-            echo "Disabled legacy LaunchAgent disappeared during installation: ${LEGACY_DISABLED_LAUNCH_AGENT}" >&2
-            return 1
-        fi
-    elif path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
-        echo "Disabled legacy LaunchAgent appeared during installation: ${LEGACY_DISABLED_LAUNCH_AGENT}" >&2
-        return 1
-    fi
-
-    /bin/mkdir -p "$LEGACY_LAUNCH_AGENT_BACKUP_ROOT"
-    backup_template="${LEGACY_LAUNCH_AGENT_BACKUP_ROOT}/retired-$(/bin/date -u '+%Y%m%dT%H%M%SZ').XXXXXX"
-    legacy_launch_agent_backup_dir="$(/usr/bin/mktemp -d "$backup_template")"
-    relocate_launch_agent_files \
-        "$LEGACY_LAUNCH_AGENT" \
-        "$LEGACY_DISABLED_LAUNCH_AGENT" \
-        "$legacy_launch_agent_backup_dir"
-
-    if path_exists "$LEGACY_LAUNCH_AGENT" || path_exists "$LEGACY_DISABLED_LAUNCH_AGENT"; then
-        echo "A legacy LaunchAgent remained in a launchd-visible location." >&2
-        return 1
-    fi
-    if [[ "$legacy_launch_agent_existed" == true ]] && ! /usr/bin/cmp -s \
-        "${runtime_state_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist" \
-        "${legacy_launch_agent_backup_dir}/active/${LEGACY_BUNDLE_ID}.plist"; then
-        echo "Retired legacy LaunchAgent does not match its pre-install snapshot." >&2
-        return 1
-    fi
-    if [[ "$legacy_disabled_launch_agent_existed" == true ]] && ! /usr/bin/cmp -s \
-        "${runtime_state_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")" \
-        "${legacy_launch_agent_backup_dir}/preexisting-disabled/$(/usr/bin/basename "$LEGACY_DISABLED_LAUNCH_AGENT")"; then
-        echo "Retired disabled LaunchAgent does not match its pre-install snapshot." >&2
-        return 1
-    fi
-}
-
-run_launch_agent_transaction_self_test() {
-    local test_root="${staging_dir}/launch-agent-transaction-self-test"
-    local active_path="${test_root}/Library/LaunchAgents/${LEGACY_BUNDLE_ID}.plist"
-    local disabled_path="${test_root}/Library/LaunchAgents.disabled/${LEGACY_BUNDLE_ID}.plist.disabled-by-nemessixpaste"
-    local snapshot_active="${test_root}/snapshots/active.plist"
-    local snapshot_disabled="${test_root}/snapshots/disabled.plist"
-    local retired_path="${test_root}/Library/Application Support/installer-backup/retired-test"
-
-    /bin/mkdir -p \
-        "$(/usr/bin/dirname "$active_path")" \
-        "$(/usr/bin/dirname "$disabled_path")"
-    /usr/bin/printf 'active launch agent\n' >"$active_path"
-    /usr/bin/printf 'preexisting disabled launch agent\n' >"$disabled_path"
-    copy_path_preserving_metadata "$active_path" "$snapshot_active"
-    copy_path_preserving_metadata "$disabled_path" "$snapshot_disabled"
-
-    relocate_launch_agent_files "$active_path" "$disabled_path" "$retired_path"
-    ! path_exists "$active_path"
-    ! path_exists "$disabled_path"
-    /usr/bin/cmp -s "$snapshot_active" "${retired_path}/active/$(/usr/bin/basename "$active_path")"
-    /usr/bin/cmp -s "$snapshot_disabled" "${retired_path}/preexisting-disabled/$(/usr/bin/basename "$disabled_path")"
-
-    atomic_restore_path "$snapshot_active" "$active_path"
-    atomic_restore_path "$snapshot_disabled" "$disabled_path"
-    /usr/bin/cmp -s "$snapshot_active" "$active_path"
-    /usr/bin/cmp -s "$snapshot_disabled" "$disabled_path"
-    /bin/rm -rf "$test_root"
 }
 
 rollback_replacement_bundle() {
@@ -334,7 +122,6 @@ cleanup() {
         # exits the installer readiness gate. Stop only the exact executable
         # inside the target bundle before replacing that bundle on disk.
         bootout_launch_agent "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
-        bootout_launch_agent "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT"
         if ! stop_bundle_process "$APP_NAME" "$TARGET_APP"; then
             echo "Failed to stop the interrupted replacement at ${TARGET_APP}." >&2
             rollback_failed=true
@@ -354,9 +141,6 @@ cleanup() {
         fi
     fi
     if [[ "$runtime_prepared" == true && "$install_verified" != true ]]; then
-        if ! restore_preserved_legacy_launch_agent_files; then
-            rollback_failed=true
-        fi
         if [[ "$safe_to_restore_runtime" == true && "$had_existing_target" == true && -d "$TARGET_APP" && -x "$LSREGISTER" ]]; then
             if ! "$LSREGISTER" -f "$TARGET_APP" >/dev/null 2>&1; then
                 echo "Failed to restore LaunchServices registration for ${TARGET_APP}." >&2
@@ -370,13 +154,6 @@ cleanup() {
         else
             echo "Skipped restoring launchd/running state because the application bundle could not be safely restored." >&2
             rollback_failed=true
-        fi
-    fi
-    if [[ -n "$legacy_launch_agent_backup_dir" && -d "$legacy_launch_agent_backup_dir" && "$install_verified" != true ]]; then
-        if [[ "$rollback_failed" == true ]]; then
-            echo "Retained interrupted legacy LaunchAgent backup at ${legacy_launch_agent_backup_dir}." >&2
-        else
-            /bin/rm -rf "$legacy_launch_agent_backup_dir"
         fi
     fi
     if [[ "$install_verified" == true && "$had_existing_target" == true && \
@@ -1049,8 +826,6 @@ read_auto_start_preference() {
         :
     elif [[ -f "$CURRENT_APP_CONFIG" ]]; then
         config_path="$CURRENT_APP_CONFIG"
-    elif [[ -f "$LEGACY_APP_CONFIG" ]]; then
-        config_path="$LEGACY_APP_CONFIG"
     else
         /usr/bin/printf 'unknown\n'
         return 0
@@ -1279,16 +1054,11 @@ verify_launched_bundle_readiness() {
 restore_previous_runtime_state() {
     local restore_failed=false
     local current_agent_loaded=false
-    local legacy_agent_loaded=false
     local restore_mode
 
     bootstrap_launch_agent_if_needed "$current_agent_was_loaded" "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT" || restore_failed=true
-    bootstrap_launch_agent_if_needed "$legacy_agent_was_loaded" "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT" || restore_failed=true
     is_launch_agent_loaded "$BUNDLE_ID" && current_agent_loaded=true
-    is_launch_agent_loaded "$LEGACY_BUNDLE_ID" && legacy_agent_loaded=true
 
-    # A single user-data lock means these apps should not both have been live.
-    # Prefer restoring the current branded app if an unusual state says both.
     if [[ "$current_was_running" == true && -d "$TARGET_APP" ]]; then
         restore_mode="$(select_restore_running_mode true "$current_agent_loaded")"
         if [[ "$restore_mode" == open ]] && ! /usr/bin/open "$TARGET_APP" 2>/dev/null; then
@@ -1296,15 +1066,6 @@ restore_previous_runtime_state() {
             restore_failed=true
         elif ! wait_for_bundle_process "$APP_NAME" "$TARGET_APP"; then
             echo "${TARGET_APP} did not return to its previous running state during rollback." >&2
-            restore_failed=true
-        fi
-    elif [[ "$legacy_was_running" == true && -d "$LEGACY_APP" ]]; then
-        restore_mode="$(select_restore_running_mode true "$legacy_agent_loaded")"
-        if [[ "$restore_mode" == open ]] && ! /usr/bin/open "$LEGACY_APP" 2>/dev/null; then
-            echo "Failed to relaunch ${LEGACY_APP} during rollback." >&2
-            restore_failed=true
-        elif ! wait_for_bundle_process "$LEGACY_APP_NAME" "$LEGACY_APP"; then
-            echo "${LEGACY_APP} did not return to its previous running state during rollback." >&2
             restore_failed=true
         fi
     fi
@@ -1387,48 +1148,27 @@ PY
 }
 
 prepare_running_state() {
-    local app_support
-    local app_lock
-
-    # Snapshot both the launchd-visible legacy plist and any preexisting
-    # disabled copy before changing launchd, a running process, or /Applications.
-    preserve_legacy_launch_agent_files
+    local app_lock="${CURRENT_APP_SUPPORT}/app.lock"
 
     current_agent_was_loaded=false
-    legacy_agent_was_loaded=false
     current_was_running=false
-    legacy_was_running=false
     is_launch_agent_loaded "$BUNDLE_ID" && current_agent_was_loaded=true
-    is_launch_agent_loaded "$LEGACY_BUNDLE_ID" && legacy_agent_was_loaded=true
     is_bundle_process_running "$APP_NAME" "$TARGET_APP" && current_was_running=true
-    is_bundle_process_running "$LEGACY_APP_NAME" "$LEGACY_APP" && legacy_was_running=true
     runtime_prepared=true
 
-    # Boot out both labels first so launchd cannot race the exact-process stop
-    # and reacquire the data directory's shared lock during installation.
+    # Boot out the NemessixPaste LaunchAgent first so launchd cannot race the
+    # exact-process stop and reacquire the data directory's lock during install.
     bootout_launch_agent "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
-    bootout_launch_agent "$LEGACY_BUNDLE_ID" "$LEGACY_LAUNCH_AGENT"
-    if is_launch_agent_loaded "$BUNDLE_ID" || is_launch_agent_loaded "$LEGACY_BUNDLE_ID"; then
-        echo "A clipboard LaunchAgent remained loaded; refusing a racy installation." >&2
+    if is_launch_agent_loaded "$BUNDLE_ID"; then
+        echo "The NemessixPaste LaunchAgent remained loaded; refusing a racy installation." >&2
         exit 1
     fi
     stop_bundle_process "$APP_NAME" "$TARGET_APP"
-    stop_bundle_process "$LEGACY_APP_NAME" "$LEGACY_APP"
 
-    # The first renamed launch migrates the complete legacy directory. Check
-    # both sides of that migration without deleting either data directory.
-    for app_support in "$LEGACY_APP_SUPPORT" "$CURRENT_APP_SUPPORT"; do
-        app_lock="${app_support}/app.lock"
-        if [[ -f "$app_lock" ]]; then
-            verify_data_lock_available "$app_lock"
-        fi
-        /bin/rm -f "${app_support}/crosspaste.pid" "${app_support}/nemessixpaste.pid"
-    done
-
-    # Keep legacy launch files until the renamed app has actually launched,
-    # unlocked the migrated Keychain identity, and passed data verification.
-    # The explicit post-verification cleanup removes them; retaining them here
-    # makes any install-time rollback complete.
+    if [[ -f "$app_lock" ]]; then
+        verify_data_lock_available "$app_lock"
+    fi
+    /bin/rm -f "${CURRENT_APP_SUPPORT}/nemessixpaste.pid"
 }
 
 if [[ "$build" == true ]]; then
@@ -1479,13 +1219,11 @@ extract_entitlements "$staged_app" "$packaged_entitlements"
 verify_signed_app "$staged_app" "$packaged_entitlements"
 
 if [[ "$verify_only" == true ]]; then
-    run_launch_agent_transaction_self_test
     run_launch_agent_lifecycle_self_test
     run_precommit_rollback_self_test
     run_launch_services_parser_self_test
     run_rollback_storage_self_test
     echo "Verified isolated ${APP_NAME} staging bundle (no installed app was changed)."
-    echo "Verified isolated legacy LaunchAgent relocation and rollback."
     echo "Verified isolated LaunchAgent lifecycle decisions."
     echo "Verified isolated pre-commit application replacement rollback."
     echo "Verified isolated LaunchServices registration parser and target invariants."
@@ -1516,12 +1254,6 @@ fi
 verify_bundle_metadata "$TARGET_APP"
 verify_signed_app "$TARGET_APP" "$packaged_entitlements"
 
-# Only after the replacement bundle has passed metadata and signature
-# verification, atomically retire every legacy LaunchAgent copy to a unique,
-# non-launchd-scanned backup generation. The EXIT trap restores the exact
-# original paths and loaded/running state if any later transaction step fails.
-retire_legacy_launch_agent_files
-
 if [[ -x "$LSREGISTER" ]]; then
     target_registration_attempted=true
     if ! "$LSREGISTER" -f "$TARGET_APP"; then
@@ -1545,14 +1277,11 @@ launch_mode="$(
 )"
 if [[ "$launch_mode" == bootstrap ]]; then
     if is_launch_agent_loaded "$BUNDLE_ID" ||
-        is_bundle_process_running "$APP_NAME" "$TARGET_APP" ||
-        is_bundle_process_running "$LEGACY_APP_NAME" "$LEGACY_APP"; then
+        is_bundle_process_running "$APP_NAME" "$TARGET_APP"; then
         echo "NemessixPaste restarted concurrently; refusing to bootstrap a second instance." >&2
         exit 1
     fi
-    for app_support in "$LEGACY_APP_SUPPORT" "$CURRENT_APP_SUPPORT"; do
-        [[ ! -f "${app_support}/app.lock" ]] || verify_data_lock_available "${app_support}/app.lock"
-    done
+    [[ ! -f "${CURRENT_APP_SUPPORT}/app.lock" ]] || verify_data_lock_available "${CURRENT_APP_SUPPORT}/app.lock"
     bootstrap_launch_agent_if_needed true "$BUNDLE_ID" "$CURRENT_LAUNCH_AGENT"
     verify_launched_bundle_readiness "$APP_NAME" "$TARGET_APP"
 elif [[ "$launch_mode" == open ]]; then
@@ -1608,7 +1337,4 @@ backup_app=""
 echo "Installed ${TARGET_APP}"
 if [[ -f "$ROLLBACK_ARCHIVE" ]]; then
     echo "Retained one previous build for rollback at ${ROLLBACK_ARCHIVE}"
-fi
-if [[ -n "$legacy_launch_agent_backup_dir" && -d "$legacy_launch_agent_backup_dir" ]]; then
-    echo "Retired legacy LaunchAgent files to ${legacy_launch_agent_backup_dir}"
 fi

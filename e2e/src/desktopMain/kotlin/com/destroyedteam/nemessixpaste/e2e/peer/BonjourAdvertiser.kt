@@ -25,12 +25,12 @@ class BonjourAdvertiser(
     // When set, advertise on exactly these (address, prefixLength) pairs instead of the
     // auto-enumerated LAN interfaces. Needed to advertise an address the target can
     // subnet-match when the peer's real interface is filtered out by enumerateLanInet4()
-    // (e.g. a Parallels host-only vnic when testing a VM target over host-only networking).
+    // (e.g. a virtual host-only interface when testing a VM target over host-only networking).
     private val overrideAddresses: List<Pair<Inet4Address, Short>>? = null,
 ) {
 
     companion object {
-        const val SERVICE_TYPE: String = "_crosspasteService._tcp.local."
+        const val SERVICE_TYPE: String = "_nemessixpasteService._tcp.local."
 
         // No real server is bound; this is a marker port baked into the announcement.
         const val ADVERTISED_PORT: Int = 13139
@@ -59,7 +59,7 @@ class BonjourAdvertiser(
                 val info =
                     ServiceInfo.create(
                         SERVICE_TYPE,
-                        "crosspaste@${appInfo.appInstanceId}@${addr.hostAddress.replace(".", "_")}",
+                        "nemessixpaste@${appInfo.appInstanceId}@${addr.hostAddress.replace(".", "_")}",
                         advertisedPort,
                         0,
                         0,

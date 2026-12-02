@@ -3,15 +3,10 @@ package com.destroyedteam.nemessixpaste.path
 import com.destroyedteam.nemessixpaste.config.DevConfig
 import com.destroyedteam.nemessixpaste.path.LinuxAppPathProvider.Companion.LOCAL
 import com.destroyedteam.nemessixpaste.path.LinuxAppPathProvider.Companion.SHARE
-import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider.Companion.LEGACY_UPSTREAM_DIR_NAME
 import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider.Companion.USER_DATA_DIR_NAME
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.utils.getAppEnvUtils
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
-import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okio.Path
 import okio.Path.Companion.toOkioPath
 import okio.Path.Companion.toPath
@@ -68,10 +63,7 @@ class WindowsPlatformUserDataPathProvider : PlatformUserDataPathProvider {
     private val userHome: Path = systemProperty.get("user.home").toPath(normalize = true)
 
     override fun getUserDefaultStoragePath(): Path =
-        resolveNemessixPasteUserDataDirectory(
-            destination = userHome.resolve(USER_DATA_DIR_NAME),
-            legacyCandidates = listOf(userHome.resolve(LEGACY_UPSTREAM_DIR_NAME)),
-        )
+        ensureNemessixPasteUserDataDirectory(userHome.resolve(USER_DATA_DIR_NAME))
 }
 
 class MacosPlatformUserDataPathProvider : PlatformUserDataPathProvider {
@@ -85,59 +77,18 @@ class MacosPlatformUserDataPathProvider : PlatformUserDataPathProvider {
             userHome
                 .resolve("Library")
                 .resolve("Application Support")
-        return resolveNemessixPasteUserDataDirectory(
-            destination = appSupportRoot.resolve("NemessixPaste"),
-            legacyCandidates = listOf(appSupportRoot.resolve("CrossPaste")),
-        )
+        return ensureNemessixPasteUserDataDirectory(appSupportRoot.resolve("NemessixPaste"))
     }
 }
 
 class LinuxPlatformUserDataPathProvider : PlatformUserDataPathProvider {
 
-    private val logger = KotlinLogging.logger {}
-
-    private val migrateLock = Mutex()
-
-    @Volatile private var migrationChecked = false
-
     private val systemProperty = getSystemProperty()
 
     private val userHome: Path = systemProperty.get("user.home").toPath(normalize = true)
 
-    override fun getUserDefaultStoragePath(): Path {
-        // Migrate the current upstream location and the historic shard typo without
-        // overwriting a NemessixPaste directory that has already been initialized.
-        val oldPath = userHome.resolve(LOCAL).resolve("shard").resolve(LEGACY_UPSTREAM_DIR_NAME)
-        val legacyPath = userHome.resolve(LOCAL).resolve(SHARE).resolve(LEGACY_UPSTREAM_DIR_NAME)
-        val newPath = userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME)
-
-        if (!migrationChecked) {
-            runBlockingMigrationOnce(listOf(legacyPath, oldPath), newPath)
-        }
-
-        return newPath
-    }
-
-    private fun runBlockingMigrationOnce(
-        oldPaths: List<Path>,
-        newPath: Path,
-    ) {
-        // double-check locking
-        if (migrationChecked) return
-
-        runBlocking {
-            migrateLock.withLock {
-                if (migrationChecked) return@withLock
-
-                runCatching {
-                    resolveNemessixPasteUserDataDirectory(newPath, oldPaths)
-                }.onFailure { e ->
-                    logger.error(e) { "Error migrating legacy user data to $newPath" }
-                    throw e
-                }
-
-                migrationChecked = true
-            }
-        }
-    }
+    override fun getUserDefaultStoragePath(): Path =
+        ensureNemessixPasteUserDataDirectory(
+            userHome.resolve(LOCAL).resolve(SHARE).resolve(USER_DATA_DIR_NAME),
+        )
 }

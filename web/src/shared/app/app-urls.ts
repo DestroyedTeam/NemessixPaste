@@ -14,8 +14,8 @@ interface AppUrlConfig {
 
 export const AppUrls: AppUrlConfig = {
   homeUrl: "https://github.com/DestroyedTeam/NemessixPaste",
-  // The private fork has neither a localized website nor published release assets.
-  // Keep both nullable so callers cannot invent an upstream or broken download URL.
+  // Keep localizedWebBaseUrl and downloadUrl nullable until a dedicated website
+  // or direct download URL is configured, so callers fall back to homeUrl cleanly.
   localizedWebBaseUrl: null,
   downloadUrl: null,
   changeLogUrl: "https://github.com/DestroyedTeam/NemessixPaste/blob/main/CHANGELOG.md",
