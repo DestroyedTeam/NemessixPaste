@@ -96,22 +96,23 @@ class LinuxDebFinalizeTest(unittest.TestCase):
             finally:
                 os.umask(old_umask)
 
-            for dir_rel in (
-                "DEBIAN",
-                "usr",
-                "usr/bin",
-                "usr/share",
-                "usr/share/applications",
-                "usr/share/icons/hicolor/512x512/apps",
-                "usr/share/pixmaps",
-            ):
-                self.assertEqual(0o755, stat.S_IMODE((root / dir_rel).stat().st_mode), dir_rel)
+            if os.name != "nt":
+                for dir_rel in (
+                    "DEBIAN",
+                    "usr",
+                    "usr/bin",
+                    "usr/share",
+                    "usr/share/applications",
+                    "usr/share/icons/hicolor/512x512/apps",
+                    "usr/share/pixmaps",
+                ):
+                    self.assertEqual(0o755, stat.S_IMODE((root / dir_rel).stat().st_mode), dir_rel)
 
-            self.assertEqual(0o755, stat.S_IMODE(cli.stat().st_mode))
-            self.assertEqual(0o755, stat.S_IMODE(helper.stat().st_mode))
+                self.assertEqual(0o755, stat.S_IMODE(cli.stat().st_mode))
+                self.assertEqual(0o755, stat.S_IMODE(helper.stat().st_mode))
             symlink = root / "usr/bin/nemessixpaste"
             self.assertTrue(symlink.is_symlink())
-            self.assertEqual(deb_finalize.CLI_ABS_PATH, os.readlink(symlink))
+            self.assertEqual(deb_finalize.CLI_ABS_PATH, os.readlink(symlink).replace("\\", "/"))
             self.assertFalse(stale_desktop.exists())
 
             desktop = root / f"usr/share/applications/{deb_finalize.DESKTOP_ID}.desktop"
@@ -130,9 +131,10 @@ class LinuxDebFinalizeTest(unittest.TestCase):
 
             self.assertFalse((root / "DEBIAN/prerm").exists())
             self.assertTrue((root / "DEBIAN/postinst").is_file())
-            self.assertEqual(0o755, stat.S_IMODE((root / "DEBIAN/postinst").stat().st_mode))
             self.assertTrue((root / "DEBIAN/postrm").is_file())
-            self.assertEqual(0o755, stat.S_IMODE((root / "DEBIAN/postrm").stat().st_mode))
+            if os.name != "nt":
+                self.assertEqual(0o755, stat.S_IMODE((root / "DEBIAN/postinst").stat().st_mode))
+                self.assertEqual(0o755, stat.S_IMODE((root / "DEBIAN/postrm").stat().st_mode))
 
             md5sums = (root / "DEBIAN/md5sums").read_text(encoding="utf-8")
             self.assertIn(f"usr/share/applications/{deb_finalize.DESKTOP_ID}.desktop", md5sums)
