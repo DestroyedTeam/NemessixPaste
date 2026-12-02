@@ -130,6 +130,10 @@ def _index_artifacts(artifacts_dir: Path) -> dict[str, Path]:
             continue
         if "crosspaste" in path.name.lower():
             raise ValueError(f"Unexpected legacy-branded release artifact: {path.name}")
+        # Per-platform Actions artifacts also carry identically named smoke diagnostics
+        # (`gui-smoke.json`, `headless-smoke.json`); only index target-scoped release files.
+        if not (path.name.startswith("NemessixPaste-") or path.name.startswith("SHA256SUMS-")):
+            continue
         existing = indexed.get(path.name)
         if existing is not None:
             if sha256_file(existing) != sha256_file(path):
