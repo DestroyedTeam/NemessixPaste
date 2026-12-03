@@ -2,6 +2,8 @@ package com.destroyedteam.nemessixpaste.paste.plugin.type
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.destroyedteam.nemessixpaste.core.nativecore.HtmlAssetSource
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.paste.MacosNativeTransferable
 import com.destroyedteam.nemessixpaste.paste.PasteCollector
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
@@ -23,7 +25,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.awt.datatransfer.DataFlavor
+import java.io.File
 import java.io.InputStream
+import java.util.Base64
 
 class DesktopHtmlTypePlugin(
     private val platform: Platform,
@@ -92,7 +96,11 @@ class DesktopHtmlTypePlugin(
                 null
             }
         if (raw != null || transferData is String) {
-            val html = raw?.toString(Charsets.UTF_8) ?: extractHtml(transferData as String)
+            val rawEnvelope = transferData as? String
+            val extractedHtml = raw?.toString(Charsets.UTF_8) ?: extractHtml(rawEnvelope!!)
+            val hydrated = hydrateVolatileLocalImages(extractedHtml, rawEnvelope)
+            val html = hydrated ?: extractedHtml
+            val effectiveRaw = if (hydrated != null) null else raw
             val background = HtmlColorUtils.getBackgroundColor(html) ?: Color.Transparent
             val update: (PasteItem) -> PasteItem = { pasteItem ->
                 createHtmlPasteItem(
@@ -103,16 +111,89 @@ class DesktopHtmlTypePlugin(
                             pasteItem.extraInfo,
                             update = {
                                 put(BACKGROUND, background.toArgb())
-                                if (raw != null && !raw.contentEquals(html.encodeToByteArray())) {
-                                    put(RAW_HTML_BASE64_V1, codecs.base64Encode(raw))
+                                if (effectiveRaw != null && !effectiveRaw.contentEquals(html.encodeToByteArray())) {
+                                    put(RAW_HTML_BASE64_V1, codecs.base64Encode(effectiveRaw))
                                 }
                             },
                         ),
-                    rawBytes = raw,
+                    rawBytes = effectiveRaw,
                 )
             }
             pasteCollector.updateCollectItem(itemIndex, this::class, update)
         }
+    }
+
+    /**
+     * Auto-hydrates volatile local `file://` or `CF_HTML` `SourceURL:`-relative `<img>` references
+     * (such as LibreOffice Writer temp PNGs that vanish on app exit) into inline `data:image/...;base64`
+     * URIs at capture time while strictly rejecting remote/UNC paths via `nemessix-core`.
+     * Returns `null` when no local images needed hydration so raw HTML bytes remain untouched.
+     */
+    internal fun hydrateVolatileLocalImages(
+        html: String,
+        rawCfHtmlEnvelope: String? = null,
+    ): String? {
+        if (!NemessixCoreBridge.isAvailable) return null
+        val scanInput =
+            if (rawCfHtmlEnvelope != null && rawCfHtmlEnvelope.contains("SourceURL:", ignoreCase = true)) {
+                rawCfHtmlEnvelope
+            } else {
+                html
+            }
+        if (!scanInput.contains("<img", ignoreCase = true)) return null
+        val assets =
+            NemessixCoreBridge
+                .extractHtmlAssets(scanInput)
+                .getOrNull()
+                ?.filter { it.source == HtmlAssetSource.LOCAL_FILE && !it.localPath.isNullOrBlank() }
+                .orEmpty()
+        if (assets.isEmpty()) return null
+
+        val srcToDataUri = LinkedHashMap<String, String>()
+        var totalBytes = 0L
+        val maxSingleBytes = 4L * 1024L * 1024L
+        val maxTotalBytes = 8L * 1024L * 1024L
+        val imgSrcRegex = Regex("""(?is)<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
+        val rawSrcValues =
+            imgSrcRegex
+                .findAll(html)
+                .mapNotNull { m ->
+                    m.groups[1]?.value ?: m.groups[2]?.value ?: m.groups[3]?.value
+                }.toList()
+
+        for (asset in assets) {
+            val localPath = asset.localPath ?: continue
+            val file = File(localPath)
+            if (!file.isFile || file.length() !in 1..maxSingleBytes) continue
+            if (totalBytes + file.length() > maxTotalBytes) continue
+            val ext = file.extension.lowercase()
+            val mime =
+                when (ext) {
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "gif" -> "image/gif"
+                    "webp" -> "image/webp"
+                    "bmp" -> "image/bmp"
+                    "svg" -> "image/svg+xml"
+                    else -> continue
+                }
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+            totalBytes += bytes.size
+            val dataUri = "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}"
+            val matchedSrc =
+                rawSrcValues.firstOrNull { candidate ->
+                    candidate.endsWith(file.name, ignoreCase = true) ||
+                        candidate.replace('\\', '/').endsWith(localPath.replace('\\', '/'), ignoreCase = true)
+                }
+            if (matchedSrc != null) {
+                srcToDataUri[matchedSrc] = dataUri
+            }
+        }
+        if (srcToDataUri.isEmpty()) return null
+        return NemessixCoreBridge
+            .rewriteHtmlInline(html, srcToDataUri, maxTotalBytes.toInt())
+            .getOrNull()
+            ?.takeIf { it != html }
     }
 
     override suspend fun buildTransferable(

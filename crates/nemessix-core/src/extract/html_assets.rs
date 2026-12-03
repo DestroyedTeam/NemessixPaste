@@ -125,19 +125,23 @@ fn from_hex(c: u8) -> Option<u8> {
 /// network hosts (`file://server/share/...`) to prevent SMB NTLM credential leaks!
 pub fn parse_safe_file_uri(uri: &str) -> Option<String> {
     let low = uri.to_ascii_lowercase();
-    if !low.starts_with("file://") {
-        return None;
-    }
-    let after = &uri[7..];
-    // Strip query / fragment
-    let clean = after.split(['?', '#']).next().unwrap_or("");
-    let raw_path = if let Some(rest) = clean.strip_prefix('/') {
-        // `file:///...` -> local path
-        format!("/{rest}")
-    } else if clean.to_ascii_lowercase().starts_with("localhost/") {
-        clean[9..].to_string()
+    let raw_path = if low.starts_with("file://") {
+        let after = &uri[7..];
+        let clean = after.split(['?', '#']).next().unwrap_or("");
+        if let Some(rest) = clean.strip_prefix('/') {
+            // `file:///...` -> local path
+            format!("/{rest}")
+        } else if clean.to_ascii_lowercase().starts_with("localhost/") {
+            clean[9..].to_string()
+        } else {
+            // Non-empty non-localhost authority (UNC/remote host) -> REJECT!
+            return None;
+        }
+    } else if low.starts_with("file:/") {
+        // RFC 8089 / Java URI local path with omitted empty authority (`file:/path/to/file`)
+        let after = &uri[5..];
+        after.split(['?', '#']).next().unwrap_or("").to_string()
     } else {
-        // Non-empty non-localhost authority (UNC/remote host) -> REJECT!
         return None;
     };
 
@@ -254,7 +258,7 @@ pub fn extract_html_assets(html: &str) -> Vec<HtmlExtractedAsset> {
                     anchor_text: None,
                 });
             }
-        } else if low.starts_with("file://") {
+        } else if low.starts_with("file://") || low.starts_with("file:/") {
             if let Some(local) = parse_safe_file_uri(src) {
                 let fname = sanitize_filename(&local, &format!("image-{idx}.png"));
                 out.push(HtmlExtractedAsset {
@@ -392,7 +396,7 @@ pub fn rewrite_html_for_web_inline(
                 }
             }
             let low = src.to_ascii_lowercase();
-            if low.starts_with("file://") || low.starts_with("blob:") {
+            if low.starts_with("file://") || low.starts_with("file:/") || low.starts_with("blob:") {
                 // Dead sandbox/session URI: remove broken `<img>` tag rather than pasting a red-X box.
                 return String::new();
             }

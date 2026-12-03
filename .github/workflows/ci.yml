@@ -43,6 +43,7 @@ jobs:
           filters: |
             app:
               - 'app/**'
+              - 'crates/**'
               - 'shared/**'
               - 'core/**'
               - 'gradle/**'
@@ -153,6 +154,24 @@ jobs:
             echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8 -Dkotlin.daemon.jvm.options=-Xmx4g"
             echo "org.gradle.parallel=true"
           } >> gradle.properties
+
+      - name: Set up Rust toolchain for nemessix-core
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust nemessix-core build artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/nemessix-core/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('crates/nemessix-core/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Test shared Rust core
+        working-directory: crates/nemessix-core
+        run: cargo test
 
       - name: Build common modules and desktop app
         run: ./gradlew :core:build :shared:build :app:build

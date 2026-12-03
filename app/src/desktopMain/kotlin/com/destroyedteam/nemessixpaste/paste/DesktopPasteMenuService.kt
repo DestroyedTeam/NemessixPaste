@@ -17,6 +17,11 @@ import com.destroyedteam.nemessixpaste.app.AppWindowManager
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.FileSelectionMode
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
+import com.destroyedteam.nemessixpaste.core.nativecore.CompositeContentSummary
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
+import com.destroyedteam.nemessixpaste.core.nativecore.PasteDeliveryMode
+import com.destroyedteam.nemessixpaste.core.nativecore.PastePlanRequest
+import com.destroyedteam.nemessixpaste.core.nativecore.TargetOs
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.db.paste.PasteTagDao
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
@@ -24,6 +29,8 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.image.OCRModule
 import com.destroyedteam.nemessixpaste.notification.MessageType
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.composite.CompositeClipboardService
+import com.destroyedteam.nemessixpaste.paste.composite.CompositeCollectorService
 import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
@@ -44,6 +51,7 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small
+import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -79,6 +87,9 @@ class DesktopPasteMenuService(
     private val macPasteDecisionController: MacShelfPasteDecisionController? = null,
     private val appFileChooser: AppFileChooser? = null,
     private val subItemExtractorService: SubItemExtractorService? = null,
+    private val compositeClipboardService: CompositeClipboardService? = null,
+    private val compositeCollectorService: CompositeCollectorService? = null,
+    private val selectedPasteDataProvider: (() -> List<PasteData>)? = null,
 ) : PasteMenuService {
 
     companion object {
@@ -89,6 +100,10 @@ class DesktopPasteMenuService(
 
     private val extractor: SubItemExtractorService by lazy {
         subItemExtractorService ?: SubItemExtractorService(userDataPathProvider)
+    }
+
+    private val compositeService: CompositeClipboardService by lazy {
+        compositeClipboardService ?: CompositeClipboardService(userDataPathProvider, extractor)
     }
 
     private val logger = KotlinLogging.logger {}
@@ -223,6 +238,34 @@ class DesktopPasteMenuService(
     }
 
     override fun quickPasteFromSearchWindow(pasteData: PasteData) {
+        val sequentialSteps = resolveSequentialP6StepsIfNeeded(pasteData)
+        if (sequentialSteps != null && sequentialSteps.size > 1) {
+            val action =
+                desktopAppWindowManager.createSearchPasteAction(sequentialSteps.size) { index, commit ->
+                    val stepItem = sequentialSteps[index]
+                    val transient =
+                        PasteData(
+                            id = -1L,
+                            appInstanceId = appInfo.appInstanceId,
+                            pasteAppearItem = stepItem,
+                            pasteCollection = PasteCollection(emptyList()),
+                            pasteType = stepItem.getPasteType().type,
+                            size = stepItem.size,
+                            hash = stepItem.hash,
+                            pasteState = PasteState.LOADED,
+                        )
+                    pasteboardService
+                        .tryWritePasteboard(
+                            pasteData = transient,
+                            localOnly = true,
+                            primary = true,
+                            commit = commit,
+                        ).getOrNull() != null
+                }
+            menuScope.launch { action() }
+            return
+        }
+
         val originalAction =
             desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
                 // Record the frozen item identity/type, never clipboard contents.
@@ -238,6 +281,162 @@ class DesktopPasteMenuService(
         val action =
             macPasteDecisionController?.createPasteAction(pasteData, originalAction = originalAction) ?: originalAction
         menuScope.launch { action() }
+    }
+
+    private fun resolveSequentialP6StepsIfNeeded(pasteData: PasteData): List<PasteItem>? {
+        if (!NemessixCoreBridge.isAvailable) return null
+        val isExplicitComposite =
+            pasteData
+                .getPasteAppearItems()
+                .any { it.extraInfo?.containsKey(CompositeClipboardService.COMPOSITE_DOCUMENT_V1) == true }
+        if (!isExplicitComposite) return null
+        val targetApp = (desktopAppWindowManager.getPrevAppName() as? StateFlow<String?>)?.value ?: return null
+        val platform = runCatching { getPlatformUtils().platform }.getOrNull() ?: return null
+        val targetOs =
+            when {
+                platform.isMacos() -> TargetOs.MACOS
+                platform.isWindows() -> TargetOs.WINDOWS
+                else -> TargetOs.LINUX
+            }
+        val steps = compositeService.buildSequentialSteps(pasteData)
+        if (steps.size <= 1) return null
+        val plan =
+            NemessixCoreBridge
+                .planPaste(
+                    PastePlanRequest(
+                        os = targetOs,
+                        appName = targetApp,
+                        content =
+                            CompositeContentSummary(
+                                hasText = steps.any { it.getPasteType().isText() },
+                                imageCount = steps.count { it.getPasteType().isImage() },
+                                fileCount = steps.count { it.getPasteType().isFile() },
+                                linkCount = 0,
+                                totalBlocks = steps.size,
+                            ),
+                    ),
+                ).getOrNull() ?: return null
+        return if (plan.deliveryMode == PasteDeliveryMode.SEQUENTIAL_STEPS) steps else null
+    }
+
+    fun mergeItemsIntoComposite(items: List<PasteData>) {
+        if (items.size < 2) return
+        menuScope.launch {
+            compositeService
+                .mergeIntoComposite(items, appInfo.appInstanceId)
+                .onSuccess { merged ->
+                    val newId = pasteDao.createPasteData(merged, PasteState.LOADED)
+                    if (newId > 0) {
+                        taskSubmitter.submit {
+                            addSyncTask(
+                                id = newId,
+                                fileSize = merged.size,
+                                appInstanceId = appInfo.appInstanceId,
+                            )
+                        }
+                    }
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_successful") },
+                        messageType = MessageType.Success,
+                    )
+                }.onFailure {
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_failed") },
+                        messageType = MessageType.Error,
+                    )
+                }
+        }
+    }
+
+    fun pasteAsLongImage(
+        pasteData: PasteData,
+        fromSearchWindow: Boolean,
+    ) {
+        menuScope.launch {
+            val imageItem = compositeService.buildLongImagePasteItem(pasteData).getOrNull()
+            if (imageItem == null) {
+                notificationManager.sendNotification(
+                    title = { it.getText("copy_failed") },
+                    messageType = MessageType.Error,
+                )
+                return@launch
+            }
+            val transient =
+                PasteData(
+                    id = -1L,
+                    appInstanceId = appInfo.appInstanceId,
+                    pasteAppearItem = imageItem,
+                    pasteCollection = PasteCollection(emptyList()),
+                    pasteType = PasteType.IMAGE_TYPE.type,
+                    size = imageItem.size,
+                    hash = imageItem.hash,
+                    pasteState = PasteState.LOADED,
+                )
+            val action =
+                if (fromSearchWindow) {
+                    desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                        pasteboardService
+                            .tryWritePasteboard(
+                                pasteData = transient,
+                                localOnly = true,
+                                primary = true,
+                                commit = commit,
+                            ).getOrNull() != null
+                    }
+                } else {
+                    desktopAppWindowManager.createMainPasteAction { commit ->
+                        pasteboardService
+                            .tryWritePasteboard(
+                                pasteData = transient,
+                                localOnly = true,
+                                primary = true,
+                                commit = commit,
+                            ).getOrNull() != null
+                    }
+                }
+            action()
+        }
+    }
+
+    fun toggleCollectorMode() {
+        compositeCollectorService?.toggle()
+    }
+
+    fun addItemToCollector(pasteData: PasteData) {
+        val collector = compositeCollectorService ?: return
+        if (!collector.state.value.active) {
+            collector.start()
+        }
+        collector.append(pasteData)
+    }
+
+    fun finishCollectorMode() {
+        val collector = compositeCollectorService ?: return
+        menuScope.launch {
+            collector
+                .finishAndMerge(appInfo.appInstanceId)
+                .onSuccess { merged ->
+                    val newId = pasteDao.createPasteData(merged, PasteState.LOADED)
+                    if (newId > 0) {
+                        taskSubmitter.submit {
+                            addSyncTask(
+                                id = newId,
+                                fileSize = merged.size,
+                                appInstanceId = appInfo.appInstanceId,
+                            )
+                        }
+                    }
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_successful") },
+                        messageType = MessageType.Success,
+                    )
+                }.onFailure {
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_failed") },
+                        messageType = MessageType.Error,
+                    )
+                }
+        }
     }
 
     fun fileMenuItemsProvider(
@@ -870,11 +1069,49 @@ class DesktopPasteMenuService(
                 PasteType.IMAGE_TYPE -> createImageMenuItems(pasteData)
                 PasteType.FILE_TYPE -> createFileTypeMenuItems(pasteData)
                 else -> createLoadingMenuItems(pasteData)
-            }
-        return if (pasteData.supportsPlainTextPaste()) {
-            items.toMutableList().apply { add(1, createPlainTextPasteMenuItem(pasteData, fromSearchWindow)) }
-        } else {
-            items
+            }.toMutableList()
+        if (pasteData.supportsPlainTextPaste()) {
+            items.add(1, createPlainTextPasteMenuItem(pasteData, fromSearchWindow))
         }
+        val insertIdx = if (pasteData.supportsPlainTextPaste()) 2 else 1
+        if (compositeClipboardService != null &&
+            (pasteData.getType().isHtml() || pasteData.getType().isRtf())
+        ) {
+            items.add(
+                insertIdx,
+                ContextMenuItem(copywriter.getText("paste_as_long_image")) {
+                    pasteAsLongImage(pasteData, fromSearchWindow)
+                },
+            )
+        }
+        val selected = selectedPasteDataProvider?.invoke().orEmpty()
+        if (fromSearchWindow && selected.size >= 2) {
+            items.add(
+                insertIdx,
+                ContextMenuItem("${copywriter.getText("merge_into_composite")} (${selected.size})") {
+                    mergeItemsIntoComposite(selected)
+                },
+            )
+        }
+        val collector = compositeCollectorService
+        if (collector != null) {
+            val state = collector.state.value
+            val label =
+                if (state.active) {
+                    "${copywriter.getText("collector_finish")} (${state.items.size})"
+                } else {
+                    copywriter.getText("collector_mode_start")
+                }
+            items.add(
+                ContextMenuItem(label) {
+                    if (state.active && state.items.isNotEmpty()) {
+                        finishCollectorMode()
+                    } else {
+                        addItemToCollector(pasteData)
+                    }
+                },
+            )
+        }
+        return items
     }
 }

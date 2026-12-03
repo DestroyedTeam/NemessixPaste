@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.composite.CompositeCollectorService
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
@@ -168,9 +169,12 @@ fun SidePasteboardContentView(
     isShiftPressed: Boolean,
 ) {
     val pasteMenuService = koinInject<DesktopPasteMenuService>()
+    val compositeCollector = koinInject<CompositeCollectorService>()
     val copywriter = koinInject<GlobalCopywriter>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
+
+    val collectorState by compositeCollector.state.collectAsState()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
@@ -542,6 +546,50 @@ fun SidePasteboardContentView(
                     ToStartView {
                         coroutineScope.launch {
                             searchListState.scrollToItemWithMotion(0, reducedMotion)
+                        }
+                    }
+                }
+
+                if (selectedIndexes.size >= 2 || collectorState.active) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (selectedIndexes.size >= 2) {
+                            val selectedItems = selectedIndexes.mapNotNull(searchResult::getOrNull)
+                            Button(
+                                onClick = { pasteMenuService.mergeItemsIntoComposite(selectedItems) },
+                                colors =
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = AppUIColors.searchPrimary,
+                                        contentColor = AppUIColors.searchOnPrimary,
+                                    ),
+                            ) {
+                                Text(
+                                    text = "${copywriter.getText("merge_into_composite")} (${selectedItems.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                        if (collectorState.active) {
+                            Button(
+                                onClick = { pasteMenuService.finishCollectorMode() },
+                                enabled = collectorState.items.isNotEmpty(),
+                                colors =
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = AppUIColors.searchPrimary,
+                                        contentColor = AppUIColors.searchOnPrimary,
+                                    ),
+                            ) {
+                                Text(
+                                    text = "${copywriter.getText("collector_finish")} (${collectorState.items.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
                     }
                 }
