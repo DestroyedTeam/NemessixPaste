@@ -43,7 +43,13 @@ interface NemessixCoreApi : Library {
     companion object {
         val INSTANCE: NemessixCoreApi? by lazy {
             runCatching {
-                Native.load("nemessix_core", NemessixCoreApi::class.java)
+                // Force UTF-8 marshaling for all C string arguments regardless of host ANSI codepage
+                // (e.g. Windows Cp1252 would otherwise corrupt CJK/non-ASCII JSON payloads into '????').
+                Native.load(
+                    "nemessix_core",
+                    NemessixCoreApi::class.java,
+                    mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
+                )
             }.getOrNull()
         }
     }

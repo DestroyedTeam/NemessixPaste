@@ -110,6 +110,8 @@ class NemessixCoreBridgeTest {
         val parsedXml = NemessixCoreBridge.parseImRichEdit(xml.toByteArray()).getOrThrow()
         assertEquals(ImXmlDialect.WE_CHAT, parsedXml.dialect)
         assertEquals(2, parsedXml.elements.size)
+        assertEquals(ImRichElement.Text("发张图"), parsedXml.elements[0])
+        assertEquals(ImRichElement.Image("C:\\Temp\\shot.png"), parsedXml.elements[1])
 
         // 5. P1-P6 Paste Profile planning (single image into Discord = P2 bitmap only, no file list!)
         val plan =
