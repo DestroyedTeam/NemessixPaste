@@ -5,6 +5,7 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
+import com.destroyedteam.nemessixpaste.platform.linux.LinuxClipboardTargetPolicy
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api
 import com.destroyedteam.nemessixpaste.platform.linux.api.X11ClipboardReader
 import com.destroyedteam.nemessixpaste.platform.linux.api.XFixes
@@ -45,12 +46,8 @@ class LinuxPasteboardService(
         // selection; native X11 owners typically answer the first probe.
         private const val CLIPBOARD_READY_TIMEOUT_MS = 2000L
 
-        private val PREFERRED_DIRECT_IMAGE_TARGETS =
-            listOf(
-                "image/png",
-                "image/jpeg",
-                "image/tiff",
-            )
+        internal val PREFERRED_DIRECT_IMAGE_TARGETS: List<String> =
+            LinuxClipboardTargetPolicy.CANONICAL_IMAGE_PRIORITY
 
         /**
          * Registers Linux clipboard MIME types missing from OpenJDK's default
@@ -70,6 +67,14 @@ class LinuxPasteboardService(
                 )
             }
         }
+
+        internal fun selectPreloadableImageTarget(targets: List<String>?): Pair<String, String>? {
+            if (targets.isNullOrEmpty()) return null
+            return LinuxClipboardTargetPolicy.selectPreferredImageAtom(targets)
+        }
+
+        internal fun isPureImageSelection(targets: List<String>?): Boolean =
+            LinuxClipboardTargetPolicy.isPureImageSelection(targets)
     }
 
     override val logger: KLogger = KotlinLogging.logger {}
@@ -186,18 +191,26 @@ class LinuxPasteboardService(
         // ("Owner failed to convert data") for hundreds of ms after the notify,
         // so probe TARGETS directly and start the read only once the owner
         // actually answers. Returning the advertised TARGETS also lets us
-        // pre-read image payloads via bounded ICCCM INCR BEFORE OpenJDK's AWT
-        // XSelection touches the clipboard owner (OpenJDK truncates at 4 MB or
-        // throws "INCR data is missed." and can wedge single-transfer owners).
-        val targets = X11ClipboardReader.awaitClipboardTargets(CLIPBOARD_READY_TIMEOUT_MS)
-        if (targets == null) {
+        // enforce our strict MIME allowlist and pre-read ONLY ONE canonical
+        // image payload via bounded ICCCM INCR BEFORE OpenJDK's AWT XSelection
+        // touches the clipboard owner (OpenJDK truncates at 4 MB or throws
+        // "INCR data is missed." and can wedge single-transfer owners).
+        val rawTargets = X11ClipboardReader.awaitClipboardTargets(CLIPBOARD_READY_TIMEOUT_MS)
+        if (rawTargets == null) {
             logger.warn {
                 "Clipboard owner not ready within ${CLIPBOARD_READY_TIMEOUT_MS}ms, reading anyway"
             }
         }
+        val allowedTargets = rawTargets?.let(LinuxClipboardTargetPolicy::filterAllowedTargets)
+        if (rawTargets != null && rawTargets.isNotEmpty() && allowedTargets.isNullOrEmpty()) {
+            logger.debug {
+                "Ignoring clipboard selection containing only unsupported/ephemeral targets: $rawTargets"
+            }
+            return
+        }
 
-        val preloadedImages = preloadNativeImageTarget(targets)
-        if (preloadedImages.isNotEmpty() && isPureImageSelection(targets)) {
+        val preloadedImages = preloadNativeImageTarget(allowedTargets)
+        if (preloadedImages.isNotEmpty() && isPureImageSelection(allowedTargets)) {
             val (mimeType, bytes) = preloadedImages.entries.first()
             val direct = LinuxDirectBytesTransferable(mimeType, bytes)
             ownerTransferable = direct
@@ -244,36 +257,9 @@ class LinuxPasteboardService(
     }
 
     private fun preloadNativeImageTarget(targets: List<String>?): Map<String, ByteArray> {
-        if (targets.isNullOrEmpty()) return emptyMap()
-        val normalized = targets.map { it.lowercase() }
-        // Never pre-read raw image icons when a file manager copied file URIs.
-        if ("text/uri-list" in normalized || "x-special/gnome-copied-files" in normalized) {
-            return emptyMap()
-        }
-        val preferred =
-            PREFERRED_DIRECT_IMAGE_TARGETS.firstOrNull { candidate -> candidate in normalized }
-                ?: return emptyMap()
-        val exactTarget = targets.first { it.equals(preferred, ignoreCase = true) }
+        val (canonicalMime, exactTarget) = selectPreloadableImageTarget(targets) ?: return emptyMap()
         val bytes = X11ClipboardReader.readClipboardTarget(exactTarget) ?: return emptyMap()
-        return mapOf(preferred to bytes)
-    }
-
-    private fun isPureImageSelection(targets: List<String>?): Boolean {
-        if (targets.isNullOrEmpty()) return false
-        return targets.none { raw ->
-            val lower = raw.lowercase()
-            lower == "text/uri-list" ||
-                lower == "x-special/gnome-copied-files" ||
-                lower == "utf8_string" ||
-                lower == "string" ||
-                lower == "compound_text" ||
-                lower == "text" ||
-                lower.startsWith("text/plain") ||
-                lower.startsWith("text/html") ||
-                lower.startsWith("text/rtf") ||
-                lower.startsWith("application/rtf") ||
-                lower.startsWith("application/x-java-file-list")
-        }
+        return mapOf(canonicalMime to bytes)
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.platform.linux.api
 
+import com.destroyedteam.nemessixpaste.platform.linux.LinuxClipboardTargetPolicy
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
@@ -157,6 +158,7 @@ object X11ClipboardReader {
                     logger.debug { "awaitClipboardTargets: CLIPBOARD has no owner" }
                     return null
                 }
+                drainSelectionNotifies(x11, display, window)
                 x11.XConvertSelection(display, clipboard, targets, property, window, NO_EVENT_TIMESTAMP)
                 x11.XFlush(display)
 
@@ -166,9 +168,11 @@ object X11ClipboardReader {
                 }
                 val notify =
                     waitForSelectionNotify(
-                        x11,
-                        display,
-                        window,
+                        x11 = x11,
+                        display = display,
+                        window = window,
+                        expectedSelection = clipboard,
+                        expectedTarget = targets,
                         timeoutMs = minOf(PROBE_NOTIFY_TIMEOUT_MS, remainingMs),
                     )
                 if (notify?.property != null && notify.property.toLong() != 0L) {
@@ -251,6 +255,10 @@ object X11ClipboardReader {
      * high-resolution screenshots.
      */
     fun readClipboardTarget(targetName: String): ByteArray? {
+        if (!LinuxClipboardTargetPolicy.isAllowedX11Target(targetName)) {
+            logger.debug { "readClipboardTarget('$targetName'): skipping disallowed/ephemeral target" }
+            return null
+        }
         val x11 = X11Api.INSTANCE
         val display = x11.XOpenDisplay(null)
         if (display == null) {
@@ -338,10 +346,18 @@ object X11ClipboardReader {
     ): List<String> {
         val targets = x11.XInternAtom(display, "TARGETS", false)
         val property = x11.XInternAtom(display, "NEMESSIXPASTE_TARGETS", false)
+        drainSelectionNotifies(x11, display, window)
         x11.XConvertSelection(display, clipboard, targets, property, window, NO_EVENT_TIMESTAMP)
         x11.XFlush(display)
 
-        val notify = waitForSelectionNotify(x11, display, window) ?: return emptyList()
+        val notify =
+            waitForSelectionNotify(
+                x11 = x11,
+                display = display,
+                window = window,
+                expectedSelection = clipboard,
+                expectedTarget = targets,
+            ) ?: return emptyList()
         if (notify.property == null || notify.property.toLong() == 0L) {
             logger.warn { "TARGETS request returned property=None" }
             return emptyList()
@@ -389,13 +405,14 @@ object X11ClipboardReader {
                     Integer.BYTES -> prop.value.getIntArray(0, count).map { it.toLong() }
                     else -> emptyList()
                 }
-            atomIds.mapNotNull { id ->
-                if (id == 0L) {
-                    null
-                } else {
-                    atomName(x11, display, X11.Atom(id))
-                }
-            }
+            atomIds
+                .mapNotNull { id ->
+                    if (id == 0L) {
+                        null
+                    } else {
+                        atomName(x11, display, X11.Atom(id))
+                    }
+                }.distinct()
         } finally {
             prop.value?.let { x11.XFree(it) }
             x11.XDeleteProperty(display, window, property)
@@ -413,10 +430,18 @@ object X11ClipboardReader {
         val target = x11.XInternAtom(display, targetName, false)
         val property = x11.XInternAtom(display, "NEMESSIXPASTE_CLIPBOARD", false)
 
+        drainSelectionNotifies(x11, display, window)
         x11.XConvertSelection(display, clipboard, target, property, window, NO_EVENT_TIMESTAMP)
         x11.XFlush(display)
 
-        val notify = waitForSelectionNotify(x11, display, window) ?: return null
+        val notify =
+            waitForSelectionNotify(
+                x11 = x11,
+                display = display,
+                window = window,
+                expectedSelection = clipboard,
+                expectedTarget = target,
+            ) ?: return null
         // property == None means the owner could not provide the target.
         if (notify.property == null || notify.property.toLong() == 0L) {
             logger.warn { "convertAndReadBytes('$targetName'): owner returned property=None" }
@@ -445,10 +470,31 @@ object X11ClipboardReader {
             }
         }.getOrNull()
 
+    internal fun isMatchingSelectionNotify(
+        eventSelection: Long?,
+        eventTarget: Long?,
+        expectedSelection: Long,
+        expectedTarget: Long,
+    ): Boolean = eventSelection == expectedSelection && eventTarget == expectedTarget
+
+    private fun drainSelectionNotifies(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+    ) {
+        val stale = X11.XEvent()
+        while (x11.XCheckTypedWindowEvent(display, window, X11.SelectionNotify, stale)) {
+            // Discard late SelectionNotify events from prior timed-out conversions
+            // so XWayland cannot bleed an earlier target's bytes into the next read.
+        }
+    }
+
     private fun waitForSelectionNotify(
         x11: X11Api,
         display: X11.Display,
         window: X11.Window,
+        expectedSelection: X11.Atom,
+        expectedTarget: X11.Atom,
         timeoutMs: Long = SELECTION_TIMEOUT_MS,
     ): X11.XSelectionEvent? {
         val event = X11.XEvent()
@@ -458,7 +504,22 @@ object X11ClipboardReader {
             if (x11.XCheckTypedWindowEvent(display, window, X11.SelectionNotify, event)) {
                 event.setType(X11.XSelectionEvent::class.java)
                 event.read()
-                return event.xselection
+                val selectionEvent = event.xselection
+                if (isMatchingSelectionNotify(
+                        eventSelection = selectionEvent.selection?.toLong(),
+                        eventTarget = selectionEvent.target?.toLong(),
+                        expectedSelection = expectedSelection.toLong(),
+                        expectedTarget = expectedTarget.toLong(),
+                    )
+                ) {
+                    return selectionEvent
+                }
+                logger.debug {
+                    "Discarding mismatched SelectionNotify: got selection=${selectionEvent.selection?.toLong()} " +
+                        "target=${selectionEvent.target?.toLong()}, expected selection=${expectedSelection.toLong()} " +
+                        "target=${expectedTarget.toLong()}"
+                }
+                continue
             }
             Thread.sleep(5L)
         }
