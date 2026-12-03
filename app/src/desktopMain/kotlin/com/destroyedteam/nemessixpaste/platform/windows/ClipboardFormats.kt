@@ -20,4 +20,11 @@ object ClipboardFormats {
     const val CF_ENHMETAFILE = 14 // Enhanced metafile
     const val CF_HDROP = 15 // File list
     const val CF_LOCALE = 16 // Locale setting
+    const val CF_DIBV5 = 17 // Device-independent bitmap v5
+
+    const val HTML_FORMAT_NAME = "HTML Format"
+    const val PNG_FORMAT_NAME = "PNG"
+    const val WECHAT_RICHEDIT_FORMAT_NAME = "WeChat_RichEdit_Format"
+    const val QQ_UNICODE_RICHEDIT_FORMAT_NAME = "QQ_Unicode_RichEdit_Format"
+    const val PREFERRED_DROPEFFECT_FORMAT_NAME = "Preferred DropEffect"
 }

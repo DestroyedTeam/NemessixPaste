@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.platform.windows
 
+import com.destroyedteam.nemessixpaste.core.nativecore.ImXmlDialect
 import com.destroyedteam.nemessixpaste.platform.windows.api.Kernel32
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
 import com.sun.jna.WString
@@ -9,7 +10,7 @@ import java.nio.charset.Charset
 
 object WindowClipboard {
 
-    private const val CF_HTML_NAME = "HTML Format"
+    private const val CF_HTML_NAME = ClipboardFormats.HTML_FORMAT_NAME
 
     private val logger = KotlinLogging.logger {}
 
@@ -28,7 +29,7 @@ object WindowClipboard {
         }
     }
 
-    /** Captures text formats before AWT can normalize their native CRLF representation. */
+    /** Captures text, lossless PNG, and Windows IM RichEdit formats before AWT normalization. */
     fun withFidelitySnapshot(delegate: Transferable): Transferable {
         if (!user32.OpenClipboard(null)) {
             logger.warn { "Failed to open clipboard for fidelity snapshot; using AWT data" }
@@ -40,10 +41,13 @@ object WindowClipboard {
                 // Never snapshot PNG when CF_HDROP is present so file thumbnails/icons are not
                 // mistaken for standalone clipboard images.
                 val hasFileDrop = user32.IsClipboardFormatAvailable(ClipboardFormats.CF_HDROP)
+                val imRichEdit = readImRichEdit()
                 WindowsClipboardRawFormats(
                     unicodeText = readUnicodeText(),
                     cfHtml = readCfHtml(),
                     pngBytes = if (hasFileDrop) null else readPng(),
+                    imRichEditBytes = imRichEdit?.second,
+                    imRichEditDialect = imRichEdit?.first,
                 )
             } finally {
                 user32.CloseClipboard()
@@ -70,9 +74,22 @@ object WindowClipboard {
         html: String?,
         ansiText: String?,
         pngBytes: ByteArray? = null,
+        imRichEdit: WindowsImRichEditPayload? = null,
     ) {
         val validPngBytes = pngBytes?.takeIf(::isValidPngPayload)
-        if (unicodeText == null && html == null && ansiText == null && validPngBytes == null) return
+        val validImRichEdit =
+            imRichEdit?.takeIf {
+                it.bytes.isNotEmpty() &&
+                    it.bytes.size <= WINDOWS_MAX_IM_RICHEDIT_BYTES
+            }
+        if (unicodeText == null &&
+            html == null &&
+            ansiText == null &&
+            validPngBytes == null &&
+            validImRichEdit == null
+        ) {
+            return
+        }
 
         val ownershipFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
         if (ownershipFormat == 0) {
@@ -91,6 +108,13 @@ object WindowClipboard {
             }
         if (validPngBytes != null && pngFormat == 0) {
             logger.error { "Failed to register $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME clipboard format" }
+        }
+        val imFormat =
+            validImRichEdit?.let {
+                user32.RegisterClipboardFormatW(WString(it.formatName))
+            }
+        if (validImRichEdit != null && imFormat == 0) {
+            logger.error { "Failed to register ${validImRichEdit.formatName} clipboard format" }
         }
         if (!user32.OpenClipboard(null)) {
             logger.error { "Failed to open clipboard to supplement fidelity formats" }
@@ -133,6 +157,11 @@ object WindowClipboard {
             if (validPngBytes != null && pngFormat != null && pngFormat != 0) {
                 if (!addClipboardData(pngFormat, validPngBytes)) {
                     logger.error { "Failed to add $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME format" }
+                }
+            }
+            if (validImRichEdit != null && imFormat != null && imFormat != 0) {
+                if (!addClipboardData(imFormat, validImRichEdit.bytes)) {
+                    logger.error { "Failed to add ${validImRichEdit.formatName} format" }
                 }
             }
             ansiText?.let { text ->
@@ -218,6 +247,22 @@ object WindowClipboard {
         val pngFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_PNG_CLIPBOARD_FORMAT_NAME))
         if (pngFormat == 0 || !user32.IsClipboardFormatAvailable(pngFormat)) return null
         return readClipboardData(pngFormat, WINDOWS_MAX_NATIVE_PNG_BYTES)?.takeIf(::isValidPngPayload)
+    }
+
+    private fun readImRichEdit(): Pair<ImXmlDialect, ByteArray>? {
+        val weChatFormat = user32.RegisterClipboardFormatW(WString(ClipboardFormats.WECHAT_RICHEDIT_FORMAT_NAME))
+        if (weChatFormat != 0 && user32.IsClipboardFormatAvailable(weChatFormat)) {
+            readClipboardData(weChatFormat, WINDOWS_MAX_IM_RICHEDIT_BYTES)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return ImXmlDialect.WE_CHAT to it }
+        }
+        val qqFormat = user32.RegisterClipboardFormatW(WString(ClipboardFormats.QQ_UNICODE_RICHEDIT_FORMAT_NAME))
+        if (qqFormat != 0 && user32.IsClipboardFormatAvailable(qqFormat)) {
+            readClipboardData(qqFormat, WINDOWS_MAX_IM_RICHEDIT_BYTES)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return ImXmlDialect.QQ to it }
+        }
+        return null
     }
 
     private fun readClipboardData(
