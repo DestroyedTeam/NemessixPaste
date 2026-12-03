@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -249,7 +251,11 @@ fun SidePasteboardContentView(
     // the window is hidden, so a show-keyed effect/remember inside this composable never observes
     // the hide/show transition and cannot reliably reset scroll on reopen.
     val searchListState = remember { LazyListState() }
+    val searchWindowDensity = LocalDensity.current
     pasteSelectionViewModel.searchListState = searchListState
+    SideEffect {
+        pasteSelectionViewModel.searchListDensity = searchWindowDensity
+    }
     ShelfPreviewPrefetch(searchResult, searchListState)
     val adapter = rememberScrollbarAdapter(scrollState = searchListState)
     var showScrollbar by remember { mutableStateOf(false) }

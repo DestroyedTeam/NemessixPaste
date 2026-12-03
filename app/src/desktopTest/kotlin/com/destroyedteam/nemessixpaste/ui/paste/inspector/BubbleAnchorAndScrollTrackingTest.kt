@@ -8,6 +8,7 @@ import com.destroyedteam.nemessixpaste.ui.computeBubbleAnchorLayout
 import com.destroyedteam.nemessixpaste.ui.computeCardCenterXInSearchWindow
 import com.destroyedteam.nemessixpaste.ui.estimateOffscreenCardCenterX
 import com.destroyedteam.nemessixpaste.ui.paste.side.computeOffscreenSelectionScrollDelta
+import com.destroyedteam.nemessixpaste.ui.resolveSearchListDensity
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -181,5 +182,42 @@ class BubbleAnchorAndScrollTrackingTest {
         val twoItems = computeAdaptiveBubbleSize(BubbleWindowTab.SUB_ITEMS, bigBangTextLength = 0, subItemCount = 2)
         val sixItems = computeAdaptiveBubbleSize(BubbleWindowTab.SUB_ITEMS, bigBangTextLength = 0, subItemCount = 6)
         assertTrue(twoItems.height < sixItems.height)
+    }
+
+    @Test
+    fun `mixed-DPI multi-monitor uses SearchWindow monitor density instead of primary display density`() {
+        val primaryDisplay200 = Density(2f)
+        val secondaryDisplay100 = Density(1f)
+        val secondaryDisplay150 = Density(1.5f)
+
+        // SearchWindow opened on a 100% secondary display while primary display is 200%:
+        // Card #5 offset = 928px, width = 218px, padding = 20px at 1.0x -> exact center 1057dp (NOT 528.5dp).
+        val resolved100 = resolveSearchListDensity(secondaryDisplay100, fallbackDensity = primaryDisplay200)
+        assertEquals(secondaryDisplay100, resolved100)
+        assertEquals(
+            1057.dp,
+            computeCardCenterXInSearchWindow(
+                itemOffsetPx = 928,
+                itemSizePx = 218,
+                beforeContentPaddingPx = 20,
+                density = resolved100,
+            ),
+        )
+
+        // SearchWindow opened on a 150% secondary display while primary display is 100%:
+        // Card #1 padding=30px (20dp), width=327px (218dp), offset=0px -> center 129dp.
+        val resolved150 = resolveSearchListDensity(secondaryDisplay150, fallbackDensity = secondaryDisplay100)
+        assertEquals(secondaryDisplay150, resolved150)
+        val center150 =
+            computeCardCenterXInSearchWindow(
+                itemOffsetPx = 0,
+                itemSizePx = 327,
+                beforeContentPaddingPx = 30,
+                density = resolved150,
+            )
+        assertTrue(abs(center150.value - 129f) < 0.5f, "Expected ~129dp on 150% display, got $center150")
+
+        // Before SearchWindow mounts, gracefully fall back to ApplicationScope primary density.
+        assertEquals(primaryDisplay200, resolveSearchListDensity(null, fallbackDensity = primaryDisplay200))
     }
 }

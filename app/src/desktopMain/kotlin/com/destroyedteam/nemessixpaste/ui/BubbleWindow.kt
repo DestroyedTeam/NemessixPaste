@@ -129,6 +129,11 @@ internal data class BubbleAnchorLayout(
     val beaconFraction: Float,
 )
 
+internal fun resolveSearchListDensity(
+    searchListDensity: Density?,
+    fallbackDensity: Density,
+): Density = searchListDensity ?: fallbackDensity
+
 /**
  * Computes the horizontal center of a visible [LazyRow] card in `SearchWindow` coordinates.
  *
@@ -339,7 +344,7 @@ fun BubbleWindow(windowIcon: Painter?) {
 
     // Reactively track the target item's exact center-X in SearchWindow coordinates (Dp).
     // Reads LazyListState.layoutInfo snapshot state -> updates every single frame during scroll.
-    val visibleItemCenterX: Dp? by remember(bubbleWindowInfo.pasteId, searchResults) {
+    val visibleItemCenterX: Dp? by remember(bubbleWindowInfo.pasteId, searchResults, density) {
         derivedStateOf {
             if (!bubbleWindowInfo.show) return@derivedStateOf null
             val listState = pasteSelectionViewModel.searchListState ?: return@derivedStateOf null
@@ -355,7 +360,7 @@ fun BubbleWindow(windowIcon: Painter?) {
                 itemOffsetPx = itemInfo.offset,
                 itemSizePx = itemInfo.size,
                 beforeContentPaddingPx = layoutInfo.beforeContentPadding,
-                density = density,
+                density = resolveSearchListDensity(pasteSelectionViewModel.searchListDensity, density),
             )
         }
     }

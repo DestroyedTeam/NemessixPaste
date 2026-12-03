@@ -1,6 +1,10 @@
 package com.destroyedteam.nemessixpaste.ui.model
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
@@ -27,6 +31,13 @@ class PasteSelectionViewModel(
 
     /** Set by SidePasteboardContentView so BubbleWindow can read item positions. */
     var searchListState: LazyListState? = null
+
+    /**
+     * Monitor density of the SearchWindow hosting [searchListState].
+     * BubbleWindow lives at ApplicationScope where LocalDensity reflects the primary display,
+     * so mixed-DPI multi-monitor setups rely on this to convert LazyRow pixel offsets accurately.
+     */
+    var searchListDensity: Density? by mutableStateOf(null)
 
     private val _focusedElement: MutableStateFlow<FocusedElement> =
         MutableStateFlow(FocusedElement.PASTE_LIST)
