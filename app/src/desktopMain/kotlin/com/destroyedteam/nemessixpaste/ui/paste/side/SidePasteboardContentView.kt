@@ -1,9 +1,11 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.draggable
@@ -30,7 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +51,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -58,10 +63,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Auto_awesome
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.composite.CompositeCollectorService
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
@@ -71,6 +82,7 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.model.RequestSearchInputFocus
 import com.destroyedteam.nemessixpaste.ui.paste.createPasteDataScope
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.BubbleAutoPolicy
 import com.destroyedteam.nemessixpaste.ui.paste.side.preview.ShelfPreviewPrefetch
 import com.destroyedteam.nemessixpaste.ui.paste.side.preview.SidePreviewView
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
@@ -83,6 +95,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -90,6 +103,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -168,13 +182,17 @@ fun SidePasteboardContentView(
     isCtrlPressed: Boolean,
     isShiftPressed: Boolean,
 ) {
+    val appWindowManager = koinInject<DesktopAppWindowManager>()
     val pasteMenuService = koinInject<DesktopPasteMenuService>()
     val compositeCollector = koinInject<CompositeCollectorService>()
+    val subItemExtractor = koinInject<SubItemExtractorService>()
     val copywriter = koinInject<GlobalCopywriter>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
 
     val collectorState by compositeCollector.state.collectAsState()
+    val autoBubbleEnabled by appWindowManager.autoBubbleEnabled.collectAsState()
+    val dismissedAutoBubbleId by appWindowManager.dismissedAutoBubblePasteId.collectAsState()
 
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val searchWindowInfo = LocalSearchWindowInfoState.current
@@ -255,6 +273,59 @@ fun SidePasteboardContentView(
                     )
                 if (delta != 0f) searchListState.scrollBy(delta)
             }
+        }
+    }
+
+    LaunchedEffect(
+        searchWindowInfo.show,
+        searchWindowInfo.trigger,
+        selectedIndexes,
+        selectedFocusPasteId,
+        searchState,
+        autoBubbleEnabled,
+        dismissedAutoBubbleId,
+    ) {
+        if (!searchWindowInfo.show || searchWindowInfo.trigger == WindowTrigger.PREVIEW) {
+            return@LaunchedEffect
+        }
+        if (!autoBubbleEnabled || selectedIndexes.size != 1) {
+            if (appWindowManager.bubbleWindowInfo.value.autoTriggered) {
+                appWindowManager.hideBubbleWindow()
+            }
+            return@LaunchedEffect
+        }
+        if (searchState != PasteSearchState.READY && searchState != PasteSearchState.LOADING_MORE) {
+            return@LaunchedEffect
+        }
+        val selectedData = activeSelectedIndex(selectedIndexes)?.let(searchResult::getOrNull)
+        if (selectedData == null || selectedData.id <= 0L) {
+            if (appWindowManager.bubbleWindowInfo.value.autoTriggered) {
+                appWindowManager.hideBubbleWindow()
+            }
+            return@LaunchedEffect
+        }
+        if (dismissedAutoBubbleId == selectedData.id) {
+            return@LaunchedEffect
+        }
+        val currentBubble = appWindowManager.bubbleWindowInfo.value
+        if (currentBubble.show && !currentBubble.autoTriggered && currentBubble.pasteId == selectedData.id) {
+            return@LaunchedEffect
+        }
+        // Brief debounce keeps rapid Left/Right arrow scrubbing buttery-smooth with zero flicker.
+        delay(160.milliseconds)
+        val targetTab =
+            withContext(Dispatchers.IO) {
+                BubbleAutoPolicy.resolveAutoBubbleTab(selectedData, subItemExtractor)
+            }
+        if (targetTab != null) {
+            appWindowManager.showBubbleWindow(
+                pasteId = selectedData.id,
+                initialTab = targetTab,
+                requestFocus = false,
+                autoTriggered = true,
+            )
+        } else if (appWindowManager.bubbleWindowInfo.value.autoTriggered) {
+            appWindowManager.hideBubbleWindow()
         }
     }
 
@@ -549,50 +620,6 @@ fun SidePasteboardContentView(
                         }
                     }
                 }
-
-                if (selectedIndexes.size >= 2 || collectorState.active) {
-                    Row(
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 8.dp, end = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (selectedIndexes.size >= 2) {
-                            val selectedItems = selectedIndexes.mapNotNull(searchResult::getOrNull)
-                            Button(
-                                onClick = { pasteMenuService.mergeItemsIntoComposite(selectedItems) },
-                                colors =
-                                    ButtonDefaults.buttonColors(
-                                        containerColor = AppUIColors.searchPrimary,
-                                        contentColor = AppUIColors.searchOnPrimary,
-                                    ),
-                            ) {
-                                Text(
-                                    text = "${copywriter.getText("merge_into_composite")} (${selectedItems.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                        if (collectorState.active) {
-                            Button(
-                                onClick = { pasteMenuService.finishCollectorMode() },
-                                enabled = collectorState.items.isNotEmpty(),
-                                colors =
-                                    ButtonDefaults.buttonColors(
-                                        containerColor = AppUIColors.searchPrimary,
-                                        contentColor = AppUIColors.searchOnPrimary,
-                                    ),
-                            ) {
-                                Text(
-                                    text = "${copywriter.getText("collector_finish")} (${collectorState.items.size})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -621,6 +648,89 @@ fun SidePasteboardContentView(
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
             )
+            // Center action strip in the status footer: zero card occlusion!
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectedIndexes.size >= 2) {
+                    val selectedItems = selectedIndexes.mapNotNull(searchResult::getOrNull)
+                    FooterActionPill(
+                        label = "${copywriter.getText("merge_into_composite")} (${selectedItems.size})",
+                        primary = true,
+                        testTag = "shelf_footer_merge_selected",
+                        onClick = { pasteMenuService.mergeItemsIntoComposite(selectedItems) },
+                    )
+                }
+                if (collectorState.active) {
+                    FooterActionPill(
+                        label = "${copywriter.getText("collector_finish")} (${collectorState.items.size})",
+                        primary = true,
+                        enabled = collectorState.items.size >= 2,
+                        testTag = "shelf_footer_collector_finish",
+                        onClick = { pasteMenuService.finishCollectorMode() },
+                    )
+                    FooterActionPill(
+                        label = copywriter.getText("collector_cancel"),
+                        primary = false,
+                        testTag = "shelf_footer_collector_cancel",
+                        onClick = { pasteMenuService.cancelCollectorMode() },
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color =
+                        if (autoBubbleEnabled) {
+                            AppUIColors.searchPrimary.copy(alpha = 0.12f)
+                        } else {
+                            Color.Transparent
+                        },
+                    border =
+                        BorderStroke(
+                            1.dp,
+                            if (autoBubbleEnabled) {
+                                AppUIColors.searchPrimary.copy(alpha = 0.35f)
+                            } else {
+                                AppUIColors.searchDivider
+                            },
+                        ),
+                    modifier =
+                        Modifier
+                            .clip(CircleShape)
+                            .testTag("shelf_footer_auto_bubble_toggle")
+                            .clickable { appWindowManager.toggleAutoBubble() },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = MaterialSymbols.Rounded.Auto_awesome,
+                            contentDescription = null,
+                            tint =
+                                if (autoBubbleEnabled) {
+                                    AppUIColors.searchPrimary
+                                } else {
+                                    AppUIColors.searchSecondary
+                                },
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = copywriter.getText("auto_bubble_preview"),
+                            color =
+                                if (autoBubbleEnabled) {
+                                    AppUIColors.searchPrimary
+                                } else {
+                                    AppUIColors.searchSecondary
+                                },
+                            fontSize = 11.sp,
+                            fontWeight = if (autoBubbleEnabled) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             Text(
                 text =
                     "⌘/Ctrl 1–9  ·  ${copywriter.getText("paste_card_arrow_hint")}  ·  " +
@@ -630,6 +740,47 @@ fun SidePasteboardContentView(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun FooterActionPill(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean = true,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val bg =
+        when {
+            !enabled -> AppUIColors.searchDivider.copy(alpha = 0.5f)
+            primary -> AppUIColors.searchPrimary
+            else -> AppUIColors.searchFieldBackground
+        }
+    val fg =
+        when {
+            !enabled -> AppUIColors.searchSecondary
+            primary -> AppUIColors.searchOnPrimary
+            else -> AppUIColors.searchOnSurface
+        }
+    Surface(
+        shape = CircleShape,
+        color = bg,
+        border = if (primary) null else BorderStroke(1.dp, AppUIColors.searchDivider),
+        modifier =
+            Modifier
+                .clip(CircleShape)
+                .testTag(testTag)
+                .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+        )
     }
 }
 

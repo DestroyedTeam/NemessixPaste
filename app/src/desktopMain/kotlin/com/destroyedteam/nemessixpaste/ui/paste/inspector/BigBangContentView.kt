@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,6 +83,7 @@ import com.destroyedteam.nemessixpaste.core.nativecore.TokenizeOptions
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import org.koin.compose.koinInject
 
 @Composable
@@ -354,20 +356,20 @@ fun BigBangPanel(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AppUIColors.searchFieldBackground)
                     .border(
                         width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(10.dp),
+                        color = AppUIColors.searchDivider,
+                        shape = RoundedCornerShape(14.dp),
                     ).verticalScroll(rememberScrollState())
-                    .padding(10.dp),
+                    .padding(12.dp),
         ) {
             if (visibleTokens.isEmpty()) {
                 Text(
                     text = copywriter.getText("empty"),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AppUIColors.searchSecondary,
                     modifier = Modifier.align(Alignment.Center),
                 )
             } else {
@@ -397,8 +399,8 @@ fun BigBangPanel(
                                     },
                                 )
                             },
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     visibleTokens.forEach { token ->
                         val isSelected = token.index in selectedIndices
@@ -425,15 +427,15 @@ fun BigBangPanel(
         // Row 4: Live Rejoin Preview
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(12.dp),
+            color = AppUIColors.searchFieldBackground,
+            border = BorderStroke(1.dp, AppUIColors.searchDivider),
         ) {
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -450,9 +452,9 @@ fun BigBangPanel(
                         ),
                     color =
                         if (joinedText.isNotEmpty()) {
-                            MaterialTheme.colorScheme.onSurface
+                            AppUIColors.searchOnSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            AppUIColors.searchSecondary
                         },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -466,8 +468,9 @@ fun BigBangPanel(
                     TextButton(
                         onClick = { selectedIndices = visibleTokens.map { it.index }.toSet() },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = AppUIColors.searchPrimary),
                     ) {
-                        Text(copywriter.getText("select_all"), fontSize = 11.sp)
+                        Text(copywriter.getText("select_all"), fontSize = 11.5.sp)
                     }
                     if (selectedIndices.isNotEmpty()) {
                         TextButton(
@@ -476,17 +479,19 @@ fun BigBangPanel(
                                 lastAnchorIndex = null
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            colors = ButtonDefaults.textButtonColors(contentColor = AppUIColors.searchSecondary),
                         ) {
-                            Text(copywriter.getText("clear"), fontSize = 11.sp)
+                            Text(copywriter.getText("clear"), fontSize = 11.5.sp)
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        HorizontalDivider(color = AppUIColors.searchDivider)
 
-        // Row 5: Action Footer
+        // Row 5: Action Footer (matching shelf primary button geometry)
+        val actionShape = RoundedCornerShape(10.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -502,12 +507,15 @@ fun BigBangPanel(
                         "${visibleTokens.size}"
                     },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = AppUIColors.searchSecondary,
             )
             Spacer(modifier = Modifier.weight(1f))
             if (isJoinedUrl) {
                 OutlinedButton(
                     onClick = { onOpenUrl(joinedText.trim()) },
+                    shape = actionShape,
+                    border = BorderStroke(1.dp, AppUIColors.searchDivider),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AppUIColors.searchOnSurface),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Icon(MaterialSymbols.Rounded.Link, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -518,7 +526,10 @@ fun BigBangPanel(
             OutlinedButton(
                 onClick = { onSaveAsClip(activeText) },
                 enabled = activeText.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                shape = actionShape,
+                border = BorderStroke(1.dp, AppUIColors.searchDivider),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppUIColors.searchOnSurface),
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("bigbang_save_clip"),
             ) {
                 Icon(MaterialSymbols.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -528,7 +539,13 @@ fun BigBangPanel(
             FilledTonalButton(
                 onClick = { onCopy(activeText) },
                 enabled = activeText.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = AppUIColors.searchFieldBackground,
+                        contentColor = AppUIColors.searchOnSurface,
+                    ),
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("bigbang_copy_btn"),
             ) {
                 Text(copywriter.getText("copy"), fontSize = 12.sp)
@@ -536,7 +553,13 @@ fun BigBangPanel(
             Button(
                 onClick = { onPaste(activeText) },
                 enabled = activeText.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = AppUIColors.searchPrimary,
+                        contentColor = AppUIColors.searchOnPrimary,
+                    ),
+                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("bigbang_paste_btn"),
             ) {
                 Icon(MaterialSymbols.Rounded.Content_paste, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -558,28 +581,28 @@ private fun BigBangTokenChip(
     val accent = token.entityKind?.let { entityAccentColor(it) }
     val bgColor =
         if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            AppUIColors.searchPrimary
         } else {
-            MaterialTheme.colorScheme.surface
+            AppUIColors.searchCardBackground
         }
     val borderColor =
         when {
-            selected -> MaterialTheme.colorScheme.primary
-            accent != null -> accent.copy(alpha = 0.5f)
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+            selected -> AppUIColors.searchPrimary
+            accent != null -> accent.copy(alpha = 0.42f)
+            else -> AppUIColors.searchDivider
         }
     val textColor =
         if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            AppUIColors.searchOnPrimary
         } else {
-            MaterialTheme.colorScheme.onSurface
+            AppUIColors.searchOnSurface
         }
     var lastPointerShift by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = bgColor,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        border = BorderStroke(1.dp, borderColor),
         modifier =
             Modifier
                 .testTag("bigbang_token_${token.index}")
@@ -589,7 +612,7 @@ private fun BigBangTokenChip(
                 }.clickable { onClick(lastPointerShift) },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -599,7 +622,7 @@ private fun BigBangTokenChip(
                         Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(accent),
+                            .background(if (selected) AppUIColors.searchOnPrimary else accent),
                 )
             }
             Text(
@@ -633,39 +656,40 @@ private fun CompactTogglePill(
     testTag: String? = null,
     onClick: () -> Unit,
 ) {
+    val activeAccent = accentColor ?: AppUIColors.searchPrimary
     val bg =
         if (selected) {
-            (accentColor ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)
+            activeAccent.copy(alpha = 0.14f)
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            AppUIColors.searchFieldBackground
         }
     val border =
         if (selected) {
-            accentColor ?: MaterialTheme.colorScheme.primary
+            activeAccent.copy(alpha = 0.45f)
         } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            AppUIColors.searchDivider
         }
     val fg =
         if (selected) {
-            accentColor ?: MaterialTheme.colorScheme.primary
+            activeAccent
         } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+            AppUIColors.searchSecondary
         }
 
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = CircleShape,
         color = bg,
         border = BorderStroke(1.dp, border),
         modifier =
             Modifier
                 .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(CircleShape)
                 .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (accentColor != null) {
                 Box(
@@ -679,7 +703,7 @@ private fun CompactTogglePill(
             Text(
                 text = label,
                 fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = fg,
             )
         }

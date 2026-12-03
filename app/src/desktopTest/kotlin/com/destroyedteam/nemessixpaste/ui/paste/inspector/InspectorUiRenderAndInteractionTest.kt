@@ -5,8 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -23,6 +22,12 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
+import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
+import com.destroyedteam.nemessixpaste.ui.LocalThemeState
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.NemessixPasteColor
+import com.destroyedteam.nemessixpaste.ui.theme.ThemeExt
+import com.destroyedteam.nemessixpaste.ui.theme.ThemeState
 import io.mockk.every
 import io.mockk.mockk
 import org.jetbrains.skia.EncodedImageFormat
@@ -57,22 +62,31 @@ class InspectorUiRenderAndInteractionTest {
                 var copiedText: String? = null
                 var pastedText: String? = null
                 val cw = copywriterFor(lang)
+                val theme = ThemeState.createThemeState(NemessixPasteColor, false, dark, false)
                 val scene =
                     edt {
-                        ImageComposeScene(width = 580, height = 430, density = Density(1f)) {
-                            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                                Surface(modifier = Modifier.fillMaxSize()) {
-                                    Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                                        BigBangPanel(
-                                            sourceText = sample,
-                                            copywriter = cw,
-                                            isMac = true,
-                                            onPaste = { pastedText = it },
-                                            onCopy = { copiedText = it },
-                                            onSaveAsClip = {},
-                                            onOpenUrl = {},
-                                            onClose = {},
-                                        )
+                        ImageComposeScene(width = 596, height = 448, density = Density(1f)) {
+                            CompositionLocalProvider(
+                                LocalThemeState provides theme,
+                                LocalThemeExtState provides ThemeExt.buildThemeExt(dark),
+                            ) {
+                                MaterialTheme(colorScheme = theme.colorScheme) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxSize(),
+                                        color = AppUIColors.searchCardBackground,
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                            BigBangPanel(
+                                                sourceText = sample,
+                                                copywriter = cw,
+                                                isMac = true,
+                                                onPaste = { pastedText = it },
+                                                onCopy = { copiedText = it },
+                                                onSaveAsClip = {},
+                                                onOpenUrl = {},
+                                                onClose = {},
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -159,22 +173,31 @@ class InspectorUiRenderAndInteractionTest {
         var splitText: String? = null
 
         val cw = copywriterFor("zh")
+        val darkTheme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
         val scene =
             edt {
-                ImageComposeScene(width = 580, height = 430, density = Density(1f)) {
-                    MaterialTheme(colorScheme = darkColorScheme()) {
-                        Surface(modifier = Modifier.fillMaxSize()) {
-                            Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                                SubItemInspectorPanel(
-                                    subItems = items,
-                                    copywriter = cw,
-                                    onCopySubItems = { copiedItems = it },
-                                    onSaveSubItemAs = { savedItem = it },
-                                    onSaveSubItemsToFolder = {},
-                                    onOpenSubItem = {},
-                                    onSplitWordsText = { splitText = it },
-                                    onOcrAndSplitWords = {},
-                                )
+                ImageComposeScene(width = 596, height = 448, density = Density(1f)) {
+                    CompositionLocalProvider(
+                        LocalThemeState provides darkTheme,
+                        LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    ) {
+                        MaterialTheme(colorScheme = darkTheme.colorScheme) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = AppUIColors.searchCardBackground,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                    SubItemInspectorPanel(
+                                        subItems = items,
+                                        copywriter = cw,
+                                        onCopySubItems = { copiedItems = it },
+                                        onSaveSubItemAs = { savedItem = it },
+                                        onSaveSubItemsToFolder = {},
+                                        onOpenSubItem = {},
+                                        onSplitWordsText = { splitText = it },
+                                        onOcrAndSplitWords = {},
+                                    )
+                                }
                             }
                         }
                     }

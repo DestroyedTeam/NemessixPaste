@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,12 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -76,6 +77,7 @@ import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteHtmlEditContentView
 import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteTextEditContentView
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangContentView
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.SubItemInspectorView
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
@@ -86,8 +88,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
- * A bubble shape: rounded rectangle body with a triangular tail at the bottom,
- * pointing downward toward the search window.
+ * A smooth, Apple-inspired popover bubble shape: generous rounded body with an organically
+ * filleted Bezier tail at the bottom pointing downward toward the active clipboard card.
  *
  * @param tailCenterFraction horizontal position of the tail center as a fraction of
  *   the bubble width (0.0 = left edge, 1.0 = right edge, 0.5 = centered).
@@ -110,8 +112,9 @@ private class BubbleShape(
         val bodyBottom = size.height - th
         val w = size.width
         val halfTail = tw / 2f
-        // Clamp tail center so it never overlaps the rounded corners
-        val cx = (w * tailCenterFraction).coerceIn(cr + halfTail, w - cr - halfTail)
+        val fillet = (tw * 0.45f).coerceAtMost(cr)
+        // Clamp tail center so the filleted curves never overlap the rounded corners
+        val cx = (w * tailCenterFraction).coerceIn(cr + halfTail + fillet, w - cr - halfTail - fillet)
 
         val path =
             Path().apply {
@@ -124,11 +127,29 @@ private class BubbleShape(
                 lineTo(w, bodyBottom - cr)
                 // Bottom-right corner
                 arcTo(Rect(w - 2 * cr, bodyBottom - 2 * cr, w, bodyBottom), 0f, 90f, false)
-                // Bottom edge, right of tail
-                lineTo(cx + halfTail, bodyBottom)
-                // Tail: right side → tip → left side
-                lineTo(cx, size.height)
-                lineTo(cx - halfTail, bodyBottom)
+                if (th > 0.5f) {
+                    // Bottom edge, right of tail -> smooth Bezier fillet into softly rounded tip
+                    val rightJoin = cx + halfTail + fillet * 0.4f
+                    val leftJoin = cx - halfTail - fillet * 0.4f
+                    val tipRadius = (th * 0.22f).coerceAtLeast(1.5f)
+                    lineTo(rightJoin, bodyBottom)
+                    cubicTo(
+                        cx + halfTail * 0.55f,
+                        bodyBottom,
+                        cx + tipRadius * 1.4f,
+                        size.height - tipRadius * 0.2f,
+                        cx,
+                        size.height,
+                    )
+                    cubicTo(
+                        cx - tipRadius * 1.4f,
+                        size.height - tipRadius * 0.2f,
+                        cx - halfTail * 0.55f,
+                        bodyBottom,
+                        leftJoin,
+                        bodyBottom,
+                    )
+                }
                 // Bottom edge, left of tail
                 lineTo(cr, bodyBottom)
                 // Bottom-left corner
@@ -162,13 +183,21 @@ fun BubbleWindow(windowIcon: Painter?) {
     val isWindows = remember { platform.isWindows() }
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
 
+    var activeTab by remember(
+        bubbleWindowInfo.pasteId,
+        bubbleWindowInfo.initialTab,
+        bubbleWindowInfo.overrideText,
+    ) {
+        mutableStateOf(bubbleWindowInfo.initialTab)
+    }
+
     val bubbleBodySize =
-        if (bubbleWindowInfo.initialTab == BubbleWindowTab.EDIT) {
+        if (activeTab == BubbleWindowTab.EDIT) {
             appSizeValue.bubbleBodySize
         } else {
             DpSize(
-                width = maxOf(appSizeValue.bubbleBodySize.width, 580.dp),
-                height = maxOf(appSizeValue.bubbleBodySize.height, 440.dp),
+                width = maxOf(appSizeValue.bubbleBodySize.width, 596.dp),
+                height = maxOf(appSizeValue.bubbleBodySize.height, 448.dp),
             )
         }
     val bubbleTailHeight = if (isWindows) 0.dp else appSizeValue.bubbleTailHeight
@@ -265,26 +294,34 @@ fun BubbleWindow(windowIcon: Painter?) {
         }
     }
 
-    // Reactively update position when item scrolls horizontally
-    LaunchedEffect(searchWindowInfo, bubbleWindowInfo.show, itemCenterXInSearchWindow) {
+    // Reactively update position and size when item scrolls horizontally or user switches tabs
+    LaunchedEffect(
+        searchWindowInfo,
+        bubbleWindowInfo.show,
+        bubbleWindowInfo.pasteId,
+        itemCenterXInSearchWindow,
+        windowSize,
+    ) {
         if (bubbleWindowInfo.show) {
             windowState.position = computeBubblePosition()
             windowState.size = windowSize
         }
     }
 
-    LaunchedEffect(bubbleWindowInfo.show) {
+    LaunchedEffect(bubbleWindowInfo.show, bubbleWindowInfo.pasteId, bubbleWindowInfo.requestFocus) {
         if (bubbleWindowInfo.show) {
             ignoreFocusLoss.set(true)
-            appWindowManager.focusBubbleWindow()
-            delay(1000.milliseconds)
+            if (bubbleWindowInfo.requestFocus) {
+                appWindowManager.focusBubbleWindow()
+            }
+            delay(500.milliseconds)
         }
         ignoreFocusLoss.set(false)
     }
 
     Window(
         onCloseRequest = {
-            appWindowManager.hideBubbleWindow()
+            appWindowManager.dismissAutoBubbleFor(bubbleWindowInfo.pasteId)
         },
         visible = bubbleWindowInfo.show,
         state = windowState,
@@ -304,6 +341,10 @@ fun BubbleWindow(windowIcon: Painter?) {
         }
 
         DisposableEffect(Unit) {
+            // Keep passive auto-preview bubbles from stealing keyboard focus away from SearchWindow
+            // so Left/Right arrow navigation, Enter paste, and live typing stay uninterrupted.
+            // Explicit clicks inside the bubble or requestFocus=true still activate it seamlessly.
+            window.isAutoRequestFocus = false
             appWindowManager.bubbleComposeWindow = window
 
             val windowListener =
@@ -339,10 +380,11 @@ fun BubbleWindow(windowIcon: Painter?) {
         BubbleWindowContext {
             BubbleWindowContent(
                 pasteId = bubbleWindowInfo.pasteId,
-                initialTab = bubbleWindowInfo.initialTab,
+                activeTab = activeTab,
+                onActiveTabChange = { activeTab = it },
                 overrideText = bubbleWindowInfo.overrideText,
                 pasteDao = pasteDao,
-                onEscape = { appWindowManager.hideBubbleWindow() },
+                onEscape = { appWindowManager.dismissAutoBubbleFor(bubbleWindowInfo.pasteId) },
                 tailCenterFraction = tailCenterFraction,
                 isWindows = isWindows,
             )
@@ -353,7 +395,8 @@ fun BubbleWindow(windowIcon: Painter?) {
 @Composable
 private fun BubbleWindowContent(
     pasteId: Long,
-    initialTab: BubbleWindowTab,
+    activeTab: BubbleWindowTab,
+    onActiveTabChange: (BubbleWindowTab) -> Unit,
     overrideText: String?,
     pasteDao: PasteDao,
     onEscape: () -> Unit,
@@ -366,7 +409,6 @@ private fun BubbleWindowContent(
 
     var pasteData by remember(pasteId) { mutableStateOf<PasteData?>(null) }
     var loading by remember(pasteId) { mutableStateOf(true) }
-    var activeTab by remember(pasteId, initialTab, overrideText) { mutableStateOf(initialTab) }
     var dynamicBigBangText by remember(pasteId, overrideText) { mutableStateOf(overrideText) }
 
     LaunchedEffect(pasteId) {
@@ -376,12 +418,14 @@ private fun BubbleWindowContent(
         loading = false
     }
 
-    val cornerRadius = appSizeValue.bubbleCornerRadius
+    val cornerRadius = maxOf(appSizeValue.bubbleCornerRadius, 18.dp)
     val tailHeight = if (isWindows) 0.dp else appSizeValue.bubbleTailHeight
     val shape: Shape =
-        remember(tailCenterFraction) {
-            BubbleShape(cornerRadius, appSizeValue.bubbleTailWidth, tailHeight, tailCenterFraction)
+        remember(cornerRadius, tailHeight, tailCenterFraction) {
+            BubbleShape(cornerRadius, appSizeValue.bubbleTailWidth + 4.dp, tailHeight, tailCenterFraction)
         }
+    val bubbleSurfaceColor = AppUIColors.searchCardBackground
+    val bubbleBorderColor = AppUIColors.searchDivider
 
     Box(
         modifier =
@@ -395,18 +439,29 @@ private fun BubbleWindowContent(
                         false
                     }
                 }.then(if (isWindows) Modifier else Modifier.clip(shape))
-                .background(MaterialTheme.colorScheme.surface),
+                .background(bubbleSurfaceColor)
+                .then(
+                    if (isWindows) {
+                        Modifier.border(1.dp, bubbleBorderColor, RoundedCornerShape(10.dp))
+                    } else {
+                        Modifier.border(1.dp, bubbleBorderColor, shape)
+                    },
+                ),
     ) {
         Box(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .padding(bottom = tailHeight)
-                    .padding(10.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (loading) {
-                CircularProgressIndicator()
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = AppUIColors.searchPrimary,
+                )
             } else {
                 val data = pasteData
                 if (data != null) {
@@ -445,49 +500,72 @@ private fun BubbleWindowContent(
                                 }
                         }
 
+                    LaunchedEffect(resolvedTab) {
+                        if (resolvedTab != activeTab) {
+                            onActiveTabChange(resolvedTab)
+                        }
+                    }
+
                     Column(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // Unified top mode bar: switch effortlessly between Edit / Split Words / Extract
+                        // Smooth Apple-style recessed segmented pill bar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (canEdit) {
-                                BubbleModeTabPill(
-                                    label = copywriter.getText("edit"),
-                                    icon = MaterialSymbols.Rounded.Edit,
-                                    selected = resolvedTab == BubbleWindowTab.EDIT,
-                                    onClick = { activeTab = BubbleWindowTab.EDIT },
-                                )
-                            }
-                            if (canBigBang) {
-                                BubbleModeTabPill(
-                                    label = copywriter.getText("split_words"),
-                                    icon = MaterialSymbols.Rounded.Auto_awesome,
-                                    selected = resolvedTab == BubbleWindowTab.BIG_BANG,
-                                    onClick = { activeTab = BubbleWindowTab.BIG_BANG },
-                                )
-                            }
-                            if (canInspect) {
-                                BubbleModeTabPill(
-                                    label = "${copywriter.getText("inspect_and_extract")} ($subItemCount)",
-                                    icon = MaterialSymbols.Rounded.Stacks,
-                                    selected = resolvedTab == BubbleWindowTab.SUB_ITEMS,
-                                    onClick = { activeTab = BubbleWindowTab.SUB_ITEMS },
-                                )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AppUIColors.searchFieldBackground,
+                                border = BorderStroke(1.dp, AppUIColors.searchDivider),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (canBigBang) {
+                                        BubbleModeTabPill(
+                                            label = copywriter.getText("split_words"),
+                                            icon = MaterialSymbols.Rounded.Auto_awesome,
+                                            selected = resolvedTab == BubbleWindowTab.BIG_BANG,
+                                            onClick = { onActiveTabChange(BubbleWindowTab.BIG_BANG) },
+                                        )
+                                    }
+                                    if (canInspect) {
+                                        BubbleModeTabPill(
+                                            label = "${copywriter.getText("inspect_and_extract")} ($subItemCount)",
+                                            icon = MaterialSymbols.Rounded.Stacks,
+                                            selected = resolvedTab == BubbleWindowTab.SUB_ITEMS,
+                                            onClick = { onActiveTabChange(BubbleWindowTab.SUB_ITEMS) },
+                                        )
+                                    }
+                                    if (canEdit) {
+                                        BubbleModeTabPill(
+                                            label = copywriter.getText("edit"),
+                                            icon = MaterialSymbols.Rounded.Edit,
+                                            selected = resolvedTab == BubbleWindowTab.EDIT,
+                                            onClick = { onActiveTabChange(BubbleWindowTab.EDIT) },
+                                        )
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.weight(1f))
                             IconButton(
                                 onClick = onEscape,
-                                modifier = Modifier.size(26.dp),
+                                modifier =
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(AppUIColors.searchFieldBackground),
                             ) {
                                 Icon(
                                     imageVector = MaterialSymbols.Rounded.Close,
                                     contentDescription = copywriter.getText("cancel"),
-                                    modifier = Modifier.size(16.dp),
+                                    tint = AppUIColors.searchSecondary,
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                         }
@@ -514,7 +592,7 @@ private fun BubbleWindowContent(
                                         pasteData = data,
                                         onOpenBigBangWithText = { extractedText ->
                                             dynamicBigBangText = extractedText
-                                            activeTab = BubbleWindowTab.BIG_BANG
+                                            onActiveTabChange(BubbleWindowTab.BIG_BANG)
                                         },
                                     )
                                 }
@@ -528,60 +606,41 @@ private fun BubbleWindowContent(
 }
 
 @Composable
-private fun BubbleModeTabPill(
+internal fun BubbleModeTabPill(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val activeBg = AppUIColors.searchPrimary.copy(alpha = 0.14f)
+    val activeBorder = AppUIColors.searchPrimary.copy(alpha = 0.35f)
+    val activeContent = AppUIColors.searchPrimary
+    val inactiveContent = AppUIColors.searchSecondary
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color =
-            if (selected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            },
-        border =
-            BorderStroke(
-                1.dp,
-                if (selected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                },
-            ),
+        shape = RoundedCornerShape(9.dp),
+        color = if (selected) activeBg else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, activeBorder) else null,
         modifier =
             Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(9.dp))
                 .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint =
-                    if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                tint = if (selected) activeContent else inactiveContent,
                 modifier = Modifier.size(14.dp),
             )
             Text(
                 text = label,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color =
-                    if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                color = if (selected) activeContent else inactiveContent,
             )
         }
     }

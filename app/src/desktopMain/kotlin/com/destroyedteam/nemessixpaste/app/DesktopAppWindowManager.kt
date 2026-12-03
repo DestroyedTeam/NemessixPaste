@@ -155,10 +155,18 @@ abstract class DesktopAppWindowManager(
         val pasteId: Long = 0L,
         val initialTab: BubbleWindowTab = BubbleWindowTab.EDIT,
         val overrideText: String? = null,
+        val requestFocus: Boolean = true,
+        val autoTriggered: Boolean = false,
     )
 
     private val _bubbleWindowInfo = MutableStateFlow(BubbleWindowInfo())
     val bubbleWindowInfo: StateFlow<BubbleWindowInfo> = _bubbleWindowInfo
+
+    private val _autoBubbleEnabled = MutableStateFlow(true)
+    val autoBubbleEnabled: StateFlow<Boolean> = _autoBubbleEnabled
+
+    private val _dismissedAutoBubblePasteId = MutableStateFlow<Long?>(null)
+    val dismissedAutoBubblePasteId: StateFlow<Long?> = _dismissedAutoBubblePasteId
 
     var bubbleComposeWindow: ComposeWindow? = null
         set(value) {
@@ -172,19 +180,44 @@ abstract class DesktopAppWindowManager(
         pasteId: Long,
         initialTab: BubbleWindowTab = BubbleWindowTab.EDIT,
         overrideText: String? = null,
+        requestFocus: Boolean = true,
+        autoTriggered: Boolean = false,
     ) {
         if (!canHandleUserInteraction()) return
+        if (!autoTriggered) {
+            _dismissedAutoBubblePasteId.value = null
+        }
         _bubbleWindowInfo.value =
             BubbleWindowInfo(
                 show = true,
                 pasteId = pasteId,
                 initialTab = initialTab,
                 overrideText = overrideText,
+                requestFocus = requestFocus,
+                autoTriggered = autoTriggered,
             )
     }
 
     fun hideBubbleWindow() {
         _bubbleWindowInfo.value = BubbleWindowInfo(show = false)
+    }
+
+    fun dismissAutoBubbleFor(pasteId: Long) {
+        _dismissedAutoBubblePasteId.value = pasteId
+        hideBubbleWindow()
+    }
+
+    fun clearDismissedAutoBubble() {
+        _dismissedAutoBubblePasteId.value = null
+    }
+
+    fun toggleAutoBubble() {
+        val next = !_autoBubbleEnabled.value
+        _autoBubbleEnabled.value = next
+        _dismissedAutoBubblePasteId.value = null
+        if (!next && _bubbleWindowInfo.value.autoTriggered) {
+            hideBubbleWindow()
+        }
     }
 
     fun isBubbleWindowVisible(): Boolean = _bubbleWindowInfo.value.show

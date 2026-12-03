@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.ui.paste.inspector
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,9 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +71,7 @@ import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -185,39 +190,39 @@ fun SubItemInspectorPanel(
                     if (filter == SubItemFilter.ALL || count > 0) {
                         val isSelected = activeFilter == filter
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             color =
                                 if (isSelected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    AppUIColors.searchPrimary.copy(alpha = 0.14f)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    AppUIColors.searchFieldBackground
                                 },
                             border =
                                 BorderStroke(
                                     1.dp,
                                     if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
+                                        AppUIColors.searchPrimary.copy(alpha = 0.45f)
                                     } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                        AppUIColors.searchDivider
                                     },
                                 ),
                             modifier =
                                 Modifier
                                     .testTag("subitem_filter_${filter.name}")
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(CircleShape)
                                     .clickable { activeFilter = filter },
                         ) {
                             Text(
                                 text = "${filterLabel(filter, copywriter)} ($count)",
                                 fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 color =
                                     if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
+                                        AppUIColors.searchPrimary
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        AppUIColors.searchSecondary
                                     },
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
                     }
@@ -233,9 +238,10 @@ fun SubItemInspectorPanel(
                             selectedIds + visibleIds
                         }
                 },
+                colors = ButtonDefaults.textButtonColors(contentColor = AppUIColors.searchPrimary),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text(copywriter.getText("select_all"), fontSize = 11.sp)
+                Text(copywriter.getText("select_all"), fontSize = 11.5.sp)
             }
         }
 
@@ -245,14 +251,15 @@ fun SubItemInspectorPanel(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AppUIColors.searchFieldBackground)
+                    .border(1.dp, AppUIColors.searchDivider, RoundedCornerShape(14.dp)),
         ) {
             if (filteredItems.isEmpty()) {
                 Text(
                     text = copywriter.getText("empty"),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AppUIColors.searchSecondary,
                     modifier = Modifier.align(Alignment.Center),
                 )
             } else {
@@ -261,8 +268,8 @@ fun SubItemInspectorPanel(
                         Modifier
                             .fillMaxSize()
                             .testTag("subitem_list"),
-                    contentPadding = PaddingValues(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    contentPadding = PaddingValues(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(filteredItems, key = { it.id }) { item ->
                         SubItemRow(
@@ -298,9 +305,10 @@ fun SubItemInspectorPanel(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        HorizontalDivider(color = AppUIColors.searchDivider)
 
-        // Footer batch actions
+        // Footer batch actions (matching bottom shelf button style)
+        val actionShape = RoundedCornerShape(10.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -314,13 +322,19 @@ fun SubItemInspectorPanel(
                         "${selectedIds.size}/${subItems.size}"
                     },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = AppUIColors.searchSecondary,
             )
             Spacer(modifier = Modifier.weight(1f))
             FilledTonalButton(
                 onClick = { onCopySubItems(effectiveTargetItems) },
                 enabled = effectiveTargetItems.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = AppUIColors.searchFieldBackground,
+                        contentColor = AppUIColors.searchOnSurface,
+                    ),
+                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("subitem_copy_selected"),
             ) {
                 Icon(MaterialSymbols.Rounded.Content_paste, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -344,7 +358,13 @@ fun SubItemInspectorPanel(
                     }
                 },
                 enabled = effectiveTargetItems.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = AppUIColors.searchPrimary,
+                        contentColor = AppUIColors.searchOnPrimary,
+                    ),
+                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("subitem_save_selected"),
             ) {
                 Icon(MaterialSymbols.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -392,44 +412,51 @@ private fun SubItemRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(11.dp),
         color =
             if (checked) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                AppUIColors.searchPrimary.copy(alpha = 0.12f)
             } else {
-                MaterialTheme.colorScheme.surface
+                AppUIColors.searchCardBackground
             },
         border =
             BorderStroke(
                 1.dp,
                 if (checked) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    AppUIColors.searchPrimary.copy(alpha = 0.55f)
                 } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    AppUIColors.searchDivider
                 },
             ),
         modifier =
             Modifier
                 .fillMaxWidth()
                 .testTag("subitem_row_${item.id}")
+                .clip(RoundedCornerShape(11.dp))
                 .clickable(onClick = onToggle),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Checkbox(
                 checked = checked,
                 onCheckedChange = { onToggle() },
-                modifier = Modifier.size(22.dp),
+                colors =
+                    CheckboxDefaults.colors(
+                        checkedColor = AppUIColors.searchPrimary,
+                        checkmarkColor = AppUIColors.searchOnPrimary,
+                        uncheckedColor = AppUIColors.searchSecondary,
+                    ),
+                modifier = Modifier.size(20.dp),
             )
             Box(
                 modifier =
                     Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppUIColors.searchFieldBackground),
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = thumb
@@ -444,7 +471,7 @@ private fun SubItemRow(
                     Icon(
                         imageVector = subItemIcon(item.kind),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = AppUIColors.searchSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -454,6 +481,7 @@ private fun SubItemRow(
                 Text(
                     text = item.displayName,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = AppUIColors.searchOnSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -466,7 +494,7 @@ private fun SubItemRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = AppUIColors.searchSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -482,6 +510,7 @@ private fun SubItemRow(
                         Icon(
                             imageVector = MaterialSymbols.Rounded.Document_scanner,
                             contentDescription = copywriter.getText("ocr_and_split_words"),
+                            tint = AppUIColors.searchSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -493,6 +522,7 @@ private fun SubItemRow(
                         Icon(
                             imageVector = MaterialSymbols.Rounded.Auto_awesome,
                             contentDescription = copywriter.getText("split_words"),
+                            tint = AppUIColors.searchSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -504,6 +534,7 @@ private fun SubItemRow(
                     Icon(
                         imageVector = MaterialSymbols.Rounded.Content_paste,
                         contentDescription = copywriter.getText("copy"),
+                        tint = AppUIColors.searchSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -515,6 +546,7 @@ private fun SubItemRow(
                         Icon(
                             imageVector = MaterialSymbols.Rounded.Download,
                             contentDescription = copywriter.getText("save_as"),
+                            tint = AppUIColors.searchSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -527,6 +559,7 @@ private fun SubItemRow(
                         Icon(
                             imageVector = MaterialSymbols.Rounded.Exit_to_app,
                             contentDescription = copywriter.getText("open"),
+                            tint = AppUIColors.searchSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }

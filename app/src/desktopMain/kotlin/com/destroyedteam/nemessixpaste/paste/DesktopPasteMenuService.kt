@@ -402,6 +402,10 @@ class DesktopPasteMenuService(
         compositeCollectorService?.toggle()
     }
 
+    fun cancelCollectorMode() {
+        compositeCollectorService?.clear()
+    }
+
     fun addItemToCollector(pasteData: PasteData) {
         val collector = compositeCollectorService ?: return
         if (!collector.state.value.active) {
@@ -1028,7 +1032,6 @@ class DesktopPasteMenuService(
                 add(createCutContextMenuItem(pasteData))
             }
             add(createEditContextMenuItem(pasteData))
-            add(createExtractTextContextMenuItem(pasteData))
             add(createOcrSplitWordsMenuItem(pasteData))
             val isStacked = pasteFiles != null && pasteFiles.count > 1
             if (isStacked) {
@@ -1046,6 +1049,82 @@ class DesktopPasteMenuService(
             add(ContextMenuDivider)
             add(createDeleteContextMenuItem(pasteData))
         }
+
+    private fun supportsLongImageFallback(pasteData: PasteData): Boolean {
+        if (compositeClipboardService == null) return false
+        val isComposite =
+            pasteData
+                .getPasteAppearItems()
+                .any { it.extraInfo?.containsKey(CompositeClipboardService.COMPOSITE_DOCUMENT_V1) == true }
+        if (isComposite) return true
+        val type = pasteData.getType()
+        if (type.isRtf()) return true
+        if (type.isHtml()) {
+            val html =
+                pasteData
+                    .getPasteItem(com.destroyedteam.nemessixpaste.paste.item.HtmlPasteItem::class)
+                    ?.html
+                    .orEmpty()
+            return html.contains("<img", ignoreCase = true) || html.contains("<svg", ignoreCase = true)
+        }
+        return false
+    }
+
+    private fun createMoreActionsMenuGroup(
+        pasteData: PasteData,
+        fromSearchWindow: Boolean,
+    ): ContextMenuGroup? {
+        val subItems =
+            buildList {
+                if (pasteData.getType().isImage()) {
+                    add(createExtractTextContextMenuItem(pasteData))
+                }
+                if (supportsLongImageFallback(pasteData)) {
+                    add(
+                        ContextMenuItem(copywriter.getText("paste_as_long_image")) {
+                            pasteAsLongImage(pasteData, fromSearchWindow)
+                        },
+                    )
+                }
+                val collector = compositeCollectorService
+                if (collector != null) {
+                    val state = collector.state.value
+                    val alreadyCollected = pasteData.id > 0L && state.items.any { it.id == pasteData.id }
+                    if (!state.active) {
+                        add(
+                            ContextMenuItem(copywriter.getText("collector_add_item")) {
+                                addItemToCollector(pasteData)
+                            },
+                        )
+                    } else {
+                        if (!alreadyCollected) {
+                            add(
+                                ContextMenuItem("${copywriter.getText("collector_add_item")} (${state.items.size})") {
+                                    addItemToCollector(pasteData)
+                                },
+                            )
+                        }
+                        if (state.items.size >= 2) {
+                            add(
+                                ContextMenuItem("${copywriter.getText("collector_finish")} (${state.items.size})") {
+                                    finishCollectorMode()
+                                },
+                            )
+                        }
+                        add(
+                            ContextMenuItem(copywriter.getText("collector_cancel")) {
+                                cancelCollectorMode()
+                            },
+                        )
+                    }
+                }
+            }
+        return if (subItems.isEmpty()) {
+            null
+        } else {
+            ContextMenuGroup(copywriter.getText("more_actions")) { subItems }
+        }
+    }
 
     fun mainPasteMenuItemsProvider(pasteData: PasteData): () -> List<ContextMenuItem> =
         {
@@ -1074,16 +1153,6 @@ class DesktopPasteMenuService(
             items.add(1, createPlainTextPasteMenuItem(pasteData, fromSearchWindow))
         }
         val insertIdx = if (pasteData.supportsPlainTextPaste()) 2 else 1
-        if (compositeClipboardService != null &&
-            (pasteData.getType().isHtml() || pasteData.getType().isRtf())
-        ) {
-            items.add(
-                insertIdx,
-                ContextMenuItem(copywriter.getText("paste_as_long_image")) {
-                    pasteAsLongImage(pasteData, fromSearchWindow)
-                },
-            )
-        }
         val selected = selectedPasteDataProvider?.invoke().orEmpty()
         if (fromSearchWindow && selected.size >= 2) {
             items.add(
@@ -1093,24 +1162,16 @@ class DesktopPasteMenuService(
                 },
             )
         }
-        val collector = compositeCollectorService
-        if (collector != null) {
-            val state = collector.state.value
-            val label =
-                if (state.active) {
-                    "${copywriter.getText("collector_finish")} (${state.items.size})"
-                } else {
-                    copywriter.getText("collector_mode_start")
-                }
-            items.add(
-                ContextMenuItem(label) {
-                    if (state.active && state.items.isNotEmpty()) {
-                        finishCollectorMode()
-                    } else {
-                        addItemToCollector(pasteData)
-                    }
-                },
-            )
+        // Place secondary synthesis/export items in a clean submenu BEFORE the trailing divider + Delete,
+        // preserving the invariant that Delete is always strictly the last destructive menu item.
+        val moreGroup = createMoreActionsMenuGroup(pasteData, fromSearchWindow)
+        if (moreGroup != null) {
+            val dividerIdx = items.indexOfLast { it === ContextMenuDivider }
+            if (dividerIdx >= 0) {
+                items.add(dividerIdx, moreGroup)
+            } else {
+                items.add(moreGroup)
+            }
         }
         return items
     }
