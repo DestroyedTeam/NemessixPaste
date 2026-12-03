@@ -45,4 +45,8 @@ interface UISupport {
     )
 
     fun jumpPrivacyAccessibility()
+
+    fun jumpPrivacyInputMonitoring() {}
+
+    fun revealAppInFinder() {}
 }

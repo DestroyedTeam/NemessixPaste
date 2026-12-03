@@ -91,6 +91,10 @@ object MacAppUtils {
         INSTANCE.setWindowLevelPopUpMenu(windowPtr)
     }
 
+    fun configureFloatingGuideWindow(windowPtr: Pointer?) {
+        runCatching { INSTANCE.configureFloatingGuideWindow(windowPtr) }
+    }
+
     fun applyNativeShelfMaterial(
         windowPtr: Pointer?,
         isDark: Boolean,
@@ -154,6 +158,22 @@ object MacAppUtils {
     }
 
     fun checkAccessibilityPermissions(): Boolean = INSTANCE.checkAccessibilityPermissions()
+
+    fun requestAccessibilityPermissions(): Boolean =
+        runCatching { INSTANCE.requestAccessibilityPermissions() }.getOrDefault(false)
+
+    fun checkInputMonitoringPermissions(): Boolean =
+        runCatching { INSTANCE.checkInputMonitoringPermissions() }.getOrDefault(true)
+
+    fun requestInputMonitoringPermissions(): Boolean =
+        runCatching { INSTANCE.requestInputMonitoringPermissions() }.getOrDefault(false)
+
+    fun revealAppBundleInFinder(): Boolean = runCatching { INSTANCE.revealAppBundleInFinder() }.getOrDefault(false)
+
+    fun getSystemSettingsWindowBounds(): MacScreenRect? =
+        runCatching {
+            parseMacScreenRect(MacosApi.getString(INSTANCE.getSystemSettingsWindowBounds()))
+        }.getOrNull()
 
     fun isReduceMotionEnabled(): Boolean = INSTANCE.isReduceMotionEnabled()
 
@@ -259,4 +279,23 @@ internal object MacSearchPasteRequestSource {
     private val allocatedRequest = AtomicLong(0L)
 
     fun next(): Long = allocatedRequest.incrementAndGet().also { check(it > 0L) }
+}
+
+data class MacScreenRect(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+)
+
+internal fun parseMacScreenRect(raw: String?): MacScreenRect? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    val parts = text.split(',')
+    if (parts.size != 4) return null
+    val x = parts[0].toIntOrNull() ?: return null
+    val y = parts[1].toIntOrNull() ?: return null
+    val width = parts[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val height = parts[3].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return MacScreenRect(x = x, y = y, width = width, height = height)
 }

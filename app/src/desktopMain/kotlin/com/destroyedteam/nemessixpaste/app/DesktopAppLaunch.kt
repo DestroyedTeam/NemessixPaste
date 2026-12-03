@@ -108,12 +108,14 @@ class DesktopAppLaunch(
         val appLaunchState: DesktopAppLaunchState =
             if (platform.isMacos()) {
                 val accessibilityPermissions = MacAppUtils.checkAccessibilityPermissions()
+                val inputMonitoringPermissions = MacAppUtils.checkInputMonitoringPermissions()
                 DesktopAppLaunchState(
-                    pid,
-                    acquiredLock,
-                    firstLaunch,
-                    accessibilityPermissions,
-                    null,
+                    pid = pid,
+                    acquiredLock = acquiredLock,
+                    firstLaunch = firstLaunch,
+                    accessibilityPermissions = accessibilityPermissions,
+                    installFrom = null,
+                    inputMonitoringPermissions = inputMonitoringPermissions,
                 )
             } else if (platform.isWindows()) {
                 val path = appPathProvider.pasteAppPath.toNioPath()

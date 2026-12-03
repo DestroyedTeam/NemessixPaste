@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.app.generated.resources.application_icon
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
+import com.destroyedteam.nemessixpaste.ui.settings.PermissionGuideHudWindow
 import com.destroyedteam.nemessixpaste.ui.tray.TrayView
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
@@ -39,7 +40,8 @@ internal fun shouldShowAccessibilityRecoveryOnStartup(
     isMacos: Boolean,
     firstLaunch: Boolean,
     accessibilityPermissions: Boolean,
-): Boolean = isMacos && !firstLaunch && !accessibilityPermissions
+    inputMonitoringPermissions: Boolean = true,
+): Boolean = isMacos && !firstLaunch && (!accessibilityPermissions || !inputMonitoringPermissions)
 
 @Composable
 fun ApplicationScope.NemessixPasteWindows(
@@ -87,6 +89,7 @@ fun ApplicationScope.NemessixPasteWindows(
                 isMacos = isMacos,
                 firstLaunch = appLaunchState.firstLaunch,
                 accessibilityPermissions = appLaunchState.accessibilityPermissions,
+                inputMonitoringPermissions = appLaunchState.inputMonitoringPermissions,
             )
         ) {
             appWindowManager.saveCurrentActiveAppInfo()
@@ -107,5 +110,12 @@ fun ApplicationScope.NemessixPasteWindows(
     val bubbleWindowInfo by appWindowManager.bubbleWindowInfo.collectAsState()
     if (bubbleWindowInfo.show) {
         BubbleWindow(windowIcon)
+    }
+
+    if (isMacos) {
+        val permissionGuideHudInfo by appWindowManager.permissionGuideHudInfo.collectAsState()
+        if (permissionGuideHudInfo.show) {
+            PermissionGuideHudWindow(windowIcon)
+        }
     }
 }

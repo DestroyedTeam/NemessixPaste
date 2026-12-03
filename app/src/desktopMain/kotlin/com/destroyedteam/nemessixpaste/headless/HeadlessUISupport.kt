@@ -59,4 +59,12 @@ class HeadlessUISupport(
     override fun jumpPrivacyAccessibility() {
         logger.info { "Headless mode: cannot open privacy accessibility settings" }
     }
+
+    override fun jumpPrivacyInputMonitoring() {
+        logger.info { "Headless mode: cannot open privacy input monitoring settings" }
+    }
+
+    override fun revealAppInFinder() {
+        logger.info { "Headless mode: cannot reveal application bundle in Finder" }
+    }
 }
