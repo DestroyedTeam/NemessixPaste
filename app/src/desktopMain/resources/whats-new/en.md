@@ -1,3 +1,14 @@
+# [0.2.0] - 2026-12-03
+
+## vNext: Shared Rust Core, Big Bang Split Words, Granular Extraction & Composite Paste
+
+NemessixPaste `0.2.0` introduces the cross-platform shared Rust core (`nemessix-core`), delivering intelligent Big Bang tokenization, granular sub-item extraction, composite rich-media merge, and a redesigned card-tracking floating inspector across macOS, Windows 11, and Linux:
+
+- **Shared Rust core & Big Bang Split Words.** Native C FFI core (`darwin-aarch64`, `win32-x86-64`, `linux-x86-64` / `linux-aarch64`) powering CJK/Latin segmentation, 17 structured entity recognizers (OTP codes, tracking numbers, URLs, emails, amounts, IPs, paths, code identifiers), 4 rejoin modes, and drag/Shift range selection.
+- **Granular sub-item extraction & native OCR.** Extracts stacked files, stacked images, flat RTFD/RTF embedded pictures, and HTML assets (with strict Windows UNC/SMB URI blocking), supporting category filters, per-item copy, batch Save-As, and offline Apple Vision (macOS) / WinRT (Windows) OCR.
+- **Composite merge & target-aware P1–P6 routing.** Adds Collector Mode and composite rich-media merging (text + images + links + files) with app-aware delivery profiles (including WeChat/QQ rich-edit XML, native rich documents, sequential steps, and high-res long PNG rendering).
+- **Card-tracking floating BubbleWindow & mixed-DPI anchoring.** Redesigned Anchor Option A floating inspector tracks the selected card smoothly during horizontal shelf scrolling (including minimal-delta offscreen scroll for card #7+ and per-monitor density tracking on mixed-DPI setups), verified clip-free across all 10 locales.
+
 # [0.1.0] - 2026-12-03
 
 ## First public open-source release (macOS, Windows & Linux)

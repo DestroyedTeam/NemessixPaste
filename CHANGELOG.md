@@ -4,6 +4,14 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.2.0] - 2026-12-03
+
+### vNext Shared Rust Core, Granular Extraction, Big Bang UI & Composite Merge
+- **Shared Rust Core (`crates/nemessix-core`)**: Added cross-platform native Rust library (`0.2.0`) bundled via JNA across macOS ARM64, Windows x64, and Linux x64/ARM64 for tokenization, entity recognition, RTF/RTFD/HTML asset extraction, WeChat/QQ rich-edit XML projection, and target-aware P1–P6 paste profile planning.
+- **Big Bang Split Words & Granular Sub-Item Inspector**: Added 17 structured entity extractors, 4 rejoin modes, multi-item extraction across 14 clipboard morphologies, native Apple Vision (macOS) and Windows WinRT offline OCR, and strict Windows UNC/SMB URI security hardening (`file://`, `file:////`, backslash, and percent-encoded variants).
+- **Composite Merge & Collector Mode**: Added multi-item merge into canonical composite clips with target-aware paste profiles, sequential step playback, and crisp cross-platform long PNG card rendering (`PingFang SC` / `Microsoft YaHei UI` / `Noto Sans CJK SC` with crisp `LINK`/`FILE`/`IMG` badges).
+- **Anchor Option A Floating BubbleWindow & Multi-Monitor Polish**: Redesigned floating inspector shell with card-tracking horizontal glide, minimal-delta offscreen scroll tracking, per-monitor density resolution for mixed-DPI setups, 10-locale header zero-clipping (`576dp`), OS-native shortcut hints (`⌘ 1–9` / `Ctrl 1–9`), and updated dependencies (`compose-plugin 1.12.2`, `clikt 5.2.1`).
+
 ## [0.1.0] - 2026-12-03
 
 ### First Public Open-Source Release & Full Independence

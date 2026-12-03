@@ -88,6 +88,7 @@ class CompositeClipboardService(
         ) : RenderedBlock
 
         data class PillBlock(
+            val badge: String,
             val label: String,
             val accent: Color,
             override val height: Int,
@@ -520,11 +521,11 @@ class CompositeClipboardService(
                     }
                     is CompositeBlock.Link -> {
                         val label = block.title?.takeIf { it.isNotBlank() }?.let { "$it — ${block.url}" } ?: block.url
-                        measured.add(RenderedBlock.PillBlock("🔗 $label", Color(0x2563EB), metaFm.height + 24))
+                        measured.add(RenderedBlock.PillBlock("LINK", label, Color(0x2563EB), metaFm.height + 24))
                     }
                     is CompositeBlock.File -> {
                         measured.add(
-                            RenderedBlock.PillBlock("📎 ${block.fileName}", Color(0x7C3AED), metaFm.height + 24),
+                            RenderedBlock.PillBlock("FILE", block.fileName, Color(0x7C3AED), metaFm.height + 24),
                         )
                     }
                     is CompositeBlock.Image -> {
@@ -543,7 +544,8 @@ class CompositeClipboardService(
                         } else {
                             measured.add(
                                 RenderedBlock.PillBlock(
-                                    "🖼 ${block.fileName}",
+                                    "IMG",
+                                    block.fileName,
                                     Color(0x059669),
                                     metaFm.height + 24,
                                 ),
@@ -633,10 +635,34 @@ class CompositeClipboardService(
                             g.color = Color(block.accent.red, block.accent.green, block.accent.blue, 120)
                             g.stroke = BasicStroke(1f)
                             g.draw(pill)
+
+                            val badgeFont = selectCjkCapableFont(Font.BOLD, 12)
+                            val badgeFm = g.getFontMetrics(badgeFont)
+                            val badgeWidth = badgeFm.stringWidth(block.badge) + 14
+                            val badgeHeight = badgeFm.height + 6
+                            val badgeX = LONG_IMAGE_PADDING + 12
+                            val badgeY = y + (block.height - badgeHeight) / 2
+                            val badgeRect =
+                                RoundRectangle2D.Float(
+                                    badgeX.toFloat(),
+                                    badgeY.toFloat(),
+                                    badgeWidth.toFloat(),
+                                    badgeHeight.toFloat(),
+                                    6f,
+                                    6f,
+                                )
+                            g.color = block.accent
+                            g.fill(badgeRect)
+                            g.font = badgeFont
+                            g.color = Color.WHITE
+                            g.drawString(block.badge, badgeX + 7, badgeY + 3 + badgeFm.ascent)
+
+                            val textStartX = badgeX + badgeWidth + 10
+                            val maxLabelWidth = (LONG_IMAGE_PADDING + contentWidth - 14 - textStartX).coerceAtLeast(80)
                             g.font = metaFont
                             g.color = block.accent
-                            val trimmed = truncateToWidth(block.label, metaFm, contentWidth - 28)
-                            g.drawString(trimmed, LONG_IMAGE_PADDING + 14, y + 12 + metaFm.ascent)
+                            val trimmed = truncateToWidth(block.label, metaFm, maxLabelWidth)
+                            g.drawString(trimmed, textStartX, y + 12 + metaFm.ascent)
                         }
                     }
                     y += block.height + LONG_IMAGE_BLOCK_GAP
