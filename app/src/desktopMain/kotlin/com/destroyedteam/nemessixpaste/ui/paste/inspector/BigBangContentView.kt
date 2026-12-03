@@ -750,6 +750,7 @@ fun BigBangPanel(
                                 maxLines = 1,
                                 modifier =
                                     Modifier
+                                        .testTag("bigbang_clear_btn")
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             selectedIndices = emptySet()
@@ -782,6 +783,7 @@ fun BigBangPanel(
                                 maxLines = 1,
                                 modifier =
                                     Modifier
+                                        .testTag("bigbang_select_all_btn")
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
                                             selectedIndices = visibleTokens.map { it.index }.toSet()

@@ -248,8 +248,8 @@ internal fun computeAdaptiveBubbleSize(
                 }
             BubbleWindowTab.SUB_ITEMS ->
                 when {
-                    subItemCount <= 2 -> 258.dp
-                    subItemCount <= 4 -> 328.dp
+                    subItemCount <= 2 -> 284.dp
+                    subItemCount <= 3 -> 352.dp
                     else -> 392.dp
                 }
         }
@@ -445,19 +445,24 @@ fun BubbleWindow(windowIcon: Painter?) {
     }
 
     // Auto-hide smoothly if the user manually scrolls the target card completely out of view,
-    // without prematurely dismissing while an automatic selection scroll is bringing card #7 in.
+    // waiting for active scroll/inertia flings to settle so Card #7 auto-scroll never hides
+    // prematurely and long trackpad flings still clean up once the card stays off-screen.
     LaunchedEffect(visibleItemCenterX, bubbleWindowInfo.show, selectedIndexes) {
         if (bubbleWindowInfo.show && visibleItemCenterX == null) {
             delay(220.milliseconds)
             val listState = pasteSelectionViewModel.searchListState
-            val stillScrolling = listState?.isScrollInProgress == true
+            var waited = 0
+            while (listState?.isScrollInProgress == true && waited < 10) {
+                delay(60.milliseconds)
+                waited++
+            }
             val index = searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
             val stillMissing =
                 listState
                     ?.layoutInfo
                     ?.visibleItemsInfo
                     ?.none { it.index == index } == true
-            if (!stillScrolling && stillMissing) {
+            if (listState?.isScrollInProgress != true && stillMissing) {
                 appWindowManager.hideBubbleWindow()
             }
         }
@@ -574,10 +579,99 @@ private fun BubbleWindowContent(
     reducedMotion: Boolean,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
+    var bigBangOptionsExpanded by remember(pasteId) { mutableStateOf(false) }
+    val bigBangOptionsState = remember(pasteId) { BigBangOptionsState() }
+
+    val pasteType = pasteData?.getType()
+    val canEdit = pasteType != null && (pasteType.isText() || pasteType.isHtml())
+    val canBigBang = !bigBangText.isNullOrBlank()
+    val canInspect = subItemCount > 0
+
+    BubbleWindowShell(
+        visible = visible,
+        pasteId = pasteId,
+        loading = loading,
+        hasData = pasteData != null,
+        typeLabel = pasteData?.let { copywriter.getText(it.getTypeName()) }.orEmpty(),
+        cardPositionNumber = cardPositionNumber,
+        activeTab = activeTab,
+        onActiveTabChange = onActiveTabChange,
+        canBigBang = canBigBang,
+        canInspect = canInspect,
+        canEdit = canEdit,
+        subItemCount = subItemCount,
+        copywriter = copywriter,
+        bigBangOptionsState = bigBangOptionsState,
+        bigBangOptionsExpanded = bigBangOptionsExpanded,
+        onBigBangOptionsExpandedChange = { bigBangOptionsExpanded = it },
+        onEscape = onEscape,
+        beaconFraction = beaconFraction,
+        isMac = isMac,
+        isWindows = isWindows,
+        reducedMotion = reducedMotion,
+    ) { tab ->
+        if (pasteData != null && pasteType != null) {
+            when (tab) {
+                BubbleWindowTab.EDIT -> {
+                    val scope: PasteDataScope? = createPasteDataScope(pasteData)
+                    if (scope != null) {
+                        when {
+                            pasteType.isText() -> scope.PasteTextEditContentView()
+                            pasteType.isHtml() -> scope.PasteHtmlEditContentView()
+                        }
+                    }
+                }
+                BubbleWindowTab.BIG_BANG -> {
+                    BigBangContentView(
+                        sourceText = bigBangText.orEmpty(),
+                        optionsState = bigBangOptionsState,
+                        showInlineOptionsButton = false,
+                        fromSearchWindow = true,
+                    )
+                }
+                BubbleWindowTab.SUB_ITEMS -> {
+                    SubItemInspectorView(
+                        pasteData = pasteData,
+                        onOpenBigBangWithText = { extractedText ->
+                            onOverrideBigBangText(extractedText)
+                            onActiveTabChange(BubbleWindowTab.BIG_BANG)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BubbleWindowShell(
+    visible: Boolean,
+    pasteId: Long,
+    loading: Boolean,
+    hasData: Boolean,
+    typeLabel: String,
+    cardPositionNumber: Int?,
+    activeTab: BubbleWindowTab,
+    onActiveTabChange: (BubbleWindowTab) -> Unit,
+    canBigBang: Boolean,
+    canInspect: Boolean,
+    canEdit: Boolean,
+    subItemCount: Int,
+    copywriter: GlobalCopywriter,
+    bigBangOptionsState: BigBangOptionsState,
+    bigBangOptionsExpanded: Boolean,
+    onBigBangOptionsExpandedChange: (Boolean) -> Unit,
+    onEscape: () -> Unit,
+    beaconFraction: Float,
+    isMac: Boolean,
+    isWindows: Boolean,
+    reducedMotion: Boolean,
+    tabContent: @Composable (BubbleWindowTab) -> Unit,
+) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val highContrast = LocalSystemContrast.current != null
 
-    // Origin-aware Liquid Materialize entrance (0.955 -> 1.0, +8dp -> 0dp, 175ms Apple ease-out)
+    // Origin-aware Liquid Materialize entrance (0.955 -> 1.0, +10px -> 0, 175ms Apple ease-out)
     val enterProgress = remember { Animatable(0f) }
     LaunchedEffect(visible) {
         if (visible) {
@@ -618,7 +712,7 @@ private fun BubbleWindowContent(
 
     val cornerRadius =
         when {
-            isWindows -> 12.dp
+            isWindows -> 8.dp
             isMac -> 18.dp
             else -> 16.dp
         }
@@ -637,27 +731,44 @@ private fun BubbleWindowContent(
             else -> Color(0xFF0F172A).copy(alpha = 0.09f)
         }
 
-    var bigBangOptionsExpanded by remember(pasteId) { mutableStateOf(false) }
-    val bigBangOptionsState = remember(pasteId) { BigBangOptionsState() }
-
     val progress = enterProgress.value
     val scaleFactor = if (reducedMotion) 1f else 0.955f + 0.045f * progress
     val translateYPx = if (reducedMotion) 0f else (1f - progress) * 10f
+
+    // On Windows (opaque DWM-rounded window), keep the outer surface stationary to prevent any
+    // opaque AWT frame flash during entrance and animate the inner content smoothly instead.
+    val outerLayerModifier =
+        if (isWindows) {
+            Modifier
+        } else {
+            Modifier.graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                scaleX = scaleFactor
+                scaleY = scaleFactor
+                translationY = translateYPx
+                transformOrigin = TransformOrigin(animatedBeaconFraction, 1f)
+            }
+        }
+    val innerLayerModifier =
+        if (isWindows) {
+            Modifier.graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                translationY = if (reducedMotion) 0f else (1f - progress) * 6f
+            }
+        } else {
+            Modifier
+        }
 
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = progress.coerceIn(0f, 1f)
-                    scaleX = scaleFactor
-                    scaleY = scaleFactor
-                    translationY = translateYPx
-                    transformOrigin = TransformOrigin(animatedBeaconFraction, 1f)
-                }.onPreviewKeyEvent { keyEvent ->
+                .testTag("bubble_window_shell")
+                .then(outerLayerModifier)
+                .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.key == Key.Escape && keyEvent.type == KeyEventType.KeyDown) {
                         if (bigBangOptionsExpanded) {
-                            bigBangOptionsExpanded = false
+                            onBigBangOptionsExpandedChange(false)
                         } else {
                             onEscape()
                         }
@@ -687,6 +798,7 @@ private fun BubbleWindowContent(
             modifier =
                 Modifier
                     .fillMaxSize()
+                    .then(innerLayerModifier)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -696,12 +808,7 @@ private fun BubbleWindowContent(
                     strokeWidth = 2.dp,
                     color = AppUIColors.searchPrimary,
                 )
-            } else if (pasteData != null) {
-                val pasteType = pasteData.getType()
-                val canEdit = pasteType.isText() || pasteType.isHtml()
-                val canBigBang = !bigBangText.isNullOrBlank()
-                val canInspect = subItemCount > 0
-
+            } else if (hasData) {
                 val resolvedTab =
                     when (activeTab) {
                         BubbleWindowTab.EDIT ->
@@ -763,6 +870,7 @@ private fun BubbleWindowContent(
                                         icon = MaterialSymbols.Rounded.Auto_awesome,
                                         selected = resolvedTab == BubbleWindowTab.BIG_BANG,
                                         isDark = isDark,
+                                        testTag = "bubble_tab_BIG_BANG",
                                         onClick = { onActiveTabChange(BubbleWindowTab.BIG_BANG) },
                                     )
                                 }
@@ -773,6 +881,7 @@ private fun BubbleWindowContent(
                                         icon = MaterialSymbols.Rounded.Stacks,
                                         selected = resolvedTab == BubbleWindowTab.SUB_ITEMS,
                                         isDark = isDark,
+                                        testTag = "bubble_tab_SUB_ITEMS",
                                         onClick = { onActiveTabChange(BubbleWindowTab.SUB_ITEMS) },
                                     )
                                 }
@@ -782,6 +891,7 @@ private fun BubbleWindowContent(
                                         icon = MaterialSymbols.Rounded.Edit,
                                         selected = resolvedTab == BubbleWindowTab.EDIT,
                                         isDark = isDark,
+                                        testTag = "bubble_tab_EDIT",
                                         onClick = { onActiveTabChange(BubbleWindowTab.EDIT) },
                                     )
                                 }
@@ -791,7 +901,6 @@ private fun BubbleWindowContent(
                         Spacer(modifier = Modifier.weight(1f))
 
                         // Contextual Card Anchor Badge (#5 · Text) for unmistakable spatial binding
-                        val typeLabel = copywriter.getText(pasteData.getTypeName())
                         val badgeText =
                             if (cardPositionNumber != null) {
                                 "#$cardPositionNumber · $typeLabel"
@@ -799,6 +908,7 @@ private fun BubbleWindowContent(
                                 typeLabel
                             }
                         Surface(
+                            modifier = Modifier.testTag("bubble_card_badge"),
                             shape = RoundedCornerShape(8.dp),
                             color = AppUIColors.searchPrimary.copy(alpha = if (isDark) 0.16f else 0.09f),
                         ) {
@@ -832,13 +942,13 @@ private fun BubbleWindowContent(
                                     active = bigBangOptionsExpanded,
                                     isDark = isDark,
                                     testTag = "bigbang_options_btn",
-                                    onClick = { bigBangOptionsExpanded = !bigBangOptionsExpanded },
+                                    onClick = { onBigBangOptionsExpandedChange(!bigBangOptionsExpanded) },
                                 )
                                 BigBangOptionsMenu(
                                     expanded = bigBangOptionsExpanded,
                                     state = bigBangOptionsState,
                                     copywriter = copywriter,
-                                    onDismiss = { bigBangOptionsExpanded = false },
+                                    onDismiss = { onBigBangOptionsExpandedChange(false) },
                                 )
                             }
                         }
@@ -848,6 +958,7 @@ private fun BubbleWindowContent(
                             contentDescription = copywriter.getText("cancel"),
                             active = false,
                             isDark = isDark,
+                            testTag = "bubble_close_btn",
                             onClick = onEscape,
                         )
                     }
@@ -868,34 +979,7 @@ private fun BubbleWindowContent(
                             },
                             label = "BubbleTabTransition",
                         ) { tab ->
-                            when (tab) {
-                                BubbleWindowTab.EDIT -> {
-                                    val scope: PasteDataScope? = createPasteDataScope(pasteData)
-                                    if (scope != null) {
-                                        when {
-                                            pasteType.isText() -> scope.PasteTextEditContentView()
-                                            pasteType.isHtml() -> scope.PasteHtmlEditContentView()
-                                        }
-                                    }
-                                }
-                                BubbleWindowTab.BIG_BANG -> {
-                                    BigBangContentView(
-                                        sourceText = bigBangText.orEmpty(),
-                                        optionsState = bigBangOptionsState,
-                                        showInlineOptionsButton = false,
-                                        fromSearchWindow = true,
-                                    )
-                                }
-                                BubbleWindowTab.SUB_ITEMS -> {
-                                    SubItemInspectorView(
-                                        pasteData = pasteData,
-                                        onOpenBigBangWithText = { extractedText ->
-                                            onOverrideBigBangText(extractedText)
-                                            onActiveTabChange(BubbleWindowTab.BIG_BANG)
-                                        },
-                                    )
-                                }
-                            }
+                            tabContent(tab)
                         }
                     }
                 }
@@ -991,6 +1075,7 @@ internal fun BubbleModeTabPill(
     selected: Boolean,
     isDark: Boolean = false,
     countBadge: Int? = null,
+    testTag: String? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1030,6 +1115,7 @@ internal fun BubbleModeTabPill(
     Box(
         modifier =
             Modifier
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale

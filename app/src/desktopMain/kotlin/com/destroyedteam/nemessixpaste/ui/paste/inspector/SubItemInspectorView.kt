@@ -351,9 +351,9 @@ fun SubItemInspectorPanel(
             Text(
                 text =
                     if (selectedIds.isEmpty()) {
-                        "${filteredItems.size}"
+                        "${copywriter.getText("all")} · ${filteredItems.size}"
                     } else {
-                        "${selectedIds.size}/${subItems.size}"
+                        "${selectedIds.size} / ${subItems.size}"
                     },
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,

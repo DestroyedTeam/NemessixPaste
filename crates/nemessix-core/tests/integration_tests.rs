@@ -476,3 +476,312 @@ fn composite_document_projects_to_all_formats() {
     assert_eq!(reparsed.attachments.len(), 1);
     assert!(reparsed.attachments[0].display_name.ends_with("shot.png"));
 }
+
+#[test]
+fn bigbang_exhaustive_entities_multilingual_emoji_and_utf16_offsets() {
+    let text = concat!(
+        "请核对：URL https://nemessix.dev/docs?q=1&lang=zh，",
+        "邮箱 ops@nemessix.dev，路径 /Users/demo/notes.md，",
+        "IP 192.168.10.42，UUID 550e8400-e29b-41d4-a716-446655440000，",
+        "MAC aa:bb:cc:dd:ee:ff，颜色 #0A84FF，提交 35fea78e，",
+        "时间 2026-12-03T20:15:00Z，验证码 619204，快递 SF9876543210123，",
+        "电话 +86 138-0013-8000，版本 v0.2.0，金额 ¥299.50，",
+        "提醒 @vincent #vNext，接口 fetchUserProfile 和 snake_case_val！",
+        "日本語テスト 한국어 家庭👨‍👩‍👧‍👦 🇨🇳"
+    );
+
+    // 1. Word granularity + exact UTF-8 & UTF-16 offset verification on every token
+    let word_res = tokenize_big_bang(text, &TokenizeOptions::default());
+    assert!(word_res.tokens.len() > 25);
+    let utf16_units: Vec<u16> = text.encode_utf16().collect();
+    for tok in &word_res.tokens {
+        assert_eq!(
+            &text[tok.byte_start..tok.byte_end],
+            tok.text.as_str(),
+            "UTF-8 byte slice mismatch for token {:?}",
+            tok
+        );
+        let decoded_u16 = String::from_utf16(&utf16_units[tok.utf16_start..tok.utf16_end])
+            .expect("valid UTF-16 slice");
+        assert_eq!(
+            decoded_u16, tok.text,
+            "UTF-16 slice mismatch for token {:?}",
+            tok
+        );
+    }
+
+    let has_entity = |kind: EntityKind, needle: &str| {
+        word_res
+            .tokens
+            .iter()
+            .any(|t| t.entity_kind == Some(kind) && t.text.contains(needle))
+    };
+    assert!(has_entity(EntityKind::Url, "https://nemessix.dev/docs?q=1&lang=zh"));
+    assert!(has_entity(EntityKind::Email, "ops@nemessix.dev"));
+    assert!(has_entity(EntityKind::FilePath, "/Users/demo/notes.md"));
+    assert!(has_entity(EntityKind::IpAddress, "192.168.10.42"));
+    assert!(has_entity(
+        EntityKind::Uuid,
+        "550e8400-e29b-41d4-a716-446655440000"
+    ));
+    assert!(has_entity(EntityKind::MacAddress, "aa:bb:cc:dd:ee:ff"));
+    assert!(has_entity(EntityKind::HexColor, "#0A84FF"));
+    assert!(has_entity(EntityKind::IsoDateTime, "2026-12-03T20:15:00Z"));
+    assert!(has_entity(EntityKind::OtpCode, "619204"));
+    assert!(has_entity(EntityKind::TrackingNumber, "SF9876543210123"));
+    assert!(has_entity(EntityKind::SemVer, "v0.2.0"));
+    assert!(has_entity(EntityKind::Currency, "¥299.50"));
+    assert!(has_entity(EntityKind::Mention, "@vincent"));
+    assert!(has_entity(EntityKind::Hashtag, "#vNext"));
+    assert!(has_entity(EntityKind::CodeIdentifier, "fetchUserProfile"));
+    assert!(has_entity(EntityKind::CodeIdentifier, "snake_case_val"));
+
+    // 2. Char (grapheme-cluster) mode keeps multi-codepoint ZWJ family & flag emojis intact!
+    let char_res = tokenize_big_bang(
+        "家庭👨‍👩‍👧‍👦🇨🇳AB",
+        &TokenizeOptions {
+            granularity: TokenGranularity::Char,
+            sub_split_identifiers: false,
+            hide_punctuation: false,
+        },
+    );
+    let graphemes: Vec<&str> = char_res.tokens.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(graphemes, vec!["家", "庭", "👨‍👩‍👧‍👦", "🇨🇳", "A", "B"]);
+}
+
+#[test]
+fn bigbang_all_four_rejoin_modes_out_of_order_and_toggle_combinations() {
+    let text = "调用 getPasteItem、parse_html_assets 与 v0.2.0！";
+    let res = tokenize_big_bang(
+        text,
+        &TokenizeOptions {
+            granularity: TokenGranularity::Word,
+            sub_split_identifiers: true,
+            hide_punctuation: true,
+        },
+    );
+    assert!(res.tokens.iter().all(|t| !t.is_punctuation));
+    let words: Vec<&str> = res.tokens.iter().map(|t| t.text.as_str()).collect();
+    assert!(words.contains(&"Paste"));
+    assert!(words.contains(&"html"));
+    assert!(words.contains(&"assets"));
+
+    let i_call = res.tokens.iter().position(|t| t.text == "调用").unwrap();
+    let i_paste = res.tokens.iter().position(|t| t.text == "Paste").unwrap();
+    let i_ver = res.tokens.iter().position(|t| t.text == "v0.2.0").unwrap();
+
+    // Out-of-order + duplicate + out-of-bounds indices must normalize cleanly.
+    let messy = &[i_ver, i_call, i_paste, i_call, 9999];
+    assert_eq!(
+        rejoin_tokens(text, &res.tokens, messy, RejoinMode::Smart),
+        "调用 Paste v0.2.0"
+    );
+    assert_eq!(
+        rejoin_tokens(text, &res.tokens, messy, RejoinMode::Space),
+        "调用 Paste v0.2.0"
+    );
+    assert_eq!(
+        rejoin_tokens(text, &res.tokens, messy, RejoinMode::Newline),
+        "调用\nPaste\nv0.2.0"
+    );
+    assert_eq!(
+        rejoin_tokens(text, &res.tokens, messy, RejoinMode::Raw),
+        "调用Pastev0.2.0"
+    );
+    assert_eq!(rejoin_tokens(text, &res.tokens, &[], RejoinMode::Smart), "");
+}
+
+#[test]
+fn bigbang_long_multi_paragraph_document_stability() {
+    let para = "NemessixPaste v0.2.0 支持跨平台图文混排、大爆炸拆词、验证码 849201 提取以及 https://github.com/DestroyedTeam/NemessixPaste 链接识别。\n\n";
+    let long_doc = para.repeat(45); // ~5,400 chars across 45 paragraphs
+    let res = tokenize_big_bang(&long_doc, &TokenizeOptions::default());
+    assert!(res.tokens.len() > 400);
+    for tok in &res.tokens {
+        assert_eq!(&long_doc[tok.byte_start..tok.byte_end], tok.text.as_str());
+    }
+    let fts = build_search_tokens(&long_doc);
+    assert!(fts.contains("849201"));
+    assert!(fts.contains("https://github.com/DestroyedTeam/NemessixPaste"));
+}
+
+#[test]
+fn extractors_malformed_truncated_and_security_inputs_never_panic() {
+    // Malformed / truncated flat-rtfd headers
+    assert!(parse_flat_rtfd(b"").is_err());
+    assert!(parse_flat_rtfd(b"not-rtfd-magic").is_err());
+    assert!(parse_flat_rtfd(b"rtfd\0\0\0\0\x03\x00\x00\x00\xff\xff\xff\x7f").is_err());
+
+    // Malformed RTF with unbalanced braces & odd hex & huge \bin
+    let bad_rtfs: &[&[u8]] = &[
+        b"",
+        b"{\\rtf1 {\\pict\\pngblip zzzz",
+        b"{\\rtf1 {\\pict\\pngblip\\bin999999999 abc}}",
+        b"{\\rtf1 {\\pict\\wmetafile8 010203}}",
+        b"{\\rtf1 {\\pict\\dibitmap 00}}",
+    ];
+    for sample in bad_rtfs {
+        let _ = extract_rtf_pictures(sample);
+    }
+
+    // HTML security + budget checks: reject UNC, backslash UNC, traversal, oversize inline
+    assert_eq!(parse_safe_file_uri("file://10.0.0.1/share/a.png"), None);
+    assert_eq!(parse_safe_file_uri("http://example.com/a.png"), None);
+    let huge_replacement = format!("data:image/png;base64,{}", "A".repeat(4096));
+    let mut reps = HashMap::new();
+    reps.insert("file:///tmp/big.png".to_string(), huge_replacement);
+    let html = r#"<img src="file:///tmp/big.png"/>"#;
+    let bounded = rewrite_html_for_web_inline(html, &reps, 512);
+    assert!(
+        !bounded.contains("data:image/png;base64,AAAA"),
+        "Inline image exceeding byte budget must not be inlined"
+    );
+
+    // IM XML malformed + UTF-16LE BOM + entity escaping round-trip
+    assert!(parse_im_richedit_bytes(b"").is_err());
+    assert!(parse_im_richedit_bytes(b"<UnknownRoot><Foo/></UnknownRoot>").is_err());
+    let special_doc = ImRichDocument {
+        dialect: ImXmlDialect::WeChat,
+        elements: vec![
+            ImRichElement::Text {
+                text: "a < b & c > \"d\" 'e'".into(),
+            },
+            ImRichElement::Image {
+                file_path: r"C:\Users\Demo\a&b.png".into(),
+            },
+        ],
+    };
+    let emitted_wc = emit_im_richedit_xml(&special_doc);
+    let mut utf16le_bom = vec![0xFFu8, 0xFEu8];
+    for unit in emitted_wc.encode_utf16() {
+        utf16le_bom.extend_from_slice(&unit.to_le_bytes());
+    }
+    let reparsed_u16 = parse_im_richedit_bytes(&utf16le_bom).expect("parse UTF-16LE BOM WeChat XML");
+    assert_eq!(reparsed_u16.dialect, ImXmlDialect::WeChat);
+    assert_eq!(reparsed_u16.elements.len(), 2);
+}
+
+#[test]
+fn paste_profile_exhaustive_three_os_matrix() {
+    let single_img = CompositeContentSummary {
+        has_text: false,
+        image_count: 1,
+        file_count: 0,
+        link_count: 0,
+        total_blocks: 1,
+    };
+    let mixed_text_img = CompositeContentSummary {
+        has_text: true,
+        image_count: 1,
+        file_count: 0,
+        link_count: 0,
+        total_blocks: 2,
+    };
+    let multi_files = CompositeContentSummary {
+        has_text: false,
+        image_count: 0,
+        file_count: 3,
+        link_count: 0,
+        total_blocks: 3,
+    };
+
+    // 1. Force plain text always yields P1 across all OSes
+    for os in [TargetOs::Macos, TargetOs::Windows, TargetOs::Linux] {
+        let p = plan_paste(&PastePlanRequest {
+            os,
+            app_name: Some("WeChat".into()),
+            window_title: None,
+            force_plain_text: true,
+            allow_native_im_xml: true,
+            content: mixed_text_img.clone(),
+        });
+        assert_eq!(p.profile, PasteProfile::P1PlainText);
+        assert!(p.emit_plain_text);
+        assert!(!p.emit_bitmap_image && !p.emit_file_list && !p.emit_html_data_uri);
+    }
+
+    // 2. Single image into Discord / Slack / Telegram across 3 OSes -> P2 bitmap only (no file-list double-upload!)
+    for (os, app) in [
+        (TargetOs::Macos, "Slack"),
+        (TargetOs::Windows, "Discord.exe"),
+        (TargetOs::Linux, "telegram-desktop"),
+    ] {
+        let p = plan_paste(&PastePlanRequest {
+            os,
+            app_name: Some(app.into()),
+            window_title: None,
+            force_plain_text: false,
+            allow_native_im_xml: true,
+            content: single_img.clone(),
+        });
+        assert_eq!(p.profile, PasteProfile::P2SingleImageBitmap);
+        assert!(p.emit_bitmap_image);
+        assert!(!p.emit_file_list);
+    }
+
+    // 3. Multi-file batch into Finder / Explorer / Nautilus -> P3 file list only
+    for (os, app) in [
+        (TargetOs::Macos, "Finder"),
+        (TargetOs::Windows, "explorer.exe"),
+        (TargetOs::Linux, "org.gnome.Nautilus"),
+    ] {
+        let p = plan_paste(&PastePlanRequest {
+            os,
+            app_name: Some(app.into()),
+            window_title: None,
+            force_plain_text: false,
+            allow_native_im_xml: true,
+            content: multi_files.clone(),
+        });
+        assert_eq!(p.profile, PasteProfile::P3FileBatch);
+        assert!(p.emit_file_list);
+        assert!(!p.emit_bitmap_image);
+    }
+
+    // 4. Apple Notes on macOS -> P5 with flat-rtfd enabled; LibreOffice on Linux -> P5 with RTF \pict (no flat-rtfd)
+    let p_notes = plan_paste(&PastePlanRequest {
+        os: TargetOs::Macos,
+        app_name: Some("Notes".into()),
+        window_title: None,
+        force_plain_text: false,
+        allow_native_im_xml: true,
+        content: mixed_text_img.clone(),
+    });
+    assert_eq!(p_notes.profile, PasteProfile::P5NativeDocRich);
+    assert!(p_notes.emit_flat_rtfd);
+
+    let p_lo_linux = plan_paste(&PastePlanRequest {
+        os: TargetOs::Linux,
+        app_name: Some("soffice.bin".into()),
+        window_title: None,
+        force_plain_text: false,
+        allow_native_im_xml: true,
+        content: mixed_text_img.clone(),
+    });
+    assert_eq!(p_lo_linux.profile, PasteProfile::P5NativeDocRich);
+    assert!(!p_lo_linux.emit_flat_rtfd);
+    assert!(p_lo_linux.emit_rtf_pict);
+
+    // 5. Windows QQ with allow_native_im_xml=false gracefully degrades to SequentialSteps
+    let p_qq_seq = plan_paste(&PastePlanRequest {
+        os: TargetOs::Windows,
+        app_name: Some("QQ.exe".into()),
+        window_title: None,
+        force_plain_text: false,
+        allow_native_im_xml: false,
+        content: mixed_text_img.clone(),
+    });
+    assert_eq!(p_qq_seq.profile, PasteProfile::P6SplitOrNativeIm);
+    assert_eq!(p_qq_seq.delivery_mode, PasteDeliveryMode::SequentialSteps);
+
+    // 6. WebExtension with local file attachments delegates to Desktop Native Messaging Host
+    let p_ext = plan_paste(&PastePlanRequest {
+        os: TargetOs::WebExtension,
+        app_name: Some("Chrome".into()),
+        window_title: None,
+        force_plain_text: false,
+        allow_native_im_xml: false,
+        content: multi_files,
+    });
+    assert_eq!(p_ext.delivery_mode, PasteDeliveryMode::DelegateToDesktopHost);
+}

@@ -113,7 +113,14 @@ pub fn classify_target_app(app_name: Option<&str>, window_title: Option<&str>) -
     if app.contains("wxwork") || app.contains("wecom") || app.contains("企业微信") {
         return TargetAppFamily::WeCom;
     }
-    if app == "qq" || app.contains("ntqq") || app.contains("tencent qq") || app.ends_with("\\qq.exe") {
+    if app == "qq"
+        || app == "qq.exe"
+        || app.contains("ntqq")
+        || app.contains("tencent qq")
+        || app.ends_with("\\qq.exe")
+        || app.ends_with("/qq.exe")
+        || app.ends_with("/qq")
+    {
         return TargetAppFamily::QqNtqq;
     }
     if app.contains("feishu") || app.contains("lark") || app.contains("飞书") {
