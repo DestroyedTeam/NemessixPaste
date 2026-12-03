@@ -468,18 +468,20 @@ class LinuxParityFixesTest {
         }
 
     @Test
-    fun `computeBubbleWindowY places BubbleWindow cleanly above SearchWindow on Linux`() {
+    fun `computeBubbleWindowY places BubbleWindow cleanly above SearchWindow across platforms`() {
         val searchY = 782.dp
         val bubbleHeight = 372.dp
-        val gap = 4.dp
+        val gap = 10.dp
         val topBar = 72.dp
 
         val linuxY = computeBubbleWindowY(searchY, bubbleHeight, gap, topBar, isLinux = true)
-        assertEquals(406.dp, linuxY)
+        assertEquals(400.dp, linuxY)
         assertTrue(linuxY + bubbleHeight <= searchY - gap)
 
+        // Anchor Option A keeps the top search toolbar 100% unobstructed on macOS and Windows too.
         val macY = computeBubbleWindowY(searchY, bubbleHeight, gap, topBar, isLinux = false)
-        assertEquals(478.dp, macY)
+        assertEquals(400.dp, macY)
+        assertTrue(macY + bubbleHeight <= searchY - gap)
     }
 
     @Test

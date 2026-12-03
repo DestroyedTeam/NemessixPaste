@@ -65,7 +65,7 @@ class InspectorUiRenderAndInteractionTest {
                 val theme = ThemeState.createThemeState(NemessixPasteColor, false, dark, false)
                 val scene =
                     edt {
-                        ImageComposeScene(width = 596, height = 448, density = Density(1f)) {
+                        ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
                             CompositionLocalProvider(
                                 LocalThemeState provides theme,
                                 LocalThemeExtState provides ThemeExt.buildThemeExt(dark),
@@ -114,9 +114,11 @@ class InspectorUiRenderAndInteractionTest {
                         preview != null && nodeText(preview).contains("github.com")
                     }
                     edt {
-                        // Save visual proof PNG for inspection
+                        // Advance frame clock past the 130ms chip/pill color transition so visual proof captures steady state.
+                        val settledTime = System.nanoTime() + 250_000_000L
+                        scene.render(settledTime).close()
                         val outDir = File("build/reports/vnext-ui").apply { mkdirs() }
-                        scene.render(System.nanoTime()).use { img ->
+                        scene.render(settledTime + 16_000_000L).use { img ->
                             img.encodeToData(EncodedImageFormat.PNG)!!.use { encoded ->
                                 File(outDir, "bigbang-$lang-${if (dark) "dark" else "light"}.png")
                                     .writeBytes(encoded.bytes)
@@ -176,7 +178,7 @@ class InspectorUiRenderAndInteractionTest {
         val darkTheme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
         val scene =
             edt {
-                ImageComposeScene(width = 596, height = 448, density = Density(1f)) {
+                ImageComposeScene(width = 516, height = 328, density = Density(1f)) {
                     CompositionLocalProvider(
                         LocalThemeState provides darkTheme,
                         LocalThemeExtState provides ThemeExt.buildThemeExt(true),

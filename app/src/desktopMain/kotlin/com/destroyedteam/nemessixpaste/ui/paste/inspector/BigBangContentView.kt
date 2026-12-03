@@ -1,11 +1,21 @@
 package com.destroyedteam.nemessixpaste.ui.paste.inspector
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,25 +26,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -72,6 +86,7 @@ import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Content_paste
 import com.composables.icons.materialsymbols.rounded.Link
 import com.composables.icons.materialsymbols.rounded.Save
+import com.composables.icons.materialsymbols.rounded.Settings
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.core.nativecore.BigBangToken
 import com.destroyedteam.nemessixpaste.core.nativecore.ChipCategory
@@ -83,12 +98,232 @@ import com.destroyedteam.nemessixpaste.core.nativecore.TokenizeOptions
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.ui.LocalThemeState
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import org.koin.compose.koinInject
+
+private val BigBangEaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/**
+ * Shared state for secondary Big Bang tokenization controls tucked into the compact header `⚙`
+ * options popover (keeping the primary workspace serene and clutter-free).
+ */
+@Stable
+class BigBangOptionsState(
+    initialGranularity: TokenGranularity = TokenGranularity.WORD,
+    initialSubSplitIdentifiers: Boolean = false,
+    initialHidePunctuation: Boolean = false,
+    initialRejoinMode: RejoinMode = RejoinMode.SMART,
+) {
+    var granularity by mutableStateOf(initialGranularity)
+    var subSplitIdentifiers by mutableStateOf(initialSubSplitIdentifiers)
+    var hidePunctuation by mutableStateOf(initialHidePunctuation)
+    var rejoinMode by mutableStateOf(initialRejoinMode)
+
+    fun cycleRejoinMode() {
+        rejoinMode =
+            when (rejoinMode) {
+                RejoinMode.SMART -> RejoinMode.SPACE
+                RejoinMode.SPACE -> RejoinMode.NEWLINE
+                RejoinMode.NEWLINE -> RejoinMode.RAW
+                RejoinMode.RAW -> RejoinMode.SMART
+            }
+    }
+}
+
+/**
+ * Compact Apple-inspired popover menu housing the 4 secondary Big Bang power toggles so the main
+ * inspector stays at 3 calm visual strata instead of 6 noisy pill rows.
+ */
+@Composable
+fun BigBangOptionsMenu(
+    expanded: Boolean,
+    state: BigBangOptionsState,
+    copywriter: GlobalCopywriter,
+    onDismiss: () -> Unit,
+) {
+    val isDark = LocalThemeState.current.isCurrentThemeDark
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier =
+            Modifier
+                .width(236.dp)
+                .background(AppUIColors.searchCardBackground),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Granularity segmented pair (Word / Char)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = copywriter.getText("split_words"),
+                    fontSize = 12.sp,
+                    color = AppUIColors.searchOnSurface,
+                    fontWeight = FontWeight.Medium,
+                )
+                Box(
+                    modifier =
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AppUIColors.searchFieldBackground)
+                            .padding(2.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        MiniOptionSegment(
+                            label = copywriter.getText("big_bang_word_mode"),
+                            selected = state.granularity == TokenGranularity.WORD,
+                            isDark = isDark,
+                            testTag = "bigbang_mode_word",
+                            onClick = { state.granularity = TokenGranularity.WORD },
+                        )
+                        MiniOptionSegment(
+                            label = copywriter.getText("big_bang_char_mode"),
+                            selected = state.granularity == TokenGranularity.CHAR,
+                            isDark = isDark,
+                            testTag = "bigbang_mode_char",
+                            onClick = { state.granularity = TokenGranularity.CHAR },
+                        )
+                    }
+                }
+            }
+
+            OptionToggleRow(
+                label = copywriter.getText("big_bang_split_ids"),
+                checked = state.subSplitIdentifiers,
+                testTag = "bigbang_split_ids",
+                onToggle = { state.subSplitIdentifiers = !state.subSplitIdentifiers },
+            )
+
+            OptionToggleRow(
+                label = copywriter.getText("big_bang_hide_punct"),
+                checked = state.hidePunctuation,
+                testTag = "bigbang_hide_punct",
+                onToggle = { state.hidePunctuation = !state.hidePunctuation },
+            )
+
+            HorizontalDivider(color = AppUIColors.searchDivider)
+
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .testTag("bigbang_rejoin_mode")
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable { state.cycleRejoinMode() }
+                        .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = copywriter.getText("big_bang_join"),
+                    fontSize = 12.sp,
+                    color = AppUIColors.searchOnSurface,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "${rejoinModeLabel(state.rejoinMode, copywriter)} ▾",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppUIColors.searchPrimary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniOptionSegment(
+    label: String,
+    selected: Boolean,
+    isDark: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    val bg =
+        if (selected) {
+            if (isDark) Color(0xFF363C4B) else AppUIColors.searchCardBackground
+        } else {
+            Color.Transparent
+        }
+    Box(
+        modifier =
+            Modifier
+                .testTag(testTag)
+                .clip(RoundedCornerShape(6.dp))
+                .background(bg)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) AppUIColors.searchOnSurface else AppUIColors.searchSecondary,
+        )
+    }
+}
+
+@Composable
+private fun OptionToggleRow(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onToggle: () -> Unit,
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) AppUIColors.searchPrimary else AppUIColors.searchFieldBackground,
+        animationSpec = tween(durationMillis = 120),
+    )
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+                .clip(RoundedCornerShape(7.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = AppUIColors.searchOnSurface,
+            fontWeight = FontWeight.Medium,
+        )
+        Box(
+            modifier =
+                Modifier
+                    .width(30.dp)
+                    .height(17.dp)
+                    .clip(CircleShape)
+                    .background(trackColor)
+                    .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(13.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+            )
+        }
+    }
+}
 
 @Composable
 fun BigBangContentView(
     sourceText: String,
+    optionsState: BigBangOptionsState = remember(sourceText) { BigBangOptionsState() },
+    showInlineOptionsButton: Boolean = false,
     fromSearchWindow: Boolean = true,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
@@ -99,6 +334,8 @@ fun BigBangContentView(
     BigBangPanel(
         sourceText = sourceText,
         copywriter = copywriter,
+        optionsState = optionsState,
+        showInlineOptionsButton = showInlineOptionsButton,
         isMac = platform.isMacos(),
         onPaste = { text ->
             appWindowManager.hideBubbleWindow()
@@ -124,6 +361,8 @@ fun BigBangContentView(
 fun BigBangPanel(
     sourceText: String,
     copywriter: GlobalCopywriter,
+    optionsState: BigBangOptionsState = remember(sourceText) { BigBangOptionsState() },
+    showInlineOptionsButton: Boolean = true,
     isMac: Boolean = false,
     onPaste: (String) -> Unit,
     onCopy: (String) -> Unit,
@@ -131,13 +370,17 @@ fun BigBangPanel(
     onOpenUrl: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    var granularity by remember(sourceText) { mutableStateOf(TokenGranularity.WORD) }
-    var subSplitIdentifiers by remember(sourceText) { mutableStateOf(false) }
-    var hidePunctuation by remember(sourceText) { mutableStateOf(false) }
-    var rejoinMode by remember(sourceText) { mutableStateOf(RejoinMode.SMART) }
+    val isDark = LocalThemeState.current.isCurrentThemeDark
+    val reducedMotion = LocalSearchShelfReducedMotion.current
+    val granularity = optionsState.granularity
+    val subSplitIdentifiers = optionsState.subSplitIdentifiers
+    val hidePunctuation = optionsState.hidePunctuation
+    val rejoinMode = optionsState.rejoinMode
+
     var selectedIndices by remember(sourceText) { mutableStateOf(emptySet<Int>()) }
     var lastAnchorIndex by remember(sourceText) { mutableStateOf<Int?>(null) }
     var shiftHeld by remember { mutableStateOf(false) }
+    var inlineOptionsExpanded by remember { mutableStateOf(false) }
 
     val tokens: List<BigBangToken> =
         remember(sourceText, granularity, subSplitIdentifiers) {
@@ -190,7 +433,6 @@ fun BigBangPanel(
                 trimmed.startsWith("https://", ignoreCase = true)
         }
 
-    // Track chip bounds relative to the FlowRow container for smooth drag-swipe selection
     val chipBounds = remember(visibleTokens) { mutableStateMapOf<Int, Rect>() }
     var canvasCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dragStartIndex by remember { mutableStateOf<Int?>(null) }
@@ -240,6 +482,13 @@ fun BigBangPanel(
         }
     }
 
+    val canvasSurfaceColor =
+        if (isDark) {
+            Color(0xFF1A1D24).copy(alpha = 0.78f)
+        } else {
+            Color(0xFFF3F6FB)
+        }
+
     Column(
         modifier =
             Modifier
@@ -268,306 +517,422 @@ fun BigBangPanel(
                         else -> false
                     }
                 },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Row 1: Compact Segmentation Controls
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CompactTogglePill(
-                label = copywriter.getText("big_bang_word_mode"),
-                selected = granularity == TokenGranularity.WORD,
-                testTag = "bigbang_mode_word",
-                onClick = { granularity = TokenGranularity.WORD },
-            )
-            CompactTogglePill(
-                label = copywriter.getText("big_bang_char_mode"),
-                selected = granularity == TokenGranularity.CHAR,
-                testTag = "bigbang_mode_char",
-                onClick = { granularity = TokenGranularity.CHAR },
-            )
-            CompactTogglePill(
-                label = copywriter.getText("big_bang_split_ids"),
-                selected = subSplitIdentifiers,
-                testTag = "bigbang_split_ids",
-                onClick = { subSplitIdentifiers = !subSplitIdentifiers },
-            )
-            CompactTogglePill(
-                label = copywriter.getText("big_bang_hide_punct"),
-                selected = hidePunctuation,
-                testTag = "bigbang_hide_punct",
-                onClick = { hidePunctuation = !hidePunctuation },
-            )
-            Spacer(modifier = Modifier.width(2.dp))
-            CompactTogglePill(
-                label = "${copywriter.getText("big_bang_join")}: ${rejoinModeLabel(rejoinMode, copywriter)}",
-                selected = rejoinMode != RejoinMode.SMART,
-                testTag = "bigbang_rejoin_mode",
-                onClick = {
-                    rejoinMode =
-                        when (rejoinMode) {
-                            RejoinMode.SMART -> RejoinMode.SPACE
-                            RejoinMode.SPACE -> RejoinMode.NEWLINE
-                            RejoinMode.NEWLINE -> RejoinMode.RAW
-                            RejoinMode.RAW -> RejoinMode.SMART
-                        }
-                },
-            )
-        }
-
-        // Row 2: Entity quick-select pills (shown only when entities are detected)
-        if (entityGroups.isNotEmpty()) {
-            Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                entityGroups.forEach { (kind, indices) ->
-                    val allSelected = indices.all { it in selectedIndices }
-                    CompactTogglePill(
-                        label = "${entityLabel(kind, copywriter)} (${indices.size})",
-                        selected = allSelected,
-                        accentColor = entityAccentColor(kind),
-                        testTag = "bigbang_entity_${kind.name}",
-                        onClick = {
-                            selectedIndices =
-                                if (allSelected) {
-                                    selectedIndices - indices.toSet()
-                                } else {
-                                    selectedIndices + indices
-                                }
-                        },
-                    )
-                }
-            }
-        }
-
-        // Row 3: Interactive FlowRow Chip Canvas (click, Shift-range, drag-swipe)
-        Box(
+        // Zone 2: Borderless Airy Token Canvas (subtle tonal well, zero nested hard frames)
+        Column(
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(AppUIColors.searchFieldBackground)
-                    .border(
-                        width = 1.dp,
-                        color = AppUIColors.searchDivider,
-                        shape = RoundedCornerShape(14.dp),
-                    ).verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .background(canvasSurfaceColor)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            if (visibleTokens.isEmpty()) {
-                Text(
-                    text = copywriter.getText("empty"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppUIColors.searchSecondary,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                FlowRow(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("bigbang_chip_canvas")
-                            .onGloballyPositioned { canvasCoords = it }
-                            .pointerInput(visibleTokens) {
-                                detectDragGestures(
-                                    onDragStart = { startOffset ->
-                                        val hit = findTokenAt(startOffset)
-                                        if (hit != null) {
-                                            dragStartIndex = hit
-                                            dragSelectMode = hit !in selectedIndices
-                                            dragBaseSelection = selectedIndices
-                                            applySwipeRange(hit, hit)
-                                        }
-                                    },
-                                    onDragEnd = { dragStartIndex = null },
-                                    onDragCancel = { dragStartIndex = null },
-                                    onDrag = { change, _ ->
-                                        val start = dragStartIndex ?: return@detectDragGestures
-                                        val hit = findTokenAt(change.position) ?: return@detectDragGestures
-                                        applySwipeRange(start, hit)
-                                    },
-                                )
-                            },
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+            // Conditional compact 1-line inline entity micro-strip (ONLY when entities exist)
+            if (entityGroups.isNotEmpty() || showInlineOptionsButton) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    visibleTokens.forEach { token ->
-                        val isSelected = token.index in selectedIndices
-                        BigBangTokenChip(
-                            token = token,
-                            selected = isSelected,
-                            onPositioned = { coords ->
-                                val parent = canvasCoords
-                                if (parent != null && coords.isAttached && parent.isAttached) {
-                                    chipBounds[token.index] = parent.localBoundingBoxOf(coords, clipBounds = false)
-                                } else {
-                                    chipBounds[token.index] = coords.boundsInParent()
-                                }
-                            },
-                            onClick = { pointerShift ->
-                                onChipClick(token.index, pointerShift || shiftHeld)
-                            },
-                        )
+                    Row(
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        entityGroups.forEach { (kind, indices) ->
+                            val allSelected = indices.all { it in selectedIndices }
+                            EntityMicroChip(
+                                label =
+                                    if (indices.size == 1 && kind == EntityKind.OTP_CODE) {
+                                        val codeText =
+                                            visibleTokens
+                                                .firstOrNull { it.index == indices.first() }
+                                                ?.text
+                                        if (!codeText.isNullOrBlank()) {
+                                            "${entityLabel(kind, copywriter)} $codeText"
+                                        } else {
+                                            entityLabel(kind, copywriter)
+                                        }
+                                    } else {
+                                        "${entityLabel(kind, copywriter)} · ${indices.size}"
+                                    },
+                                selected = allSelected,
+                                accentColor = entityAccentColor(kind, isDark),
+                                selectedFillColor = entitySelectedFillColor(kind),
+                                isDark = isDark,
+                                reducedMotion = reducedMotion,
+                                testTag = "bigbang_entity_${kind.name}",
+                                onClick = {
+                                    selectedIndices =
+                                        if (allSelected) {
+                                            selectedIndices - indices.toSet()
+                                        } else {
+                                            selectedIndices + indices
+                                        }
+                                },
+                            )
+                        }
+                    }
+                    if (showInlineOptionsButton) {
+                        Box {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .testTag("bigbang_options_btn")
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable { inlineOptionsExpanded = !inlineOptionsExpanded },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MaterialSymbols.Rounded.Settings,
+                                    contentDescription = copywriter.getText("settings"),
+                                    tint = AppUIColors.searchSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            BigBangOptionsMenu(
+                                expanded = inlineOptionsExpanded,
+                                state = optionsState,
+                                copywriter = copywriter,
+                                onDismiss = { inlineOptionsExpanded = false },
+                            )
+                        }
                     }
                 }
+                if (entityGroups.isNotEmpty()) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = AppUIColors.searchDivider.copy(alpha = 0.7f),
+                    )
+                }
             }
-        }
 
-        // Row 4: Live Rejoin Preview
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            color = AppUIColors.searchFieldBackground,
-            border = BorderStroke(1.dp, AppUIColors.searchDivider),
-        ) {
-            Row(
+            // Interactive FlowRow Chip Canvas (click, Shift-range, drag-swipe)
+            Box(
                 modifier =
                     Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                        .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text =
-                        if (joinedText.isNotEmpty()) {
-                            joinedText
-                        } else {
-                            copywriter.getText("big_bang_hint")
-                        },
-                    style =
-                        MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = if (joinedText.isNotEmpty()) FontFamily.Monospace else FontFamily.Default,
-                        ),
-                    color =
-                        if (joinedText.isNotEmpty()) {
-                            AppUIColors.searchOnSurface
-                        } else {
-                            AppUIColors.searchSecondary
-                        },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .testTag("bigbang_preview_text"),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        onClick = { selectedIndices = visibleTokens.map { it.index }.toSet() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = AppUIColors.searchPrimary),
+                if (visibleTokens.isEmpty()) {
+                    Text(
+                        text = copywriter.getText("empty"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppUIColors.searchSecondary,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                } else {
+                    FlowRow(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .testTag("bigbang_chip_canvas")
+                                .onGloballyPositioned { canvasCoords = it }
+                                .pointerInput(visibleTokens) {
+                                    detectDragGestures(
+                                        onDragStart = { startOffset ->
+                                            val hit = findTokenAt(startOffset)
+                                            if (hit != null) {
+                                                dragStartIndex = hit
+                                                dragSelectMode = hit !in selectedIndices
+                                                dragBaseSelection = selectedIndices
+                                                applySwipeRange(hit, hit)
+                                            }
+                                        },
+                                        onDragEnd = { dragStartIndex = null },
+                                        onDragCancel = { dragStartIndex = null },
+                                        onDrag = { change, _ ->
+                                            val start = dragStartIndex ?: return@detectDragGestures
+                                            val hit = findTokenAt(change.position) ?: return@detectDragGestures
+                                            applySwipeRange(start, hit)
+                                        },
+                                    )
+                                },
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        Text(copywriter.getText("select_all"), fontSize = 11.5.sp)
-                    }
-                    if (selectedIndices.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                selectedIndices = emptySet()
-                                lastAnchorIndex = null
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = AppUIColors.searchSecondary),
-                        ) {
-                            Text(copywriter.getText("clear"), fontSize = 11.5.sp)
+                        visibleTokens.forEach { token ->
+                            val isSelected = token.index in selectedIndices
+                            BigBangTokenChip(
+                                token = token,
+                                selected = isSelected,
+                                isDark = isDark,
+                                reducedMotion = reducedMotion,
+                                onPositioned = { coords ->
+                                    val parent = canvasCoords
+                                    if (parent != null && coords.isAttached && parent.isAttached) {
+                                        chipBounds[token.index] =
+                                            parent.localBoundingBoxOf(coords, clipBounds = false)
+                                    } else {
+                                        chipBounds[token.index] = coords.boundsInParent()
+                                    }
+                                },
+                                onClick = { pointerShift ->
+                                    onChipClick(token.index, pointerShift || shiftHeld)
+                                },
+                            )
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = AppUIColors.searchDivider)
+        // Zone 3: Unified Smart Footer (replaces both old preview box and divider row)
+        val activeText = joinedText.ifEmpty { sourceText }
+        val hasSelection = joinedText.isNotEmpty()
+        val actionShape = RoundedCornerShape(9.dp)
 
-        // Row 5: Action Footer (matching shelf primary button geometry)
-        val actionShape = RoundedCornerShape(10.dp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().height(34.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val activeText = joinedText.ifEmpty { sourceText }
-            val hasSelection = joinedText.isNotEmpty()
-            Text(
-                text =
-                    if (hasSelection) {
-                        "${selectedIndices.size}/${visibleTokens.size}"
-                    } else {
-                        "${visibleTokens.size}"
+            // Left: Live selection summary + inline preview OR quiet hint
+            Box(modifier = Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = hasSelection,
+                    modifier = Modifier.fillMaxWidth(),
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            fadeIn(tween(60)) togetherWith fadeOut(tween(60))
+                        } else {
+                            fadeIn(tween(130, easing = BigBangEaseOut)) togetherWith fadeOut(tween(90))
+                        }
                     },
-                style = MaterialTheme.typography.labelSmall,
-                color = AppUIColors.searchSecondary,
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            if (isJoinedUrl) {
-                OutlinedButton(
-                    onClick = { onOpenUrl(joinedText.trim()) },
-                    shape = actionShape,
-                    border = BorderStroke(1.dp, AppUIColors.searchDivider),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AppUIColors.searchOnSurface),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(MaterialSymbols.Rounded.Link, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(copywriter.getText("open"), fontSize = 12.sp)
+                    label = "BigBangFooterPreview",
+                ) { selected ->
+                    if (selected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = AppUIColors.searchPrimary.copy(alpha = if (isDark) 0.18f else 0.10f),
+                            ) {
+                                Text(
+                                    text = "${selectedIndices.size}/${visibleTokens.size}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDark) Color(0xFF7CC0FF) else AppUIColors.searchPrimary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Text(
+                                text = joinedText.replace('\n', ' '),
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                    ),
+                                color = AppUIColors.searchOnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .testTag("bigbang_preview_text"),
+                            )
+                            Text(
+                                text = copywriter.getText("clear"),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppUIColors.searchSecondary,
+                                maxLines = 1,
+                                modifier =
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            selectedIndices = emptySet()
+                                            lastAnchorIndex = null
+                                        }.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = copywriter.getText("big_bang_hint"),
+                                fontSize = 11.5.sp,
+                                color = AppUIColors.searchSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier =
+                                    Modifier
+                                        .weight(1f)
+                                        .testTag("bigbang_preview_text"),
+                            )
+                            Text(
+                                text = copywriter.getText("select_all"),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppUIColors.searchPrimary,
+                                maxLines = 1,
+                                modifier =
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            selectedIndices = visibleTokens.map { it.index }.toSet()
+                                        }.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
-            OutlinedButton(
+
+            // Right: Compact secondary icon actions + tonal Copy + primary Paste
+            if (isJoinedUrl) {
+                TactileIconButton(
+                    icon = MaterialSymbols.Rounded.Link,
+                    contentDescription = copywriter.getText("open"),
+                    isDark = isDark,
+                    reducedMotion = reducedMotion,
+                    onClick = { onOpenUrl(joinedText.trim()) },
+                )
+            }
+            TactileIconButton(
+                icon = MaterialSymbols.Rounded.Save,
+                contentDescription = copywriter.getText("big_bang_save_clip"),
+                isDark = isDark,
+                reducedMotion = reducedMotion,
+                testTag = "bigbang_save_clip",
+                enabled = activeText.isNotEmpty(),
                 onClick = { onSaveAsClip(activeText) },
-                enabled = activeText.isNotEmpty(),
-                shape = actionShape,
-                border = BorderStroke(1.dp, AppUIColors.searchDivider),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = AppUIColors.searchOnSurface),
-                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("bigbang_save_clip"),
-            ) {
-                Icon(MaterialSymbols.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(copywriter.getText("big_bang_save_clip"), fontSize = 12.sp)
+            )
+            TactileActionButton(
+                testTag = "bigbang_copy_btn",
+                reducedMotion = reducedMotion,
+            ) { scaleMod ->
+                FilledTonalButton(
+                    onClick = { onCopy(activeText) },
+                    enabled = activeText.isNotEmpty(),
+                    shape = actionShape,
+                    colors =
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor =
+                                if (isDark) Color.White.copy(alpha = 0.08f) else AppUIColors.searchFieldBackground,
+                            contentColor = AppUIColors.searchOnSurface,
+                        ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = scaleMod.height(32.dp),
+                ) {
+                    Text(copywriter.getText("copy"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-            FilledTonalButton(
-                onClick = { onCopy(activeText) },
-                enabled = activeText.isNotEmpty(),
-                shape = actionShape,
-                colors =
-                    ButtonDefaults.filledTonalButtonColors(
-                        containerColor = AppUIColors.searchFieldBackground,
-                        contentColor = AppUIColors.searchOnSurface,
-                    ),
-                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("bigbang_copy_btn"),
-            ) {
-                Text(copywriter.getText("copy"), fontSize = 12.sp)
-            }
-            Button(
-                onClick = { onPaste(activeText) },
-                enabled = activeText.isNotEmpty(),
-                shape = actionShape,
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = AppUIColors.searchPrimary,
-                        contentColor = AppUIColors.searchOnPrimary,
-                    ),
-                contentPadding = PaddingValues(horizontal = 15.dp, vertical = 6.dp),
-                modifier = Modifier.testTag("bigbang_paste_btn"),
-            ) {
-                Icon(MaterialSymbols.Rounded.Content_paste, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(copywriter.getText("paste"), fontSize = 12.sp)
+            TactileActionButton(
+                testTag = "bigbang_paste_btn",
+                reducedMotion = reducedMotion,
+            ) { scaleMod ->
+                Button(
+                    onClick = { onPaste(activeText) },
+                    enabled = activeText.isNotEmpty(),
+                    shape = actionShape,
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = AppUIColors.searchPrimary,
+                            contentColor = AppUIColors.searchOnPrimary,
+                        ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = scaleMod.height(32.dp),
+                ) {
+                    Icon(
+                        imageVector = MaterialSymbols.Rounded.Content_paste,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(copywriter.getText("paste"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun TactileIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    isDark: Boolean,
+    reducedMotion: Boolean,
+    testTag: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion && enabled) 0.94f else 1f,
+        animationSpec = tween(durationMillis = 80),
+    )
+    val bg =
+        when {
+            !enabled -> Color.Transparent
+            hovered -> if (isDark) Color.White.copy(alpha = 0.11f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+            else -> if (isDark) Color.White.copy(alpha = 0.06f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+        }
+
+    Box(
+        modifier =
+            Modifier
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .size(32.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = if (enabled) 1f else 0.4f
+                }.clip(RoundedCornerShape(9.dp))
+                .background(bg)
+                .hoverable(interaction)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = AppUIColors.searchOnSurface.copy(alpha = 0.78f),
+            modifier = Modifier.size(15.dp),
+        )
+    }
+}
+
+@Composable
+private fun TactileActionButton(
+    testTag: String,
+    reducedMotion: Boolean,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
+        animationSpec = tween(durationMillis = 80),
+    )
+    content(
+        Modifier
+            .testTag(testTag)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+    )
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -575,60 +940,94 @@ fun BigBangPanel(
 private fun BigBangTokenChip(
     token: BigBangToken,
     selected: Boolean,
+    isDark: Boolean,
+    reducedMotion: Boolean,
     onPositioned: (LayoutCoordinates) -> Unit,
     onClick: (shiftPressed: Boolean) -> Unit,
 ) {
-    val accent = token.entityKind?.let { entityAccentColor(it) }
-    val bgColor =
-        if (selected) {
-            AppUIColors.searchPrimary
-        } else {
-            AppUIColors.searchCardBackground
-        }
-    val borderColor =
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val accent = token.entityKind?.let { entityAccentColor(it, isDark) }
+    val unselectedBg =
         when {
-            selected -> AppUIColors.searchPrimary
-            accent != null -> accent.copy(alpha = 0.42f)
-            else -> AppUIColors.searchDivider
+            isDark && hovered -> Color(0xFF3A404E)
+            isDark -> Color(0xFF2E3340)
+            hovered -> Color(0xFFFFFFFF)
+            token.isPunctuation -> Color.White.copy(alpha = 0.72f)
+            else -> AppUIColors.searchCardBackground
         }
-    val textColor =
-        if (selected) {
-            AppUIColors.searchOnPrimary
-        } else {
-            AppUIColors.searchOnSurface
-        }
+    val animatedBg by animateColorAsState(
+        targetValue = if (selected) AppUIColors.searchPrimary else unselectedBg,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 130, easing = BigBangEaseOut),
+    )
+    val animatedFg by animateColorAsState(
+        targetValue =
+            when {
+                selected -> AppUIColors.searchOnPrimary
+                token.isPunctuation -> AppUIColors.searchSecondary
+                else -> AppUIColors.searchOnSurface
+            },
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 120),
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
+        animationSpec = tween(durationMillis = 75),
+    )
     var lastPointerShift by remember { mutableStateOf(false) }
+    val chipShape = RoundedCornerShape(9.dp)
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = bgColor,
-        border = BorderStroke(1.dp, borderColor),
+    Box(
         modifier =
             Modifier
                 .testTag("bigbang_token_${token.index}")
                 .onGloballyPositioned(onPositioned)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }.then(
+                    if (!isDark && !token.isPunctuation) {
+                        Modifier.shadow(
+                            elevation = if (selected) 3.dp else 1.dp,
+                            shape = chipShape,
+                            clip = false,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).clip(chipShape)
+                .background(animatedBg)
+                .hoverable(interaction)
                 .onPointerEvent(PointerEventType.Press) { event ->
                     lastPointerShift = event.keyboardModifiers.isShiftPressed
-                }.clickable { onClick(lastPointerShift) },
+                }.clickable(interactionSource = interaction, indication = null) {
+                    onClick(lastPointerShift)
+                },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier =
+                Modifier.padding(
+                    horizontal = if (token.isPunctuation) 8.dp else 10.5.dp,
+                    vertical = 6.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (accent != null) {
+            if (accent != null && !selected) {
                 Box(
                     modifier =
                         Modifier
-                            .size(6.dp)
+                            .width(3.dp)
+                            .height(12.dp)
                             .clip(CircleShape)
-                            .background(if (selected) AppUIColors.searchOnPrimary else accent),
+                            .background(accent),
                 )
             }
             Text(
                 text = token.text,
                 style =
                     MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.5.sp,
                         fontWeight = if (selected || accent != null) FontWeight.Medium else FontWeight.Normal,
                         fontFamily =
                             if (token.entityKind == EntityKind.CODE_IDENTIFIER ||
@@ -640,87 +1039,100 @@ private fun BigBangTokenChip(
                                 FontFamily.Default
                             },
                     ),
-                color = textColor,
+                color = animatedFg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 360.dp),
             )
         }
     }
 }
 
 @Composable
-private fun CompactTogglePill(
+private fun EntityMicroChip(
     label: String,
     selected: Boolean,
-    accentColor: Color? = null,
-    testTag: String? = null,
+    accentColor: Color,
+    selectedFillColor: Color,
+    isDark: Boolean,
+    reducedMotion: Boolean,
+    testTag: String,
     onClick: () -> Unit,
 ) {
-    val activeAccent = accentColor ?: AppUIColors.searchPrimary
-    val bg =
-        if (selected) {
-            activeAccent.copy(alpha = 0.14f)
-        } else {
-            AppUIColors.searchFieldBackground
-        }
-    val border =
-        if (selected) {
-            activeAccent.copy(alpha = 0.45f)
-        } else {
-            AppUIColors.searchDivider
-        }
-    val fg =
-        if (selected) {
-            activeAccent
-        } else {
-            AppUIColors.searchSecondary
-        }
+    val animDuration = if (reducedMotion) 0 else 120
+    val bg by animateColorAsState(
+        targetValue =
+            if (selected) {
+                selectedFillColor
+            } else {
+                accentColor.copy(alpha = if (isDark) 0.16f else 0.11f)
+            },
+        animationSpec = tween(durationMillis = animDuration),
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) Color.White else accentColor,
+        animationSpec = tween(durationMillis = animDuration),
+    )
 
-    Surface(
-        shape = CircleShape,
-        color = bg,
-        border = BorderStroke(1.dp, border),
+    Box(
         modifier =
             Modifier
-                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .testTag(testTag)
                 .clip(CircleShape)
-                .clickable(onClick = onClick),
+                .background(bg)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (accentColor != null) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(accentColor),
-                )
-            }
+            Box(
+                modifier =
+                    Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(fg),
+            )
             Text(
                 text = label,
                 fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = fg,
             )
         }
     }
 }
 
-private fun entityAccentColor(kind: EntityKind): Color =
+private fun entitySelectedFillColor(kind: EntityKind): Color =
     when (kind) {
-        EntityKind.URL -> Color(0xFF2563EB)
-        EntityKind.EMAIL -> Color(0xFFD97706)
-        EntityKind.OTP_CODE, EntityKind.TRACKING_NUMBER -> Color(0xFF059669)
-        EntityKind.PHONE_NUMBER -> Color(0xFFEA580C)
-        EntityKind.FILE_PATH -> Color(0xFF7C3AED)
-        EntityKind.CODE_IDENTIFIER, EntityKind.GIT_SHA, EntityKind.UUID -> Color(0xFF9333EA)
-        EntityKind.IP_ADDRESS, EntityKind.MAC_ADDRESS, EntityKind.SEM_VER -> Color(0xFF0891B2)
-        EntityKind.ISO_DATE_TIME -> Color(0xFF0284C7)
-        EntityKind.CURRENCY, EntityKind.HEX_COLOR, EntityKind.MENTION, EntityKind.HASHTAG -> Color(0xFFDB2777)
+        EntityKind.URL -> Color(0xFF0A84FF)
+        EntityKind.EMAIL -> Color(0xFFB45309)
+        EntityKind.OTP_CODE, EntityKind.TRACKING_NUMBER -> Color(0xFF047857)
+        EntityKind.PHONE_NUMBER -> Color(0xFFC2410C)
+        EntityKind.FILE_PATH, EntityKind.CODE_IDENTIFIER, EntityKind.GIT_SHA, EntityKind.UUID -> Color(0xFF6D28D9)
+        EntityKind.IP_ADDRESS, EntityKind.MAC_ADDRESS, EntityKind.SEM_VER -> Color(0xFF0E7490)
+        EntityKind.ISO_DATE_TIME -> Color(0xFF0369A1)
+        EntityKind.CURRENCY, EntityKind.HEX_COLOR, EntityKind.MENTION, EntityKind.HASHTAG -> Color(0xFFBE185D)
+    }
+
+private fun entityAccentColor(
+    kind: EntityKind,
+    isDark: Boolean,
+): Color =
+    when (kind) {
+        EntityKind.URL -> if (isDark) Color(0xFF60A5FA) else Color(0xFF0066CC)
+        EntityKind.EMAIL -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+        EntityKind.OTP_CODE, EntityKind.TRACKING_NUMBER -> if (isDark) Color(0xFF34D399) else Color(0xFF047857)
+        EntityKind.PHONE_NUMBER -> if (isDark) Color(0xFFFB923C) else Color(0xFFC2410C)
+        EntityKind.FILE_PATH -> if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
+        EntityKind.CODE_IDENTIFIER, EntityKind.GIT_SHA, EntityKind.UUID ->
+            if (isDark) Color(0xFFC084FC) else Color(0xFF6D28D9)
+        EntityKind.IP_ADDRESS, EntityKind.MAC_ADDRESS, EntityKind.SEM_VER ->
+            if (isDark) Color(0xFF22D3EE) else Color(0xFF0E7490)
+        EntityKind.ISO_DATE_TIME -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
+        EntityKind.CURRENCY, EntityKind.HEX_COLOR, EntityKind.MENTION, EntityKind.HASHTAG ->
+            if (isDark) Color(0xFFF472B6) else Color(0xFFBE185D)
     }
 
 private fun entityLabel(
@@ -760,7 +1172,6 @@ private fun tokenizeWithFallback(
         val result = NemessixCoreBridge.tokenizeBigBang(text, options).getOrNull()
         if (result != null) return result.tokens
     }
-    // Pure Kotlin fallback if native library is unavailable on an unsupported arch
     val tokens = mutableListOf<BigBangToken>()
     var idx = 0
     val regex = Regex("\\S+")

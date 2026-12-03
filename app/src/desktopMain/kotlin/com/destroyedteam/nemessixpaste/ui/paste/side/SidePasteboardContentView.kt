@@ -1,5 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.ScrollbarStyle
@@ -133,6 +135,44 @@ internal fun shelfSelectionScrollDelta(
         else -> 0f
     }
 
+/**
+ * Computes the minimal horizontal scroll delta (in pixels) needed to bring an off-screen card
+ * cleanly inside the viewport's leading or trailing edge—e.g. selecting card #7 in a 6-card
+ * viewport glides the rail left by just 1 card slot so card #7 rests on the right edge instead
+ * of teleporting it to slot 0.
+ *
+ * Returns `null` for far jumps (> [maxAnimatedSlotDistance] slots away), signaling the caller to
+ * reposition near the trailing/leading edge directly before fine-tuning.
+ */
+internal fun computeOffscreenSelectionScrollDelta(
+    selectedIndex: Int,
+    firstVisibleIndex: Int,
+    firstVisibleStart: Int,
+    lastVisibleIndex: Int,
+    lastVisibleEnd: Int,
+    slotPitchPx: Int,
+    viewportStart: Int,
+    viewportEnd: Int,
+    maxAnimatedSlotDistance: Int = 6,
+): Float? {
+    if (slotPitchPx <= 0 || firstVisibleIndex > lastVisibleIndex) return null
+    return when {
+        selectedIndex > lastVisibleIndex -> {
+            val slotDelta = selectedIndex - lastVisibleIndex
+            if (slotDelta > maxAnimatedSlotDistance) return null
+            val estimatedItemEnd = lastVisibleEnd + slotDelta * slotPitchPx
+            (estimatedItemEnd - viewportEnd).toFloat().coerceAtLeast(0f)
+        }
+        selectedIndex < firstVisibleIndex -> {
+            val slotDelta = firstVisibleIndex - selectedIndex
+            if (slotDelta > maxAnimatedSlotDistance) return null
+            val estimatedItemStart = firstVisibleStart - slotDelta * slotPitchPx
+            (estimatedItemStart - viewportStart).toFloat().coerceAtMost(0f)
+        }
+        else -> 0f
+    }
+}
+
 /** Stable item identity, not transient LazyRow position, owns expensive preview visibility. */
 internal fun stableVisiblePasteIds(keys: List<Any?>): Set<Long> = keys.mapNotNull { it as? Long }.toSet()
 
@@ -253,25 +293,82 @@ fun SidePasteboardContentView(
         }
     }
 
-    LaunchedEffect(selectedIndexes, searchResult.firstOrNull()?.id) {
+    LaunchedEffect(selectedIndexes, searchResult.firstOrNull()?.id, reducedMotion) {
         val selectedIndex = activeSelectedIndex(selectedIndexes) ?: return@LaunchedEffect
         if (selectedIndex !in searchResult.indices) return@LaunchedEffect
         val layout = searchListState.layoutInfo
+        val viewportStart = layout.viewportStartOffset + layout.beforeContentPadding
+        val viewportEnd = layout.viewportEndOffset - layout.afterContentPadding
+        val smoothSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f)
         if (selectedIndex == 0) {
-            searchListState.requestScrollToItem(0, 0)
+            if (reducedMotion || searchListState.firstVisibleItemIndex > 4) {
+                searchListState.requestScrollToItem(0, 0)
+            } else {
+                val firstItem = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
+                if (firstItem != null) {
+                    val delta = shelfSelectionScrollDelta(firstItem.offset, firstItem.size, viewportStart, viewportEnd)
+                    if (delta != 0f) searchListState.animateScrollBy(delta, smoothSpring)
+                } else {
+                    searchListState.animateScrollToItem(0, 0)
+                }
+            }
         } else {
             val item = layout.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
-            if (item == null) {
-                searchListState.scrollToItem(selectedIndex)
-            } else {
+            if (item != null) {
                 val delta =
                     shelfSelectionScrollDelta(
                         itemStart = item.offset,
                         itemSize = item.size,
-                        viewportStart = layout.viewportStartOffset + layout.beforeContentPadding,
-                        viewportEnd = layout.viewportEndOffset - layout.afterContentPadding,
+                        viewportStart = viewportStart,
+                        viewportEnd = viewportEnd,
                     )
-                if (delta != 0f) searchListState.scrollBy(delta)
+                if (delta != 0f) {
+                    if (reducedMotion) {
+                        searchListState.scrollBy(delta)
+                    } else {
+                        searchListState.animateScrollBy(delta, smoothSpring)
+                    }
+                }
+            } else {
+                // Off-screen target (e.g., card #7 in a 6-card viewport): scroll minimally so the
+                // target lands cleanly at the trailing/leading edge rather than teleporting to slot 0.
+                val visibleDataItems = layout.visibleItemsInfo.filter { it.index in searchResult.indices }
+                val firstVis = visibleDataItems.firstOrNull()
+                val lastVis = visibleDataItems.lastOrNull()
+                val slotPitchPx =
+                    if (firstVis != null) firstVis.size + layout.mainAxisItemSpacing else 0
+                val minimalDelta =
+                    if (firstVis != null && lastVis != null) {
+                        computeOffscreenSelectionScrollDelta(
+                            selectedIndex = selectedIndex,
+                            firstVisibleIndex = firstVis.index,
+                            firstVisibleStart = firstVis.offset,
+                            lastVisibleIndex = lastVis.index,
+                            lastVisibleEnd = lastVis.offset + lastVis.size,
+                            slotPitchPx = slotPitchPx,
+                            viewportStart = viewportStart,
+                            viewportEnd = viewportEnd,
+                        )
+                    } else {
+                        null
+                    }
+                if (minimalDelta != null && minimalDelta != 0f) {
+                    if (reducedMotion) {
+                        searchListState.scrollBy(minimalDelta)
+                    } else {
+                        searchListState.animateScrollBy(minimalDelta, smoothSpring)
+                    }
+                } else {
+                    // Far jump (> 6 slots): anchor near the trailing edge so the target lands visibly right-aligned.
+                    val visibleCount = visibleDataItems.size.coerceAtLeast(1)
+                    val targetFirst =
+                        if (lastVis != null && selectedIndex > lastVis.index) {
+                            (selectedIndex - visibleCount + 1).coerceAtLeast(0)
+                        } else {
+                            selectedIndex
+                        }
+                    searchListState.scrollToItem(targetFirst)
+                }
             }
         }
     }
