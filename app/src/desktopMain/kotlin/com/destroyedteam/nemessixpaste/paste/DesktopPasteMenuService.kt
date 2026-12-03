@@ -11,9 +11,11 @@ import androidx.compose.ui.graphics.Color
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Check
 import com.destroyedteam.nemessixpaste.app.AppControl
+import com.destroyedteam.nemessixpaste.app.AppFileChooser
 import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.app.AppWindowManager
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.FileSelectionMode
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.db.paste.PasteTagDao
@@ -22,6 +24,10 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.image.OCRModule
 import com.destroyedteam.nemessixpaste.notification.MessageType
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.ImagesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
@@ -49,6 +55,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okio.Path
+import okio.Path.Companion.toOkioPath
+import java.io.File
+import java.nio.file.Files
 
 class DesktopPasteMenuService(
     private val appControl: AppControl,
@@ -67,6 +77,8 @@ class DesktopPasteMenuService(
     private val userDataPathProvider: UserDataPathProvider,
     private val menuScope: CoroutineScope = namedScope(ioDispatcher, "DesktopPasteMenuService"),
     private val macPasteDecisionController: MacShelfPasteDecisionController? = null,
+    private val appFileChooser: AppFileChooser? = null,
+    private val subItemExtractorService: SubItemExtractorService? = null,
 ) : PasteMenuService {
 
     companion object {
@@ -74,6 +86,10 @@ class DesktopPasteMenuService(
     }
 
     private val desktopAppWindowManager = appWindowManager as DesktopAppWindowManager
+
+    private val extractor: SubItemExtractorService by lazy {
+        subItemExtractorService ?: SubItemExtractorService(userDataPathProvider)
+    }
 
     private val logger = KotlinLogging.logger {}
 
@@ -230,18 +246,313 @@ class DesktopPasteMenuService(
         index: Int = 0,
     ): () -> List<ContextMenuItem> =
         {
-            listOf(
-                ContextMenuItem(copywriter.getText("copy")) {
-                    copySingleFile(
-                        id = pasteData.id,
-                        pasteItem = pasteItem,
-                    )
-                },
-                ContextMenuItem(copywriter.getText("open")) {
-                    openPasteData(pasteData, index)
-                },
-            )
+            buildList {
+                add(
+                    ContextMenuItem(copywriter.getText("copy")) {
+                        copySingleFile(
+                            id = pasteData.id,
+                            pasteItem = pasteItem,
+                        )
+                    },
+                )
+                if (appFileChooser != null && pasteItem is PasteFiles) {
+                    val path = pasteItem.getFilePaths(userDataPathProvider).getOrNull(index)
+                    if (path != null) {
+                        val file = path.toFile()
+                        val ext = file.extension.lowercase().ifBlank { null }
+                        add(
+                            ContextMenuItem(copywriter.getText("save_as")) {
+                                saveSubItemAs(
+                                    ExtractedSubItem(
+                                        id = "single-$index",
+                                        kind = if (file.isDirectory) SubItemKind.DIRECTORY else SubItemKind.FILE,
+                                        displayName = file.name,
+                                        extension = if (file.isDirectory) null else ext,
+                                        sizeBytes = if (file.isFile) file.length() else null,
+                                        sourceLabel = "File",
+                                        payload = SubItemPayload.LocalPath(path = path, isDirectory = file.isDirectory),
+                                        sourceIndex = index,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+                add(
+                    ContextMenuItem(copywriter.getText("open")) {
+                        openPasteData(pasteData, index)
+                    },
+                )
+            }
         }
+
+    fun copyPlainText(text: String) {
+        if (text.isEmpty()) return
+        menuScope.launch {
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteItem = createTextPasteItem(text = text),
+                    localOnly = true,
+                ).onSuccess {
+                    notificationManager.sendNotification(
+                        title = { it.getText("copy_successful") },
+                        messageType = MessageType.Success,
+                    )
+                }.onFailure {
+                    notificationManager.sendNotification(
+                        title = { it.getText("copy_failed") },
+                        messageType = MessageType.Error,
+                    )
+                }
+        }
+    }
+
+    fun savePlainTextAsNewClip(text: String) {
+        if (text.isEmpty()) return
+        menuScope.launch {
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteItem = createTextPasteItem(text = text),
+                    localOnly = false,
+                ).onSuccess {
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_successful") },
+                        messageType = MessageType.Success,
+                    )
+                }.onFailure {
+                    notificationManager.sendNotification(
+                        title = { it.getText("save_failed") },
+                        messageType = MessageType.Error,
+                    )
+                }
+        }
+    }
+
+    fun quickPastePlainText(
+        text: String,
+        fromSearchWindow: Boolean,
+    ) {
+        if (text.isEmpty()) return
+        val textItem = createTextPasteItem(text = text)
+        val transientPasteData =
+            PasteData(
+                id = -1L,
+                appInstanceId = appInfo.appInstanceId,
+                pasteAppearItem = textItem,
+                pasteCollection = PasteCollection(emptyList()),
+                pasteType = PasteType.TEXT_TYPE.type,
+                size = textItem.size,
+                hash = textItem.hash,
+                pasteState = PasteState.LOADED,
+            )
+        val action =
+            if (fromSearchWindow) {
+                desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                    pasteboardService
+                        .tryWritePasteboard(
+                            pasteData = transientPasteData,
+                            localOnly = true,
+                            primary = true,
+                            commit = commit,
+                        ).getOrNull() != null
+                }
+            } else {
+                desktopAppWindowManager.createMainPasteAction { commit ->
+                    pasteboardService
+                        .tryWritePasteboard(
+                            pasteData = transientPasteData,
+                            localOnly = true,
+                            primary = true,
+                            commit = commit,
+                        ).getOrNull() != null
+                }
+            }
+        menuScope.launch { action() }
+    }
+
+    fun openUrlExternally(url: String) {
+        uiSupport.openUrlInBrowser(url)
+    }
+
+    fun openBigBang(
+        pasteData: PasteData,
+        overrideText: String? = null,
+    ) {
+        desktopAppWindowManager.showBubbleWindow(
+            pasteId = pasteData.id,
+            initialTab = DesktopAppWindowManager.BubbleWindowTab.BIG_BANG,
+            overrideText = overrideText,
+        )
+    }
+
+    fun openSubItemInspector(pasteData: PasteData) {
+        desktopAppWindowManager.showBubbleWindow(
+            pasteId = pasteData.id,
+            initialTab = DesktopAppWindowManager.BubbleWindowTab.SUB_ITEMS,
+        )
+    }
+
+    fun ocrAndOpenBigBang(pasteData: PasteData) {
+        menuScope.launch {
+            val extracted =
+                pasteData
+                    .getPasteItem(ImagesPasteItem::class)
+                    ?.getFilePaths(userDataPathProvider)
+                    ?.mapNotNull { path -> ocrModule.extractText(path).getOrNull() }
+                    ?.filter { it.isNotBlank() }
+                    ?.joinToString(separator = "\n")
+            if (!extracted.isNullOrBlank()) {
+                openBigBang(pasteData, overrideText = extracted)
+            } else {
+                notificationManager.sendNotification(
+                    title = { it.getText("ocr_no_text_found") },
+                    messageType = MessageType.Warning,
+                )
+            }
+        }
+    }
+
+    fun ocrSubItemForBigBang(
+        subItem: ExtractedSubItem,
+        onResult: (String) -> Unit,
+    ) {
+        menuScope.launch {
+            var tempFile: File? = null
+            try {
+                val targetPath: Path? =
+                    when (val p = subItem.payload) {
+                        is SubItemPayload.LocalPath -> p.path
+                        is SubItemPayload.InMemoryBytes -> {
+                            val ext = subItem.extension ?: "png"
+                            val tmp = Files.createTempFile("nemessix-ocr-", ".$ext").toFile()
+                            tmp.writeBytes(p.bytes)
+                            tempFile = tmp
+                            tmp.toOkioPath()
+                        }
+                        else -> null
+                    }
+                val text = targetPath?.let { ocrModule.extractText(it).getOrNull() }?.trim()
+                if (!text.isNullOrEmpty()) {
+                    onResult(text)
+                } else {
+                    notificationManager.sendNotification(
+                        title = { it.getText("ocr_no_text_found") },
+                        messageType = MessageType.Warning,
+                    )
+                }
+            } finally {
+                tempFile?.delete()
+            }
+        }
+    }
+
+    fun savePasteDataAs(pasteData: PasteData) {
+        val candidate = extractor.primarySaveCandidate(pasteData)
+        if (candidate != null) {
+            saveSubItemAs(candidate)
+        } else {
+            saveAllSubItemsToFolder(pasteData)
+        }
+    }
+
+    fun saveAllSubItemsToFolder(pasteData: PasteData) {
+        val items = extractor.extractAll(pasteData)
+        if (items.isNotEmpty()) {
+            saveSubItemsToFolder(items)
+        }
+    }
+
+    fun saveSubItemAs(subItem: ExtractedSubItem) {
+        val chooser = appFileChooser ?: return
+        if (subItem.kind == SubItemKind.DIRECTORY) {
+            saveSubItemsToFolder(listOf(subItem))
+            return
+        }
+        val (suggestedName, ext) =
+            SubItemExtractorService.splitNameAndExtension(subItem.displayName, subItem.extension)
+        chooser.openFileSaver(
+            suggestedName = suggestedName,
+            defaultExtension = ext,
+        ) { targetPath ->
+            menuScope.launch {
+                extractor
+                    .writeSubItemTo(subItem, targetPath.toFile())
+                    .onSuccess {
+                        notificationManager.sendNotification(
+                            title = { it.getText("save_successful") },
+                            messageType = MessageType.Success,
+                        )
+                    }.onFailure {
+                        notificationManager.sendNotification(
+                            title = { it.getText("save_failed") },
+                            messageType = MessageType.Error,
+                        )
+                    }
+            }
+        }
+    }
+
+    fun saveSubItemsToFolder(subItems: List<ExtractedSubItem>) {
+        val chooser = appFileChooser ?: return
+        if (subItems.isEmpty()) return
+        chooser.openFileChooser(
+            fileSelectionMode = FileSelectionMode.DIRECTORY_ONLY,
+        ) { chosen ->
+            val dir = (chosen as? Path)?.toFile() ?: return@openFileChooser
+            menuScope.launch {
+                extractor
+                    .exportSubItemsToDirectory(subItems, dir)
+                    .onSuccess {
+                        notificationManager.sendNotification(
+                            title = { it.getText("save_successful") },
+                            messageType = MessageType.Success,
+                        )
+                    }.onFailure {
+                        notificationManager.sendNotification(
+                            title = { it.getText("save_failed") },
+                            messageType = MessageType.Error,
+                        )
+                    }
+            }
+        }
+    }
+
+    fun copyExtractedSubItems(subItems: List<ExtractedSubItem>) {
+        if (subItems.isEmpty()) return
+        menuScope.launch {
+            val pasteItem = extractor.buildPasteItemForSubItems(subItems)
+            if (pasteItem == null) {
+                notificationManager.sendNotification(
+                    title = { it.getText("copy_failed") },
+                    messageType = MessageType.Error,
+                )
+                return@launch
+            }
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteItem = pasteItem,
+                    localOnly = true,
+                ).onSuccess {
+                    notificationManager.sendNotification(
+                        title = { it.getText("copy_successful") },
+                        messageType = MessageType.Success,
+                    )
+                }.onFailure {
+                    notificationManager.sendNotification(
+                        title = { it.getText("copy_failed") },
+                        messageType = MessageType.Error,
+                    )
+                }
+        }
+    }
+
+    fun openExtractedSubItem(subItem: ExtractedSubItem) {
+        when (val p = subItem.payload) {
+            is SubItemPayload.LocalPath -> uiSupport.openFile(p.path)
+            is SubItemPayload.RemoteUrl -> uiSupport.openUrlInBrowser(p.url)
+            else -> Unit
+        }
+    }
 
     private fun createCopyContextMenuItem(pasteData: PasteData): ContextMenuItem =
         ContextMenuItem(copywriter.getText("copy")) {
@@ -418,6 +729,31 @@ class DesktopPasteMenuService(
             openPasteData(pasteData)
         }
 
+    private fun createSplitWordsMenuItem(pasteData: PasteData): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("split_words")) {
+            openBigBang(pasteData)
+        }
+
+    private fun createOcrSplitWordsMenuItem(pasteData: PasteData): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("ocr_and_split_words")) {
+            ocrAndOpenBigBang(pasteData)
+        }
+
+    private fun createSaveAsMenuItem(pasteData: PasteData): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("save_as")) {
+            savePasteDataAs(pasteData)
+        }
+
+    private fun createInspectExtractMenuItem(pasteData: PasteData): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("inspect_and_extract")) {
+            openSubItemInspector(pasteData)
+        }
+
+    private fun createSaveAllToFolderMenuItem(pasteData: PasteData): ContextMenuItem =
+        ContextMenuItem(copywriter.getText("save_all_to_folder")) {
+            saveAllSubItemsToFolder(pasteData)
+        }
+
     private fun createLoadingMenuItems(pasteData: PasteData): List<ContextMenuItem> =
         listOf(
             createCopyContextMenuItem(pasteData),
@@ -426,14 +762,23 @@ class DesktopPasteMenuService(
         )
 
     private fun createBaseMenuItems(pasteData: PasteData): List<ContextMenuItem> =
-        listOf(
-            createCopyContextMenuItem(pasteData),
-            createOpenContextMenuItem(pasteData),
-            createPinTagMenuItem(pasteData),
-            createSyncToMenuItem(pasteData),
-            ContextMenuDivider,
-            createDeleteContextMenuItem(pasteData),
-        )
+        buildList {
+            add(createCopyContextMenuItem(pasteData))
+            add(createOpenContextMenuItem(pasteData))
+            if (pasteData.getType().isRtf() || pasteData.getType().isUrl()) {
+                add(createSplitWordsMenuItem(pasteData))
+            }
+            if (pasteData.getType().isRtf()) {
+                add(createInspectExtractMenuItem(pasteData))
+            }
+            if (appFileChooser != null && !pasteData.getType().isColor()) {
+                add(createSaveAsMenuItem(pasteData))
+            }
+            add(createPinTagMenuItem(pasteData))
+            add(createSyncToMenuItem(pasteData))
+            add(ContextMenuDivider)
+            add(createDeleteContextMenuItem(pasteData))
+        }
 
     private fun createFileTypeMenuItems(pasteData: PasteData): List<ContextMenuItem> =
         buildList {
@@ -443,6 +788,16 @@ class DesktopPasteMenuService(
                 add(createCutContextMenuItem(pasteData))
             }
             add(createOpenContextMenuItem(pasteData))
+            val isMultiOrDir =
+                pasteFiles != null && (pasteFiles.count > 1 || pasteFiles.getDirectChildrenCount() > 1)
+            add(createInspectExtractMenuItem(pasteData))
+            if (appFileChooser != null) {
+                if (isMultiOrDir) {
+                    add(createSaveAllToFolderMenuItem(pasteData))
+                } else {
+                    add(createSaveAsMenuItem(pasteData))
+                }
+            }
             add(createPinTagMenuItem(pasteData))
             add(createSyncToMenuItem(pasteData))
             add(ContextMenuDivider)
@@ -450,14 +805,21 @@ class DesktopPasteMenuService(
         }
 
     private fun createTextMenuItems(pasteData: PasteData): List<ContextMenuItem> =
-        listOf(
-            createCopyContextMenuItem(pasteData),
-            createEditContextMenuItem(pasteData),
-            createPinTagMenuItem(pasteData),
-            createSyncToMenuItem(pasteData),
-            ContextMenuDivider,
-            createDeleteContextMenuItem(pasteData),
-        )
+        buildList {
+            add(createCopyContextMenuItem(pasteData))
+            add(createEditContextMenuItem(pasteData))
+            add(createSplitWordsMenuItem(pasteData))
+            if (pasteData.getType().isHtml()) {
+                add(createInspectExtractMenuItem(pasteData))
+            }
+            if (appFileChooser != null) {
+                add(createSaveAsMenuItem(pasteData))
+            }
+            add(createPinTagMenuItem(pasteData))
+            add(createSyncToMenuItem(pasteData))
+            add(ContextMenuDivider)
+            add(createDeleteContextMenuItem(pasteData))
+        }
 
     private fun createImageMenuItems(pasteData: PasteData): List<ContextMenuItem> =
         buildList {
@@ -468,6 +830,18 @@ class DesktopPasteMenuService(
             }
             add(createEditContextMenuItem(pasteData))
             add(createExtractTextContextMenuItem(pasteData))
+            add(createOcrSplitWordsMenuItem(pasteData))
+            val isStacked = pasteFiles != null && pasteFiles.count > 1
+            if (isStacked) {
+                add(createInspectExtractMenuItem(pasteData))
+            }
+            if (appFileChooser != null) {
+                if (isStacked) {
+                    add(createSaveAllToFolderMenuItem(pasteData))
+                } else {
+                    add(createSaveAsMenuItem(pasteData))
+                }
+            }
             add(createPinTagMenuItem(pasteData))
             add(createSyncToMenuItem(pasteData))
             add(ContextMenuDivider)

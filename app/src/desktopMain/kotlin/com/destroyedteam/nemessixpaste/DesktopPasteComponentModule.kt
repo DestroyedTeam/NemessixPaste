@@ -35,6 +35,7 @@ import com.destroyedteam.nemessixpaste.paste.TransferableConsumer
 import com.destroyedteam.nemessixpaste.paste.TransferableProducer
 import com.destroyedteam.nemessixpaste.paste.UnknownMacShelfReceiverCapabilities
 import com.destroyedteam.nemessixpaste.paste.createMacShelfPasteDecisionController
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.paste.getDesktopPasteboardService
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
@@ -150,6 +151,9 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
         }
 
         // region Paste menu
+        single<SubItemExtractorService> {
+            SubItemExtractorService(get())
+        }
         single<DesktopPasteMenuService> {
             DesktopPasteMenuService(
                 get(),
@@ -167,6 +171,8 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 get(),
                 get(),
                 macPasteDecisionController = if (!headless && get<Platform>().isMacos()) get() else null,
+                appFileChooser = get(),
+                subItemExtractorService = get(),
             )
         }
         single<DesktopPasteTagMenuService> {

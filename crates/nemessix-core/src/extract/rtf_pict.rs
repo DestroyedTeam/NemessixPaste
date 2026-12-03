@@ -90,6 +90,64 @@ pub fn wrap_dib_as_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     Some(bmp)
 }
 
+/// Extract an embedded Windows DIB from a WMF (`\wmetafile8`) stream emitted by Windows RichEdit,
+/// WordPad, and older Office apps (`META_STRETCHDIB` `0x0F43` or `META_DIBSTRETCHBLT` `0x0B41`),
+/// returning a standalone `.bmp` byte buffer.
+pub fn extract_bmp_from_wmf(wmf: &[u8]) -> Option<Vec<u8>> {
+    if wmf.len() < 18 {
+        return None;
+    }
+    // Optional 22-byte Aldus Placeable Metafile header (`D7 CD C6 9A`).
+    let mut pos = if wmf.len() >= 22 && wmf[0..4] == [0xD7, 0xCD, 0xC6, 0x9A] {
+        22usize
+    } else {
+        0usize
+    };
+    if pos + 18 > wmf.len() {
+        return None;
+    }
+    let meta_type = u16::from_le_bytes(wmf[pos..pos + 2].try_into().ok()?);
+    let header_words = u16::from_le_bytes(wmf[pos + 2..pos + 4].try_into().ok()?) as usize;
+    if (meta_type != 1 && meta_type != 2) || header_words < 9 {
+        return None;
+    }
+    pos += header_words * 2;
+
+    while pos + 6 <= wmf.len() {
+        let rd_words = u32::from_le_bytes(wmf[pos..pos + 4].try_into().ok()?) as usize;
+        let rd_func = u16::from_le_bytes(wmf[pos + 4..pos + 6].try_into().ok()?);
+        if rd_words < 3 {
+            break;
+        }
+        let rec_bytes = rd_words.checked_mul(2)?;
+        if pos.checked_add(rec_bytes)? > wmf.len() {
+            break;
+        }
+        if rd_func == 0x0000 {
+            // META_EOF
+            break;
+        }
+        // META_STRETCHDIB (0x0F43): 6 header + 4 rop + 2 colorUsage + 16 coords = 28 bytes before BITMAPINFO
+        // META_DIBSTRETCHBLT (0x0B41): 6 header + 4 rop + 16 coords = 26 bytes before BITMAPINFO
+        // META_SETDIBTODEV (0x0D33): 6 header + 2 colorUsage + 16 params = 24 bytes before BITMAPINFO
+        let dib_offset = match rd_func {
+            0x0F43 => Some(28usize),
+            0x0B41 => Some(26usize),
+            0x0D33 => Some(24usize),
+            _ => None,
+        };
+        if let Some(off) = dib_offset {
+            if off + 40 <= rec_bytes {
+                if let Some(bmp) = wrap_dib_as_bmp(&wmf[pos + off..pos + rec_bytes]) {
+                    return Some(bmp);
+                }
+            }
+        }
+        pos += rec_bytes;
+    }
+    None
+}
+
 /// Extract embedded pictures from an RTF byte stream.
 pub fn extract_rtf_pictures(rtf_bytes: &[u8]) -> Vec<RtfExtractedPicture> {
     let mut stack: Vec<GroupFrame> = Vec::new();
@@ -132,7 +190,13 @@ pub fn extract_rtf_pictures(rtf_bytes: &[u8]) -> Vec<RtfExtractedPicture> {
                                 Some("png") => (pict.bytes, "image/png".to_string(), "png".to_string()),
                                 Some("jpg") => (pict.bytes, "image/jpeg".to_string(), "jpg".to_string()),
                                 Some("emf") => (pict.bytes, "image/x-emf".to_string(), "emf".to_string()),
-                                Some("wmf") => (pict.bytes, "image/wmf".to_string(), "wmf".to_string()),
+                                Some("wmf") => {
+                                    if let Some(bmp) = extract_bmp_from_wmf(&pict.bytes) {
+                                        (bmp, "image/bmp".to_string(), "bmp".to_string())
+                                    } else {
+                                        (pict.bytes, "image/wmf".to_string(), "wmf".to_string())
+                                    }
+                                }
                                 Some("pict") => (pict.bytes, "image/x-pict".to_string(), "pict".to_string()),
                                 _ => {
                                     if let Some((m, e)) = sniff_magic(&pict.bytes) {

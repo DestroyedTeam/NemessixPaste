@@ -6,6 +6,7 @@ import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
 import io.github.vinceglb.filekit.dialogs.openFilePicker
+import io.github.vinceglb.filekit.dialogs.openFileSaver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -13,7 +14,8 @@ import okio.Path
 import okio.Path.Companion.toOkioPath
 
 class DesktopAppFileChooser(
-    private val desktopAppWindowManager: DesktopAppWindowManager,
+    @Suppress("UNUSED_PARAMETER")
+    desktopAppWindowManager: DesktopAppWindowManager,
 ) : AppFileChooser {
 
     private val logger = KotlinLogging.logger {}
@@ -28,40 +30,67 @@ class DesktopAppFileChooser(
         cancel: (() -> Unit)?,
         action: (Any) -> Unit,
     ) {
-        desktopAppWindowManager.mainComposeWindow?.let {
-            _showFileDialog.value = true
-            ioCoroutineDispatcher
-                .launch {
-                    try {
-                        when (fileSelectionMode) {
-                            FileSelectionMode.FILE_ONLY -> {
-                                FileKit
-                                    .openFilePicker(
-                                        directory = initPath?.let { path -> PlatformFile(path.toFile()) },
-                                    )?.let { platformFile ->
-                                        action(platformFile.file.toOkioPath(true))
-                                    } ?: run {
-                                    cancel?.let { cancelAction -> cancelAction() }
-                                }
-                            }
-                            FileSelectionMode.DIRECTORY_ONLY -> {
-                                FileKit
-                                    .openDirectoryPicker(
-                                        directory = initPath?.let { path -> PlatformFile(path.toFile()) },
-                                    )?.let { platformFile ->
-                                        action(platformFile.file.toOkioPath(true))
-                                    } ?: run {
-                                    cancel?.let { cancelAction -> cancelAction() }
-                                }
-                            }
+        _showFileDialog.value = true
+        ioCoroutineDispatcher.launch {
+            try {
+                when (fileSelectionMode) {
+                    FileSelectionMode.FILE_ONLY -> {
+                        FileKit
+                            .openFilePicker(
+                                directory = initPath?.let { path -> PlatformFile(path.toFile()) },
+                            )?.let { platformFile ->
+                                action(platformFile.file.toOkioPath(true))
+                            } ?: run {
+                            cancel?.let { cancelAction -> cancelAction() }
                         }
-                    } catch (e: Exception) {
-                        logger.error(e) { "Exception when open file chooser dialog" }
-                        cancel?.let { cancelAction -> cancelAction() }
-                    } finally {
-                        _showFileDialog.value = false
+                    }
+                    FileSelectionMode.DIRECTORY_ONLY -> {
+                        FileKit
+                            .openDirectoryPicker(
+                                directory = initPath?.let { path -> PlatformFile(path.toFile()) },
+                            )?.let { platformFile ->
+                                action(platformFile.file.toOkioPath(true))
+                            } ?: run {
+                            cancel?.let { cancelAction -> cancelAction() }
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                logger.error(e) { "Exception when open file chooser dialog" }
+                cancel?.let { cancelAction -> cancelAction() }
+            } finally {
+                _showFileDialog.value = false
+            }
+        }
+    }
+
+    override fun openFileSaver(
+        suggestedName: String,
+        defaultExtension: String?,
+        initPath: Path?,
+        cancel: (() -> Unit)?,
+        action: (Path) -> Unit,
+    ) {
+        _showFileDialog.value = true
+        ioCoroutineDispatcher.launch {
+            try {
+                val chosen =
+                    FileKit.openFileSaver(
+                        suggestedName = suggestedName,
+                        defaultExtension = defaultExtension?.trimStart('.')?.ifBlank { null },
+                        directory = initPath?.let { path -> PlatformFile(path.toFile()) },
+                    )
+                if (chosen != null) {
+                    action(chosen.file.toOkioPath(true))
+                } else {
+                    cancel?.invoke()
+                }
+            } catch (e: Exception) {
+                logger.error(e) { "Exception when open file saver dialog" }
+                cancel?.invoke()
+            } finally {
+                _showFileDialog.value = false
+            }
         }
     }
 

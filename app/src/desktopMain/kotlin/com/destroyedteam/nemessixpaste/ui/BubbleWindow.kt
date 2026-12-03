@@ -1,11 +1,25 @@
 package com.destroyedteam.nemessixpaste.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,23 +38,34 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Auto_awesome
+import com.composables.icons.materialsymbols.rounded.Close
+import com.composables.icons.materialsymbols.rounded.Edit
+import com.composables.icons.materialsymbols.rounded.Stacks
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowTab
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
+import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.BubbleWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -49,6 +74,8 @@ import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.createPasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteHtmlEditContentView
 import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteTextEditContentView
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangContentView
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.SubItemInspectorView
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
@@ -135,7 +162,15 @@ fun BubbleWindow(windowIcon: Painter?) {
     val isWindows = remember { platform.isWindows() }
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
 
-    val bubbleBodySize = appSizeValue.bubbleBodySize
+    val bubbleBodySize =
+        if (bubbleWindowInfo.initialTab == BubbleWindowTab.EDIT) {
+            appSizeValue.bubbleBodySize
+        } else {
+            DpSize(
+                width = maxOf(appSizeValue.bubbleBodySize.width, 580.dp),
+                height = maxOf(appSizeValue.bubbleBodySize.height, 440.dp),
+            )
+        }
     val bubbleTailHeight = if (isWindows) 0.dp else appSizeValue.bubbleTailHeight
     val windowSize = DpSize(bubbleBodySize.width, bubbleBodySize.height + bubbleTailHeight)
     val gap = 4.dp
@@ -304,6 +339,8 @@ fun BubbleWindow(windowIcon: Painter?) {
         BubbleWindowContext {
             BubbleWindowContent(
                 pasteId = bubbleWindowInfo.pasteId,
+                initialTab = bubbleWindowInfo.initialTab,
+                overrideText = bubbleWindowInfo.overrideText,
                 pasteDao = pasteDao,
                 onEscape = { appWindowManager.hideBubbleWindow() },
                 tailCenterFraction = tailCenterFraction,
@@ -316,15 +353,21 @@ fun BubbleWindow(windowIcon: Painter?) {
 @Composable
 private fun BubbleWindowContent(
     pasteId: Long,
+    initialTab: BubbleWindowTab,
+    overrideText: String?,
     pasteDao: PasteDao,
     onEscape: () -> Unit,
     tailCenterFraction: Float,
     isWindows: Boolean,
 ) {
     val appSizeValue = LocalDesktopAppSizeValueState.current
+    val copywriter = koinInject<GlobalCopywriter>()
+    val extractor = koinInject<SubItemExtractorService>()
 
     var pasteData by remember(pasteId) { mutableStateOf<PasteData?>(null) }
     var loading by remember(pasteId) { mutableStateOf(true) }
+    var activeTab by remember(pasteId, initialTab, overrideText) { mutableStateOf(initialTab) }
+    var dynamicBigBangText by remember(pasteId, overrideText) { mutableStateOf(overrideText) }
 
     LaunchedEffect(pasteId) {
         if (pasteId > 0) {
@@ -359,7 +402,7 @@ private fun BubbleWindowContent(
                 Modifier
                     .fillMaxSize()
                     .padding(bottom = tailHeight)
-                    .padding(8.dp),
+                    .padding(10.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (loading) {
@@ -367,16 +410,179 @@ private fun BubbleWindowContent(
             } else {
                 val data = pasteData
                 if (data != null) {
-                    val scope: PasteDataScope? = createPasteDataScope(data)
-                    if (scope != null) {
-                        val pasteType = data.getType()
-                        when {
-                            pasteType.isText() -> scope.PasteTextEditContentView()
-                            pasteType.isHtml() -> scope.PasteHtmlEditContentView()
+                    val pasteType = data.getType()
+                    val canEdit = pasteType.isText() || pasteType.isHtml()
+                    val bigBangText =
+                        remember(data.id, data.hash, dynamicBigBangText) {
+                            dynamicBigBangText?.takeIf(String::isNotBlank) ?: extractor.extractTextForBigBang(data)
+                        }
+                    val canBigBang = !bigBangText.isNullOrBlank()
+                    val subItemCount =
+                        remember(data.id, data.hash) {
+                            extractor.extractAll(data).size
+                        }
+                    val canInspect = subItemCount > 0
+
+                    val resolvedTab =
+                        when (activeTab) {
+                            BubbleWindowTab.EDIT ->
+                                when {
+                                    canEdit -> BubbleWindowTab.EDIT
+                                    canBigBang -> BubbleWindowTab.BIG_BANG
+                                    else -> BubbleWindowTab.SUB_ITEMS
+                                }
+                            BubbleWindowTab.BIG_BANG ->
+                                when {
+                                    canBigBang -> BubbleWindowTab.BIG_BANG
+                                    canInspect -> BubbleWindowTab.SUB_ITEMS
+                                    else -> BubbleWindowTab.EDIT
+                                }
+                            BubbleWindowTab.SUB_ITEMS ->
+                                when {
+                                    canInspect -> BubbleWindowTab.SUB_ITEMS
+                                    canBigBang -> BubbleWindowTab.BIG_BANG
+                                    else -> BubbleWindowTab.EDIT
+                                }
+                        }
+
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Unified top mode bar: switch effortlessly between Edit / Split Words / Extract
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (canEdit) {
+                                BubbleModeTabPill(
+                                    label = copywriter.getText("edit"),
+                                    icon = MaterialSymbols.Rounded.Edit,
+                                    selected = resolvedTab == BubbleWindowTab.EDIT,
+                                    onClick = { activeTab = BubbleWindowTab.EDIT },
+                                )
+                            }
+                            if (canBigBang) {
+                                BubbleModeTabPill(
+                                    label = copywriter.getText("split_words"),
+                                    icon = MaterialSymbols.Rounded.Auto_awesome,
+                                    selected = resolvedTab == BubbleWindowTab.BIG_BANG,
+                                    onClick = { activeTab = BubbleWindowTab.BIG_BANG },
+                                )
+                            }
+                            if (canInspect) {
+                                BubbleModeTabPill(
+                                    label = "${copywriter.getText("inspect_and_extract")} ($subItemCount)",
+                                    icon = MaterialSymbols.Rounded.Stacks,
+                                    selected = resolvedTab == BubbleWindowTab.SUB_ITEMS,
+                                    onClick = { activeTab = BubbleWindowTab.SUB_ITEMS },
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            IconButton(
+                                onClick = onEscape,
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MaterialSymbols.Rounded.Close,
+                                    contentDescription = copywriter.getText("cancel"),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (resolvedTab) {
+                                BubbleWindowTab.EDIT -> {
+                                    val scope: PasteDataScope? = createPasteDataScope(data)
+                                    if (scope != null) {
+                                        when {
+                                            pasteType.isText() -> scope.PasteTextEditContentView()
+                                            pasteType.isHtml() -> scope.PasteHtmlEditContentView()
+                                        }
+                                    }
+                                }
+                                BubbleWindowTab.BIG_BANG -> {
+                                    BigBangContentView(
+                                        sourceText = bigBangText.orEmpty(),
+                                        fromSearchWindow = true,
+                                    )
+                                }
+                                BubbleWindowTab.SUB_ITEMS -> {
+                                    SubItemInspectorView(
+                                        pasteData = data,
+                                        onOpenBigBangWithText = { extractedText ->
+                                            dynamicBigBangText = extractedText
+                                            activeTab = BubbleWindowTab.BIG_BANG
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BubbleModeTabPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color =
+            if (selected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            },
+        border =
+            BorderStroke(
+                1.dp,
+                if (selected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                },
+            ),
+        modifier =
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint =
+                    if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color =
+                    if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+            )
         }
     }
 }

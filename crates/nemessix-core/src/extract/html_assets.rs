@@ -168,11 +168,59 @@ fn ext_from_mime(mime: &str) -> &'static str {
     }
 }
 
-/// Extract embedded `data:` images, inline `<svg>`, safe `file://` image refs, remote `https://`
-/// image refs, and `<a href>` links from an HTML snippet (zero network calls!).
+/// Extract optional `SourceURL:` header from a Windows `CF_HTML` envelope (`Version:0.9` or `Version:1.0`).
+fn extract_cf_html_source_url(html: &str) -> Option<&str> {
+    for line in html.lines().take(12) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("SourceURL:") {
+            let url = rest.trim();
+            if !url.is_empty() {
+                return Some(url);
+            }
+        }
+        if trimmed.starts_with('<') {
+            break;
+        }
+    }
+    None
+}
+
+/// Safely resolve a relative `<img src="sample.png">` against a local `file://` `SourceURL:`
+/// from a Windows `CF_HTML` clipboard envelope, rejecting path traversal (`..`) and UNC hosts.
+fn resolve_relative_local_src(src: &str, source_url: &str) -> Option<String> {
+    if src.contains("://") || src.starts_with("data:") || src.starts_with("//") {
+        return None;
+    }
+    let clean_rel = src.split(['?', '#']).next()?.trim();
+    if clean_rel.is_empty()
+        || clean_rel.starts_with('/')
+        || clean_rel.starts_with('\\')
+        || clean_rel.contains("..")
+    {
+        return None;
+    }
+    let base_local = parse_safe_file_uri(source_url)?;
+    let dir_end = base_local.rfind(['/', '\\'])?;
+    let base_dir = &base_local[..dir_end];
+    let sep = if base_local.contains('\\') && !base_local.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let decoded_rel = String::from_utf8(percent_decode(clean_rel)).ok()?;
+    if decoded_rel.contains('\0') || decoded_rel.contains("..") {
+        return None;
+    }
+    Some(format!("{base_dir}{sep}{decoded_rel}"))
+}
+
+/// Extract embedded `data:` images, inline `<svg>`, safe `file://` image refs (including relative
+/// paths resolved against `CF_HTML` `SourceURL:`), remote `https://` image refs, and `<a href>`
+/// links from an HTML snippet (zero network calls!).
 pub fn extract_html_assets(html: &str) -> Vec<HtmlExtractedAsset> {
     let mut out: Vec<HtmlExtractedAsset> = Vec::new();
     let b64 = base64::engine::general_purpose::STANDARD;
+    let source_url = extract_cf_html_source_url(html);
 
     // 1. `<img src="...">`
     for cap in RE_IMG_SRC.captures_iter(html) {
@@ -239,6 +287,22 @@ pub fn extract_html_assets(html: &str) -> Vec<HtmlExtractedAsset> {
                 remote_url: Some(src.to_string()),
                 anchor_text: None,
             });
+        } else if let Some(base) = source_url {
+            if let Some(local) = resolve_relative_local_src(src, base) {
+                let fname = sanitize_filename(&local, &format!("image-{idx}.png"));
+                out.push(HtmlExtractedAsset {
+                    id: format!("html-file-{idx}"),
+                    source: HtmlAssetSource::LocalFile,
+                    display_name: fname,
+                    mime_type: None,
+                    size_bytes: None,
+                    sha256: None,
+                    data_base64: None,
+                    local_path: Some(local),
+                    remote_url: None,
+                    anchor_text: None,
+                });
+            }
         }
     }
 

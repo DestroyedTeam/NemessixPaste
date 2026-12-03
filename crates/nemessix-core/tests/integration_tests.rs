@@ -246,6 +246,74 @@ fn html_extractor_rejects_unc_and_rewrites_safe_images() {
 }
 
 #[test]
+fn empirical_windows_libreoffice_picprop_richedit_wmf_and_cf_html_sourceurl() {
+    // 1. LibreOffice Writer 26.8: nested `{\*\picprop ...}` inside `{\pict ...}` before `\pngblip`
+    let hex_png: String = TINY_PNG.iter().map(|b| format!("{:02x}", b)).collect();
+    let lo_rtf = format!(
+        "{{\\rtf1 {{\\pict{{\\*\\picprop{{\\sp{{\\sn wzName}}{{\\sv AlphaSample}}}}}}\\picscalex100\\picw1\\pich1\\pngblip {hex_png}}}}}"
+    );
+    let lo_pics = extract_rtf_pictures(lo_rtf.as_bytes());
+    assert_eq!(lo_pics.len(), 1);
+    assert_eq!(lo_pics[0].extension, "png");
+    assert_eq!(lo_pics[0].size_bytes, TINY_PNG.len());
+
+    // 2. Windows native RichEdit: `{\pict\wmetafile8 ...}` wrapping META_STRETCHDIB (0x0F43) 24-bit DIB
+    let mut dib = vec![0u8; 44];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes()); // biWidth = 1
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes()); // biHeight = 1
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    dib[14..16].copy_from_slice(&24u16.to_le_bytes()); // biBitCount = 24
+    dib[40..44].copy_from_slice(&[0x00, 0x00, 0xFF, 0x00]); // 1 red BGR pixel + pad
+
+    let rec_len_bytes = 28 + dib.len();
+    let rec_words = (rec_len_bytes / 2) as u32;
+    let mut wmf = Vec::new();
+    // 18-byte standard WMF METAHEADER (type=1 memory, headerSize=9 words, version=0x0300)
+    wmf.extend_from_slice(&1u16.to_le_bytes());
+    wmf.extend_from_slice(&9u16.to_le_bytes());
+    wmf.extend_from_slice(&0x0300u16.to_le_bytes());
+    wmf.extend_from_slice(&((18 + rec_len_bytes + 6) / 2).to_le_bytes()[0..4]);
+    wmf.extend_from_slice(&0u16.to_le_bytes());
+    wmf.extend_from_slice(&rec_words.to_le_bytes());
+    wmf.extend_from_slice(&0u16.to_le_bytes());
+    // META_STRETCHDIB record (0x0F43)
+    wmf.extend_from_slice(&rec_words.to_le_bytes());
+    wmf.extend_from_slice(&0x0F43u16.to_le_bytes());
+    wmf.extend_from_slice(&[0u8; 22]); // rop + usage + 8 i16 coords
+    wmf.extend_from_slice(&dib);
+    // META_EOF record
+    wmf.extend_from_slice(&3u32.to_le_bytes());
+    wmf.extend_from_slice(&0x0000u16.to_le_bytes());
+
+    let hex_wmf: String = wmf.iter().map(|b| format!("{:02x}", b)).collect();
+    let re_rtf = format!("{{\\rtf1 {{\\pict\\wmetafile8\\picw1\\pich1 {hex_wmf}}}}}");
+    let re_pics = extract_rtf_pictures(re_rtf.as_bytes());
+    assert_eq!(re_pics.len(), 1);
+    assert_eq!(re_pics[0].extension, "bmp");
+    assert_eq!(re_pics[0].mime_type, "image/bmp");
+    let decoded_bmp = base64::engine::general_purpose::STANDARD
+        .decode(&re_pics[0].data_base64)
+        .unwrap();
+    assert_eq!(&decoded_bmp[0..2], b"BM");
+
+    // 3. Edge/Chrome CF_HTML with relative `<img src="sample-alpha.png">` resolved via `SourceURL:`
+    let cf_html = concat!(
+        "Version:1.0\r\n",
+        "StartHTML:0000000100\r\n",
+        "SourceURL:file:///C:/Users/Demo/mixed-fileuri.html\r\n",
+        "<html><body><img src=\"sample-alpha.png\"/><img src=\"../escape.png\"/></body></html>"
+    );
+    let cf_assets = extract_html_assets(cf_html);
+    assert_eq!(cf_assets.len(), 1, "Traversal ../escape.png must be rejected");
+    assert!(matches!(cf_assets[0].source, HtmlAssetSource::LocalFile));
+    assert_eq!(
+        cf_assets[0].local_path.as_deref(),
+        Some("C:/Users/Demo/sample-alpha.png")
+    );
+}
+
+#[test]
 fn wechat_and_qq_richedit_xml_round_trip() {
     let wechat_xml = r#"<WeChatRichEditFormat><EditElement type="0"><![CDATA[你好，看这张图]]></EditElement><EditElement type="1" filepath="C:\Users\Demo\WeChat Files\img1.png"/><EditElement type="9" wxid="wxid_123"><![CDATA[@张三]]></EditElement></WeChatRichEditFormat>"#;
     let parsed = parse_im_richedit_bytes(wechat_xml.as_bytes()).expect("parse wechat xml");

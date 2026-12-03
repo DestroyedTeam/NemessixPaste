@@ -144,9 +144,17 @@ abstract class DesktopAppWindowManager(
             }
         }
 
+    enum class BubbleWindowTab {
+        EDIT,
+        BIG_BANG,
+        SUB_ITEMS,
+    }
+
     data class BubbleWindowInfo(
         val show: Boolean = false,
         val pasteId: Long = 0L,
+        val initialTab: BubbleWindowTab = BubbleWindowTab.EDIT,
+        val overrideText: String? = null,
     )
 
     private val _bubbleWindowInfo = MutableStateFlow(BubbleWindowInfo())
@@ -160,9 +168,19 @@ abstract class DesktopAppWindowManager(
             }
         }
 
-    fun showBubbleWindow(pasteId: Long) {
+    fun showBubbleWindow(
+        pasteId: Long,
+        initialTab: BubbleWindowTab = BubbleWindowTab.EDIT,
+        overrideText: String? = null,
+    ) {
         if (!canHandleUserInteraction()) return
-        _bubbleWindowInfo.value = BubbleWindowInfo(show = true, pasteId = pasteId)
+        _bubbleWindowInfo.value =
+            BubbleWindowInfo(
+                show = true,
+                pasteId = pasteId,
+                initialTab = initialTab,
+                overrideText = overrideText,
+            )
     }
 
     fun hideBubbleWindow() {
