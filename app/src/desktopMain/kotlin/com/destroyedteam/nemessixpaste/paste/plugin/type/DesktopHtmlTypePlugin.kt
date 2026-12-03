@@ -163,6 +163,15 @@ class DesktopHtmlTypePlugin(
 
         for (asset in assets) {
             val localPath = asset.localPath ?: continue
+            // Defense-in-depth: never let Windows UNC/SMB prefixes reach java.io.File I/O.
+            if (
+                localPath.startsWith("//") ||
+                localPath.startsWith("\\\\") ||
+                localPath.startsWith("/\\") ||
+                localPath.startsWith("\\/")
+            ) {
+                continue
+            }
             val file = File(localPath)
             if (!file.isFile || file.length() !in 1..maxSingleBytes) continue
             if (totalBytes + file.length() > maxTotalBytes) continue

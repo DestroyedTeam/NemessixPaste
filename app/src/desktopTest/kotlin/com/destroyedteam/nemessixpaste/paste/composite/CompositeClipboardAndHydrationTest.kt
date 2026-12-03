@@ -203,9 +203,13 @@ class CompositeClipboardAndHydrationTest {
             val hydratedEdge = assertNotNull(plugin.hydrateVolatileLocalImages(fragment, cfEnvelope))
             assertTrue(hydratedEdge.contains("data:image/png;base64,"))
 
-            // 3. UNC network host -> rejected (returns null, zero SMB leak)
+            // 3. UNC network hosts (2-slash, 4-slash Edge/Chromium, backslash) -> rejected (zero SMB/NTLM leak)
             val uncHtml = "<p>Trap</p><img src=\"file://evil-smb-server/share/leak.png\"/>"
             assertNull(plugin.hydrateVolatileLocalImages(uncHtml))
+            val uncQuadSlashHtml = "<p>Trap</p><img src=\"file:////evil-smb-server/share/ntlm.png\"/>"
+            assertNull(plugin.hydrateVolatileLocalImages(uncQuadSlashHtml))
+            val uncBackslashHtml = "<p>Trap</p><img src=\"file:///\\\\evil-smb-server\\share\\ntlm.png\"/>"
+            assertNull(plugin.hydrateVolatileLocalImages(uncBackslashHtml))
 
             // 4. Pure HTML without local files -> returns null (byte-exact untouched)
             assertNull(plugin.hydrateVolatileLocalImages("<p>Hello <b>world</b></p>"))

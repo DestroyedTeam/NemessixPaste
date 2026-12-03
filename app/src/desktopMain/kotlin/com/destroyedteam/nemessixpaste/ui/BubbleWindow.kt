@@ -117,7 +117,7 @@ private val BUBBLE_VERTICAL_GAP = 10.dp
 private val BUBBLE_BEACON_WIDTH = 40.dp
 private val BUBBLE_BEACON_HEIGHT = 4.dp
 private val BUBBLE_CORNER_INSET = 32.dp
-private val BUBBLE_WIDTH = 516.dp
+private val BUBBLE_WIDTH = 576.dp
 
 /**
  * Exact screen coordinates and flush bottom-edge tracking beacon position for the Anchor Option A
@@ -845,7 +845,7 @@ internal fun BubbleWindowShell(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         // Recessed segmented track (ZERO hard outer border)
                         Box(
@@ -1131,9 +1131,9 @@ internal fun BubbleModeTabPill(
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = icon,

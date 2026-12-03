@@ -624,9 +624,29 @@ fn extractors_malformed_truncated_and_security_inputs_never_panic() {
         let _ = extract_rtf_pictures(sample);
     }
 
-    // HTML security + budget checks: reject UNC, backslash UNC, traversal, oversize inline
-    assert_eq!(parse_safe_file_uri("file://10.0.0.1/share/a.png"), None);
-    assert_eq!(parse_safe_file_uri("http://example.com/a.png"), None);
+    // HTML security + budget checks: reject ALL Windows UNC variants (2/4/5-slash, backslash, localhost/\\, percent-encoded)
+    for unc in [
+        "file://10.0.0.1/share/a.png",
+        "file:////evil-server/share/ntlm.png",
+        "file://///evil-server/share/ntlm.png",
+        "file:///\\\\evil-server\\share\\ntlm.png",
+        "file://localhost/\\\\evil-server\\share\\ntlm.png",
+        "file:///%5c%5cevil-server%5cshare%5cntlm.png",
+        "file:///%2f%2fevil-server/share/ntlm.png",
+        "file:/\\\\evil-server\\share\\ntlm.png",
+        "http://example.com/a.png",
+    ] {
+        assert_eq!(
+            parse_safe_file_uri(unc),
+            None,
+            "UNC/non-local URI must be rejected: {unc}"
+        );
+    }
+    let unc_html = r#"<img src="file:////evil-server/share/ntlm.png"/><img src="file:///\\evil-server\share\a.png"/>"#;
+    assert!(
+        extract_html_assets(unc_html).is_empty(),
+        "UNC <img> assets must not be extracted as LOCAL_FILE"
+    );
     let huge_replacement = format!("data:image/png;base64,{}", "A".repeat(4096));
     let mut reps = HashMap::new();
     reps.insert("file:///tmp/big.png".to_string(), huge_replacement);

@@ -122,17 +122,26 @@ fn from_hex(c: u8) -> Option<u8> {
 }
 
 /// Safely parse a `file://` URI into a local path while strictly rejecting Windows UNC
-/// network hosts (`file://server/share/...`) to prevent SMB NTLM credential leaks!
+/// network hosts (`file://server/share/...`, `file:////server/share/...`, `file:///\\server\share`,
+/// percent-encoded backslashes/slashes, etc.) to prevent SMB NTLM credential leaks!
 pub fn parse_safe_file_uri(uri: &str) -> Option<String> {
     let low = uri.to_ascii_lowercase();
     let raw_path = if low.starts_with("file://") {
         let after = &uri[7..];
         let clean = after.split(['?', '#']).next().unwrap_or("");
         if let Some(rest) = clean.strip_prefix('/') {
+            // Reject quadruple-slash (`file:////server/share`) and backslash UNC (`file:///\\server\share`)
+            if rest.starts_with('/') || rest.starts_with('\\') {
+                return None;
+            }
             // `file:///...` -> local path
             format!("/{rest}")
         } else if clean.to_ascii_lowercase().starts_with("localhost/") {
-            clean[9..].to_string()
+            let rest = &clean[10..];
+            if rest.starts_with('/') || rest.starts_with('\\') {
+                return None;
+            }
+            format!("/{rest}")
         } else {
             // Non-empty non-localhost authority (UNC/remote host) -> REJECT!
             return None;
@@ -140,7 +149,11 @@ pub fn parse_safe_file_uri(uri: &str) -> Option<String> {
     } else if low.starts_with("file:/") {
         // RFC 8089 / Java URI local path with omitted empty authority (`file:/path/to/file`)
         let after = &uri[5..];
-        after.split(['?', '#']).next().unwrap_or("").to_string()
+        let clean = after.split(['?', '#']).next().unwrap_or("");
+        if clean.starts_with("//") || clean.starts_with("/\\") {
+            return None;
+        }
+        clean.to_string()
     } else {
         return None;
     };
@@ -148,6 +161,20 @@ pub fn parse_safe_file_uri(uri: &str) -> Option<String> {
     let decoded = String::from_utf8(percent_decode(&raw_path)).ok()?;
     if decoded.contains('\0') {
         return None;
+    }
+    // Reject decoded UNC / network prefixes (`//host`, `\\host`, `/\host`, `\/host`)
+    if decoded.starts_with("//")
+        || decoded.starts_with("\\\\")
+        || decoded.starts_with("/\\")
+        || decoded.starts_with("\\/")
+    {
+        return None;
+    }
+    // Also reject percent-encoded double slash/backslash right after leading `/` (`/\\host` -> `/\...` covered above; catch `/%2f` etc.)
+    if let Some(after_slash) = decoded.strip_prefix('/') {
+        if after_slash.starts_with('/') || after_slash.starts_with('\\') {
+            return None;
+        }
     }
     // Windows drive URI `/C:/Users/...` -> `C:/Users/...`
     let bytes = decoded.as_bytes();

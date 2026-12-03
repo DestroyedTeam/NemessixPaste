@@ -811,9 +811,27 @@ class CompositeClipboardService(
         style: Int,
         size: Int,
     ): Font {
-        val candidates = listOf("PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", Font.SANS_SERIF)
+        // Query actually installed font families first: Java2D `Font(missingName, ...)` silently
+        // falls back to logical Dialog (SimSun serif on Windows), whose `canDisplay('中')` is true!
+        val installed =
+            runCatching {
+                java.awt.GraphicsEnvironment
+                    .getLocalGraphicsEnvironment()
+                    .availableFontFamilyNames
+                    .associateBy { it.lowercase() }
+            }.getOrDefault(emptyMap())
+        val candidates =
+            listOf(
+                "PingFang SC",
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "Noto Sans CJK SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+            )
         for (name in candidates) {
-            val font = Font(name, style, size)
+            val resolved = installed[name.lowercase()] ?: continue
+            val font = Font(resolved, style, size)
             if (font.canDisplay('中')) return font
         }
         return Font(Font.SANS_SERIF, style, size)

@@ -828,9 +828,19 @@ fun SidePasteboardContentView(
                     }
                 }
             }
+            val shortcutPrefix =
+                if (com.destroyedteam.nemessixpaste.utils
+                        .getPlatformUtils()
+                        .platform
+                        .isMacos()
+                ) {
+                    "⌘ 1–9"
+                } else {
+                    "Ctrl 1–9"
+                }
             Text(
                 text =
-                    "⌘/Ctrl 1–9  ·  ${copywriter.getText("paste_card_arrow_hint")}  ·  " +
+                    "$shortcutPrefix  ·  ${copywriter.getText("paste_card_arrow_hint")}  ·  " +
                         copywriter.getText("paste_card_enter_hint"),
                 color = AppUIColors.searchSecondary,
                 style = MaterialTheme.typography.labelSmall,

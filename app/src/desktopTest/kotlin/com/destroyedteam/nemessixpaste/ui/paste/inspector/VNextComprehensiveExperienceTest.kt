@@ -490,7 +490,7 @@ class VNextComprehensiveExperienceTest {
 
             val scene =
                 edt {
-                    ImageComposeScene(width = 1032, height = 720, density = Density(2f)) {
+                    ImageComposeScene(width = 1152, height = 720, density = Density(2f)) {
                         CompositionLocalProvider(
                             LocalThemeState provides theme,
                             LocalThemeExtState provides ThemeExt.buildThemeExt(profile.dark),
@@ -799,6 +799,74 @@ class VNextComprehensiveExperienceTest {
     }
 
     @Test
+    fun `BubbleWindowShell keeps close and gear buttons unclipped across all 10 locales`() {
+        val locales = listOf("en", "zh", "zh_hant", "de", "fr", "es", "pt", "ja", "ko", "fa")
+        val darkTheme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        for (locale in locales) {
+            val cw = copywriterFor(locale)
+            val opts = BigBangOptionsState()
+            val scene =
+                edt {
+                    ImageComposeScene(width = 576, height = 340, density = Density(1f)) {
+                        CompositionLocalProvider(
+                            LocalThemeState provides darkTheme,
+                            LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                            LocalSearchShelfReducedMotion provides true,
+                        ) {
+                            MaterialTheme(colorScheme = darkTheme.colorScheme) {
+                                BubbleWindowShell(
+                                    visible = true,
+                                    pasteId = 13L,
+                                    loading = false,
+                                    hasData = true,
+                                    typeLabel = cw.getText("text"),
+                                    cardPositionNumber = 13,
+                                    activeTab = BubbleWindowTab.BIG_BANG,
+                                    onActiveTabChange = {},
+                                    canBigBang = true,
+                                    canInspect = true,
+                                    canEdit = true,
+                                    subItemCount = 3,
+                                    copywriter = cw,
+                                    bigBangOptionsState = opts,
+                                    bigBangOptionsExpanded = false,
+                                    onBigBangOptionsExpandedChange = {},
+                                    onEscape = {},
+                                    beaconFraction = 0.78f,
+                                    isMac = false,
+                                    isWindows = false,
+                                    reducedMotion = true,
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize())
+                                }
+                            }
+                        }
+                    }
+                }
+            try {
+                await(scene) {
+                    findByTag(scene, "bubble_window_shell") != null &&
+                        findByTag(scene, "bubble_close_btn") != null &&
+                        findByTag(scene, "bigbang_options_btn") != null
+                }
+                val shell = assertNotNull(findByTag(scene, "bubble_window_shell"))
+                val gear = assertNotNull(findByTag(scene, "bigbang_options_btn"))
+                val close = assertNotNull(findByTag(scene, "bubble_close_btn"))
+                assertTrue(
+                    gear.boundsInRoot.width >= 24f && gear.boundsInRoot.right <= shell.boundsInRoot.right,
+                    "Locale '$locale' clipped gear button: gear=${gear.boundsInRoot}, shell=${shell.boundsInRoot}",
+                )
+                assertTrue(
+                    close.boundsInRoot.width >= 24f && close.boundsInRoot.right <= shell.boundsInRoot.right,
+                    "Locale '$locale' clipped close button: close=${close.boundsInRoot}, shell=${shell.boundsInRoot}",
+                )
+            } finally {
+                edt { scene.close() }
+            }
+        }
+    }
+
+    @Test
     fun `renders integrated SearchShelf and floating Anchor A BubbleWindow visual proofs`() {
         val outDir = File("build/reports/vnext-ui").apply { mkdirs() }
         val cw = copywriterFor("zh")
@@ -891,7 +959,7 @@ class VNextComprehensiveExperienceTest {
                     searchWindowX = 0.dp,
                     searchWindowY = 382.dp,
                     searchWindowWidth = 1440.dp,
-                    bubbleWidth = 516.dp,
+                    bubbleWidth = 576.dp,
                     bubbleHeight = bubbleH,
                     itemCenterXInSearchWindow = cardCenterX,
                     sideSearchTopBarHeight = 52.dp,
@@ -918,7 +986,7 @@ class VNextComprehensiveExperienceTest {
                                         modifier =
                                             Modifier
                                                 .offset(x = anchor.bubbleX, y = anchor.bubbleY)
-                                                .size(width = 516.dp, height = bubbleH),
+                                                .size(width = 576.dp, height = bubbleH),
                                     ) {
                                         val opts = remember { BigBangOptionsState() }
                                         val isSubTab = spec.tab == BubbleWindowTab.SUB_ITEMS
