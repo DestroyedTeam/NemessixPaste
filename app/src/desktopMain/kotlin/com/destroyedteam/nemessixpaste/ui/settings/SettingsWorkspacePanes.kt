@@ -36,6 +36,7 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.listener.GlobalListener
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
+import com.destroyedteam.nemessixpaste.platform.macos.MacosPermissionGuide
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.ui.base.UISupport
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
@@ -70,6 +71,7 @@ private fun AccessibilityPermissionRow(target: String) {
     val uiSupport = koinInject<UISupport>()
     val scope = rememberCoroutineScope()
     val savedEnabled = remember { getSystemProperty().get("globalListener", "false").toBoolean() }
+    val isMacos273 = remember(platform) { platform.isMacos() && MacosPermissionGuide.isSystemProtectionOverrideEra() }
 
     var truth by remember {
         mutableStateOf(
@@ -77,26 +79,48 @@ private fun AccessibilityPermissionRow(target: String) {
                 savedEnabled = savedEnabled,
                 osGranted = !platform.isMacos() || appLaunchState.accessibilityPermissions,
                 hookRegistered = globalListener.isRegistered(),
+                inputMonitoringGranted = !platform.isMacos() || appLaunchState.inputMonitoringPermissions,
             ),
         )
     }
     var pending by remember { mutableStateOf(false) }
     var recoveryRunning by remember { mutableStateOf(false) }
+    var showGuideDialog by remember { mutableStateOf(false) }
     val observationCoordinator = remember { SettingsLatestSingleFlight() }
+
+    if (showGuideDialog && platform.isMacos()) {
+        GrantAccessibilityDialog {
+            showGuideDialog = false
+        }
+    }
 
     suspend fun observe(recoverHook: Boolean) {
         if (recoverHook) recoveryRunning = true
         val observed =
             observationCoordinator.run {
-                val osGranted =
+                val (osGranted, inputMonitoringGranted) =
                     withContext(ioDispatcher) {
-                        !platform.isMacos() || MacAppUtils.checkAccessibilityPermissions()
+                        if (!platform.isMacos()) {
+                            true to true
+                        } else {
+                            MacAppUtils.checkAccessibilityPermissions() to
+                                MacAppUtils.checkInputMonitoringPermissions()
+                        }
                     }
-                if (platform.isMacos()) appLaunchState.accessibilityPermissions = osGranted
+                if (platform.isMacos()) {
+                    appLaunchState.accessibilityPermissions = osGranted
+                    appLaunchState.inputMonitoringPermissions = inputMonitoringGranted
+                }
 
                 val hookRegistered =
                     withContext(ioDispatcher) {
-                        if (savedEnabled && osGranted && recoverHook && !globalListener.isRegistered()) {
+                        if (
+                            savedEnabled &&
+                            osGranted &&
+                            inputMonitoringGranted &&
+                            recoverHook &&
+                            !globalListener.isRegistered()
+                        ) {
                             globalListener.stop()
                             globalListener.start()
                         }
@@ -106,6 +130,7 @@ private fun AccessibilityPermissionRow(target: String) {
                     savedEnabled = savedEnabled,
                     osGranted = osGranted,
                     hookRegistered = hookRegistered,
+                    inputMonitoringGranted = inputMonitoringGranted,
                 )
             }
         observed?.let {
@@ -152,11 +177,25 @@ private fun AccessibilityPermissionRow(target: String) {
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = copywriter.getText("settings_accessibility_permission"),
+                    text =
+                        copywriter.getText(
+                            if (isMacos273) {
+                                "settings_accessibility_permission_273"
+                            } else {
+                                "settings_accessibility_permission"
+                            },
+                        ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    text = copywriter.getText("settings_accessibility_permission_desc"),
+                    text =
+                        copywriter.getText(
+                            if (isMacos273) {
+                                "settings_accessibility_permission_desc_273"
+                            } else {
+                                "settings_accessibility_permission_desc"
+                            },
+                        ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -164,14 +203,37 @@ private fun AccessibilityPermissionRow(target: String) {
 
             when {
                 truth.needsOsPermission -> {
-                    Button(
-                        modifier = Modifier.settingsFocusTarget("settings.recovery.accessibility"),
-                        onClick = {
-                            pending = true
-                            uiSupport.jumpPrivacyAccessibility()
-                        },
-                    ) {
-                        Text(copywriter.getText("settings_open_system_settings"))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (platform.isMacos()) {
+                            OutlinedButton(
+                                onClick = { showGuideDialog = true },
+                                modifier = Modifier.testTag("nemessix.settings.permission.guide"),
+                            ) {
+                                Text(copywriter.getText("macos_permission_guided_setup_btn"))
+                            }
+                        }
+                        Button(
+                            modifier = Modifier.settingsFocusTarget("settings.recovery.accessibility"),
+                            onClick = {
+                                pending = true
+                                if (platform.isMacos() && truth.osGranted && !truth.inputMonitoringGranted) {
+                                    uiSupport.jumpPrivacyInputMonitoring()
+                                } else {
+                                    uiSupport.jumpPrivacyAccessibility()
+                                }
+                            },
+                        ) {
+                            Text(
+                                copywriter.getText(
+                                    when {
+                                        platform.isMacos() && truth.osGranted && !truth.inputMonitoringGranted ->
+                                            "macos_permission_open_input_monitoring_btn"
+                                        isMacos273 -> "macos_permission_open_override_btn"
+                                        else -> "settings_open_system_settings"
+                                    },
+                                ),
+                            )
+                        }
                     }
                 }
                 recoveryRunning -> CircularProgressIndicator(modifier = Modifier.heightIn(max = 24.dp))
@@ -194,16 +256,66 @@ private fun AccessibilityPermissionRow(target: String) {
             }
         }
 
+        if (platform.isMacos() && truth.needsOsPermission && !truth.osGranted && !truth.inputMonitoringGranted) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        pending = true
+                        uiSupport.jumpPrivacyInputMonitoring()
+                    },
+                    modifier = Modifier.testTag("nemessix.settings.permission.input_monitoring"),
+                ) {
+                    Text(copywriter.getText("macos_permission_open_input_monitoring_btn"))
+                }
+                OutlinedButton(
+                    onClick = { uiSupport.revealAppInFinder() },
+                    modifier = Modifier.testTag("nemessix.settings.permission.reveal_app"),
+                ) {
+                    Text(copywriter.getText("macos_permission_reveal_app_btn"))
+                }
+            }
+        }
+
         Text(
             text =
-                copywriter.getText(
-                    "settings_accessibility_truth",
-                    copywriter.getText(if (truth.savedEnabled) "settings_state_on" else "settings_state_off"),
+                if (platform.isMacos()) {
                     copywriter.getText(
-                        if (truth.osGranted) "settings_permission_granted" else "settings_permission_missing",
-                    ),
-                    copywriter.getText(if (truth.hookRegistered) "settings_hook_active" else "settings_hook_inactive"),
-                ),
+                        if (isMacos273) {
+                            "settings_accessibility_truth_macos_273"
+                        } else {
+                            "settings_accessibility_truth_macos"
+                        },
+                        copywriter.getText(if (truth.savedEnabled) "settings_state_on" else "settings_state_off"),
+                        copywriter.getText(
+                            if (truth.osGranted) "settings_permission_granted" else "settings_permission_missing",
+                        ),
+                        copywriter.getText(
+                            if (truth.inputMonitoringGranted) {
+                                "settings_permission_granted"
+                            } else {
+                                "settings_permission_missing"
+                            },
+                        ),
+                        copywriter.getText(
+                            if (truth.hookRegistered) "settings_hook_active" else "settings_hook_inactive",
+                        ),
+                    )
+                } else {
+                    copywriter.getText(
+                        "settings_accessibility_truth",
+                        copywriter.getText(if (truth.savedEnabled) "settings_state_on" else "settings_state_off"),
+                        copywriter.getText(
+                            if (truth.osGranted) "settings_permission_granted" else "settings_permission_missing",
+                        ),
+                        copywriter.getText(
+                            if (truth.hookRegistered) "settings_hook_active" else "settings_hook_inactive",
+                        ),
+                    )
+                },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium,
         )

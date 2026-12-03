@@ -155,6 +155,17 @@ object MacAppUtils {
 
     fun checkAccessibilityPermissions(): Boolean = INSTANCE.checkAccessibilityPermissions()
 
+    fun requestAccessibilityPermissions(): Boolean =
+        runCatching { INSTANCE.requestAccessibilityPermissions() }.getOrDefault(false)
+
+    fun checkInputMonitoringPermissions(): Boolean =
+        runCatching { INSTANCE.checkInputMonitoringPermissions() }.getOrDefault(true)
+
+    fun requestInputMonitoringPermissions(): Boolean =
+        runCatching { INSTANCE.requestInputMonitoringPermissions() }.getOrDefault(false)
+
+    fun revealAppBundleInFinder(): Boolean = runCatching { INSTANCE.revealAppBundleInFinder() }.getOrDefault(false)
+
     fun isReduceMotionEnabled(): Boolean = INSTANCE.isReduceMotionEnabled()
 
     fun saveIconByExt(

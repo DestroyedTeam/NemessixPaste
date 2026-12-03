@@ -6,6 +6,7 @@ data class DesktopAppLaunchState(
     override val firstLaunch: Boolean,
     var accessibilityPermissions: Boolean,
     val installFrom: String?,
+    var inputMonitoringPermissions: Boolean = true,
 ) : AppLaunchState
 
 const val MICROSOFT_STORE = "Microsoft Store"

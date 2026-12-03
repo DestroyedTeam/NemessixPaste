@@ -39,7 +39,8 @@ internal fun shouldShowAccessibilityRecoveryOnStartup(
     isMacos: Boolean,
     firstLaunch: Boolean,
     accessibilityPermissions: Boolean,
-): Boolean = isMacos && !firstLaunch && !accessibilityPermissions
+    inputMonitoringPermissions: Boolean = true,
+): Boolean = isMacos && !firstLaunch && (!accessibilityPermissions || !inputMonitoringPermissions)
 
 @Composable
 fun ApplicationScope.NemessixPasteWindows(
@@ -87,6 +88,7 @@ fun ApplicationScope.NemessixPasteWindows(
                 isMacos = isMacos,
                 firstLaunch = appLaunchState.firstLaunch,
                 accessibilityPermissions = appLaunchState.accessibilityPermissions,
+                inputMonitoringPermissions = appLaunchState.inputMonitoringPermissions,
             )
         ) {
             appWindowManager.saveCurrentActiveAppInfo()

@@ -145,7 +145,7 @@ fun MainWindow(windowIcon: Painter?) {
                         info.show &&
                             isMac &&
                             config.showGrantAccessibility &&
-                            !launch.accessibilityPermissions &&
+                            (!launch.accessibilityPermissions || !launch.inputMonitoringPermissions) &&
                             !permissionDismissed
                     if (permission) {
                         GrantAccessibilityDialog {

@@ -17,6 +17,8 @@ import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
+import com.destroyedteam.nemessixpaste.platform.macos.MacosPermissionGuide
 import com.destroyedteam.nemessixpaste.utils.extension
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
@@ -361,12 +363,52 @@ class DesktopUISupport(
     }
 
     override fun jumpPrivacyAccessibility() {
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            Desktop
-                .getDesktop()
-                .browse(
-                    URI("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"),
-                )
+        if (platform.isMacos()) {
+            // Register NemessixPaste in System & App Protection Override / Accessibility first so
+            // the entry appears immediately when System Settings opens.
+            MacAppUtils.requestAccessibilityPermissions()
+        }
+        openSystemSettingsUri(MacosPermissionGuide.PRIVACY_ACCESSIBILITY_URI)
+    }
+
+    override fun jumpPrivacyInputMonitoring() {
+        if (platform.isMacos()) {
+            // Register NemessixPaste in Input Monitoring (ListenEvent) first so the user does not
+            // have to manually hunt for the app bundle unless an older entry is stale.
+            MacAppUtils.requestInputMonitoringPermissions()
+        }
+        openSystemSettingsUri(MacosPermissionGuide.PRIVACY_INPUT_MONITORING_URI)
+    }
+
+    override fun revealAppInFinder() {
+        if (!platform.isMacos()) return
+        if (MacAppUtils.revealAppBundleInFinder()) return
+        val installed = File("/Applications/NemessixPaste.app")
+        if (installed.exists()) {
+            runCatching {
+                ProcessBuilder("/usr/bin/open", "-R", installed.absolutePath).start()
+            }.onFailure { e ->
+                logger.warn(e) { "Failed to reveal NemessixPaste.app in Finder" }
+            }
+        }
+    }
+
+    private fun openSystemSettingsUri(uriString: String) {
+        val opened =
+            runCatching {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                    Desktop.getDesktop().browse(URI(uriString))
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        if (!opened && platform.isMacos()) {
+            runCatching {
+                ProcessBuilder("/usr/bin/open", uriString).start()
+            }.onFailure { e ->
+                logger.warn(e) { "Failed to open macOS System Settings URI: $uriString" }
+            }
         }
     }
 }

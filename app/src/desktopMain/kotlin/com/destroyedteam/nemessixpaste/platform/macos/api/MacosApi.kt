@@ -191,6 +191,14 @@ interface MacosApi : Library {
 
     fun checkAccessibilityPermissions(): Boolean
 
+    fun requestAccessibilityPermissions(): Boolean
+
+    fun checkInputMonitoringPermissions(): Boolean
+
+    fun requestInputMonitoringPermissions(): Boolean
+
+    fun revealAppBundleInFinder(): Boolean
+
     fun isReduceMotionEnabled(): Boolean
 
     fun saveIconByExt(

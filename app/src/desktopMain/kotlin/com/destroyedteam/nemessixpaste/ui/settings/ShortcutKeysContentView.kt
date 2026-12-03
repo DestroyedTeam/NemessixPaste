@@ -58,7 +58,11 @@ fun ShortcutKeysContentView(
     var showGrantAccessibilityDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (showPermissionPrompt && platform.isMacos() && !appLaunchState.accessibilityPermissions) {
+        if (
+            showPermissionPrompt &&
+            platform.isMacos() &&
+            (!appLaunchState.accessibilityPermissions || !appLaunchState.inputMonitoringPermissions)
+        ) {
             showGrantAccessibilityDialog = true
         }
     }

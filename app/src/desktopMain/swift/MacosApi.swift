@@ -2047,6 +2047,42 @@ public func checkAccessibilityPermissions() -> Bool {
     return accessEnabled
 }
 
+@_cdecl("requestAccessibilityPermissions")
+public func requestAccessibilityPermissions() -> Bool {
+    let checkOptionPrompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    let options = [checkOptionPrompt: true] as CFDictionary
+    return AXIsProcessTrustedWithOptions(options)
+}
+
+@_cdecl("checkInputMonitoringPermissions")
+public func checkInputMonitoringPermissions() -> Bool {
+    return CGPreflightListenEventAccess()
+}
+
+@_cdecl("requestInputMonitoringPermissions")
+public func requestInputMonitoringPermissions() -> Bool {
+    return CGRequestListenEventAccess()
+}
+
+@_cdecl("revealAppBundleInFinder")
+public func revealAppBundleInFinder() -> Bool {
+    let bundleURL = Bundle.main.bundleURL
+    let targetURL: URL
+    if bundleURL.pathExtension.lowercased() == "app" && FileManager.default.fileExists(atPath: bundleURL.path) {
+        targetURL = bundleURL
+    } else {
+        let installedURL = URL(fileURLWithPath: "/Applications/NemessixPaste.app")
+        guard FileManager.default.fileExists(atPath: installedURL.path) else {
+            return false
+        }
+        targetURL = installedURL
+    }
+    DispatchQueue.main.async {
+        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+    }
+    return true
+}
+
 @_cdecl("saveIconByExt")
 public func saveIconByExt(ext: UnsafePointer<CChar>, path: UnsafePointer<CChar>) {
     let extString = String(cString: ext)

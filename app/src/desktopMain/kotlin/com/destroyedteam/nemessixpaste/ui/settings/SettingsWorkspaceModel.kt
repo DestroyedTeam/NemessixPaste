@@ -425,15 +425,19 @@ data class AccessibilityRuntimeTruth(
     val savedEnabled: Boolean,
     val osGranted: Boolean,
     val hookRegistered: Boolean,
+    val inputMonitoringGranted: Boolean = true,
 ) {
+    val allOsPermissionsGranted: Boolean
+        get() = osGranted && inputMonitoringGranted
+
     val effective: Boolean
-        get() = savedEnabled && osGranted && hookRegistered
+        get() = savedEnabled && allOsPermissionsGranted && hookRegistered
 
     val needsOsPermission: Boolean
-        get() = savedEnabled && !osGranted
+        get() = savedEnabled && !allOsPermissionsGranted
 
     val needsHookRecovery: Boolean
-        get() = savedEnabled && osGranted && !hookRegistered
+        get() = savedEnabled && allOsPermissionsGranted && !hookRegistered
 }
 
 /** Serializes permission probes/recovery and suppresses publication from superseded requests. */
