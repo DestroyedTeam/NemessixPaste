@@ -12,6 +12,8 @@ import com.sun.jna.ptr.NativeLongByReference
 import com.sun.jna.ptr.PointerByReference
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.Charset
 
 /**
  * Reads the `text/html` payload of the X11 `CLIPBOARD` selection as **raw
@@ -91,6 +93,30 @@ object X11ClipboardReader {
         val bytes: ByteArray,
         val charsetName: String?,
     )
+
+    /**
+     * Bounded, allowlist-only snapshot read directly over a single X11
+     * connection without invoking OpenJDK AWT's eager `ClipboardTransferable`,
+     * preventing AWT from probing unknown custom MIME targets (Qt6 stalls),
+     * redundant image transcodes (Qt6 12-format explosion), or ephemeral XDG
+     * Portal transfer tokens (GNOME Files / Nautilus).
+     */
+    class AllowlistedClipboardSnapshot(
+        val files: List<File> = emptyList(),
+        val imageMime: String? = null,
+        val imageBytes: ByteArray? = null,
+        val htmlBytes: HtmlBytes? = null,
+        val rtfMime: String? = null,
+        val rtfBytes: ByteArray? = null,
+        val plainText: String? = null,
+    ) {
+        fun isEmpty(): Boolean =
+            files.isEmpty() &&
+                imageBytes == null &&
+                htmlBytes == null &&
+                rtfBytes == null &&
+                plainText == null
+    }
 
     /**
      * Blocks until the `CLIPBOARD` selection owner can actually convert data,
@@ -243,6 +269,126 @@ object X11ClipboardReader {
         } finally {
             x11.XDestroyWindow(display, window)
         }
+    }
+
+    /**
+     * Reads ONLY allowlisted canonical targets from the current X11 `CLIPBOARD`
+     * over a single X11 connection (with bounded ICCCM `INCR` support and
+     * strict `SelectionNotify` target verification), completely avoiding
+     * OpenJDK AWT's eager full-`TARGETS` conversion loop.
+     */
+    fun captureAllowlistedClipboard(rawTargets: List<String>): AllowlistedClipboardSnapshot? {
+        val allowedTargets = LinuxClipboardTargetPolicy.filterAllowedTargets(rawTargets)
+        if (allowedTargets.isEmpty()) return null
+        val x11 = X11Api.INSTANCE
+        val display = x11.XOpenDisplay(null)
+        if (display == null) {
+            logger.warn { "captureAllowlistedClipboard: XOpenDisplay returned null" }
+            return null
+        }
+        return try {
+            captureAllowlistedClipboard(x11, display, allowedTargets)
+        } catch (e: Throwable) {
+            logger.warn(e) { "Failed to capture allowlisted X11 clipboard snapshot" }
+            null
+        } finally {
+            x11.XCloseDisplay(display)
+        }
+    }
+
+    private fun captureAllowlistedClipboard(
+        x11: X11Api,
+        display: X11.Display,
+        allowedTargets: List<String>,
+    ): AllowlistedClipboardSnapshot? {
+        val clipboard = x11.XInternAtom(display, "CLIPBOARD", false)
+        if (x11.XGetSelectionOwner(display, clipboard) == null) return null
+
+        val root = x11.XDefaultRootWindow(display)
+        val window = x11.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+        return try {
+            x11.XSelectInput(display, window, NativeLong(X11.PropertyChangeMask.toLong()))
+
+            val fileTarget = LinuxClipboardTargetPolicy.selectPreferredFileListAtom(allowedTargets)
+            val files =
+                if (fileTarget != null) {
+                    convertAndReadBytes(x11, display, window, clipboard, fileTarget)
+                        ?.let { LinuxClipboardTargetPolicy.parseFileListTarget(fileTarget, it) }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
+
+            val imageSelection =
+                if (files.isEmpty()) {
+                    LinuxClipboardTargetPolicy.selectPreferredImageAtom(allowedTargets)
+                } else {
+                    null
+                }
+            val imageBytes =
+                imageSelection?.let { (_, exactAtom) ->
+                    convertAndReadBytes(x11, display, window, clipboard, exactAtom)
+                }
+            val imageMime = if (imageBytes != null) imageSelection.first else null
+
+            val htmlTarget = chooseHtmlTarget(allowedTargets)
+            val htmlBytes =
+                htmlTarget?.let { target ->
+                    convertAndReadBytes(x11, display, window, clipboard, target)
+                        ?.let { HtmlBytes(it, htmlTargetCharset(target)) }
+                }
+
+            val rtfSelection = LinuxClipboardTargetPolicy.selectPreferredRtfAtom(allowedTargets)
+            val rtfBytes =
+                rtfSelection?.let { (_, exactAtom) ->
+                    convertAndReadBytes(x11, display, window, clipboard, exactAtom)
+                }
+            val rtfMime = if (rtfBytes != null) rtfSelection.first else null
+
+            val plainText = readPreferredPlainText(x11, display, window, clipboard, allowedTargets)
+
+            AllowlistedClipboardSnapshot(
+                files = files,
+                imageMime = imageMime,
+                imageBytes = imageBytes,
+                htmlBytes = htmlBytes,
+                rtfMime = rtfMime,
+                rtfBytes = rtfBytes,
+                plainText = plainText,
+            ).takeUnless { it.isEmpty() }
+        } finally {
+            x11.XDestroyWindow(display, window)
+        }
+    }
+
+    private fun readPreferredPlainText(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+        clipboard: X11.Atom,
+        allowedTargets: List<String>,
+    ): String? {
+        val preferred = LinuxClipboardTargetPolicy.selectPreferredPlainTextAtom(allowedTargets) ?: return null
+        val bytes = convertAndReadBytes(x11, display, window, clipboard, preferred) ?: return null
+        val charset = plainTextCharset(preferred, bytes)
+        return bytes.toString(charset)
+    }
+
+    private fun plainTextCharset(
+        targetName: String,
+        bytes: ByteArray,
+    ): Charset {
+        val declared = htmlTargetCharset(targetName)
+        if (declared != null) {
+            runCatching { Charset.forName(declared) }.getOrNull()?.let { return it }
+        }
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return Charsets.UTF_16LE
+            if (b0 == 0xFE && b1 == 0xFF) return Charsets.UTF_16BE
+        }
+        return Charsets.UTF_8
     }
 
     /**

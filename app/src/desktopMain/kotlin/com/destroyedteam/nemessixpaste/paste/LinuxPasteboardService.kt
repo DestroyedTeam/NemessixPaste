@@ -200,6 +200,9 @@ class LinuxPasteboardService(
             logger.warn {
                 "Clipboard owner not ready within ${CLIPBOARD_READY_TIMEOUT_MS}ms, reading anyway"
             }
+        } else if (rawTargets.any(LinuxClipboardTargetPolicy::isLocalOnlyTarget)) {
+            logger.info { "Ignoring local only flavor from X11 TARGETS" }
+            return
         }
         val allowedTargets = rawTargets?.let(LinuxClipboardTargetPolicy::filterAllowedTargets)
         if (rawTargets != null && rawTargets.isNotEmpty() && allowedTargets.isNullOrEmpty()) {
@@ -207,6 +210,26 @@ class LinuxPasteboardService(
                 "Ignoring clipboard selection containing only unsupported/ephemeral targets: $rawTargets"
             }
             return
+        }
+
+        // Prefer a direct single-connection allowlisted X11 capture so OpenJDK
+        // AWT's ClipboardTransferable never eagerly requests unknown custom
+        // targets (which stall Qt6/Wayland owners >25x), all 12 Qt6 image
+        // transcodes, or GNOME Files ephemeral portal handles.
+        if (!allowedTargets.isNullOrEmpty()) {
+            val snapshot = X11ClipboardReader.captureAllowlistedClipboard(allowedTargets)
+            if (snapshot != null && !snapshot.isEmpty()) {
+                val direct = LinuxDirectSnapshotTransferable(snapshot)
+                ownerTransferable = direct
+                val capturedSource = source
+                captureConsumer.submit {
+                    pasteConsumer.consume(
+                        DesktopReadTransferable(direct),
+                        PasteSourceContext(source = capturedSource, remote = false),
+                    )
+                }
+                return
+            }
         }
 
         val preloadedImages = preloadNativeImageTarget(allowedTargets)

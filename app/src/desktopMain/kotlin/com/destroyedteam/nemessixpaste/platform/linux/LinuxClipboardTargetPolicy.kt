@@ -3,7 +3,10 @@ package com.destroyedteam.nemessixpaste.platform.linux
 import com.destroyedteam.nemessixpaste.paste.LocalOnlyFlavor
 import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopImageTypePlugin
 import java.awt.datatransfer.DataFlavor
+import java.io.File
 import java.io.InputStream
+import java.net.URI
+import java.nio.file.Paths
 
 /**
  * Centralizes empirical Linux X11/Wayland clipboard target filtering and image
@@ -13,6 +16,9 @@ import java.io.InputStream
  * 1. Strict MIME allowlist: reading unknown custom `application/x-...` targets
  *    from Qt6/Wayland owners can stall single-threaded GUI event loops by >25x
  *    and trigger XWayland late `SelectionNotify` cross-contamination bleed.
+ *    Crucially, OpenJDK AWT's `ClipboardTransferable` eagerly requests EVERY
+ *    advertised X11 target in its constructor, so direct allowlisted X11
+ *    capture must bypass `systemClipboard.getContents(null)` whenever possible.
  * 2. Single canonical `image/...` selection: Qt6 explodes a single `QImage` into
  *    12+ image targets (`xpm`, `xbm`, `ppm`, `pgm`, `pbm`, `ico`, `cur`, `bmp`,
  *    `jpg`, `jpeg`, `jfif`, `png`). Only ONE canonical target is selected by
@@ -21,6 +27,9 @@ import java.io.InputStream
  *    single-use `application/vnd.portal.files` and `application/vnd.portal.filetransfer`
  *    handles that mutate on every read and die on owner exit. They must never be
  *    read, persisted, or replayed.
+ * 4. UTF-8 text target priority: Firefox ESR escapes non-ASCII CJK characters
+ *    as `\uXXXX` in bare `text/plain`, `STRING`, and `TEXT`, placing real UTF-8
+ *    only in `text/plain;charset=utf-8` and `UTF8_STRING`.
  */
 object LinuxClipboardTargetPolicy {
 
@@ -44,6 +53,28 @@ object LinuxClipboardTargetPolicy {
             "image/webp",
             "image/tiff",
             "image/bmp",
+        )
+
+    /**
+     * Strict priority order for selecting a single plain-text X11 target.
+     * UTF-8 targets MUST precede bare `text/plain` / `STRING` / `TEXT` so
+     * Firefox ESR's `\uXXXX`-escaped ASCII targets are never chosen when UTF-8
+     * is available.
+     */
+    val CANONICAL_PLAIN_TEXT_PRIORITY: List<String> =
+        listOf(
+            "text/plain;charset=utf-8",
+            "utf8_string",
+            "text/plain",
+            "string",
+            "text",
+            "text/plain;charset=utf-16",
+        )
+
+    val CANONICAL_RTF_PRIORITY: List<String> =
+        listOf(
+            "text/rtf",
+            "application/rtf",
         )
 
     private val FILE_LIST_BASE_MIMES: Set<String> =
@@ -83,10 +114,18 @@ object LinuxClipboardTargetPolicy {
             .trim()
             .lowercase()
 
+    fun normalizedTargetKey(raw: String): String =
+        raw
+            .trim()
+            .lowercase()
+            .replace(" ", "")
+
     fun isEphemeralPortalTarget(targetOrMime: String): Boolean {
         val base = baseMimeType(targetOrMime)
         return base in EPHEMERAL_PORTAL_TARGETS || base.startsWith(PORTAL_TARGET_PREFIX)
     }
+
+    fun isLocalOnlyTarget(targetOrMime: String): Boolean = baseMimeType(targetOrMime) == flavorBaseMime(LocalOnlyFlavor)
 
     fun isFileListTarget(targetOrMime: String): Boolean = baseMimeType(targetOrMime) in FILE_LIST_BASE_MIMES
 
@@ -124,6 +163,74 @@ object LinuxClipboardTargetPolicy {
             }
         }
         return null
+    }
+
+    /**
+     * Picks the single highest-priority plain-text X11 target atom from
+     * [targets], preferring UTF-8 targets (`text/plain;charset=utf-8`,
+     * `UTF8_STRING`) before bare `text/plain` / `STRING` / `TEXT`.
+     */
+    fun selectPreferredPlainTextAtom(targets: Collection<String>): String? {
+        if (targets.isEmpty()) return null
+        val byNormalized = LinkedHashMap<String, String>()
+        for (target in targets) {
+            val key = normalizedTargetKey(target)
+            if (key.isNotEmpty() && !byNormalized.containsKey(key)) {
+                byNormalized[key] = target
+            }
+        }
+        for (candidate in CANONICAL_PLAIN_TEXT_PRIORITY) {
+            byNormalized[candidate]?.let { return it }
+        }
+        return targets.firstOrNull { baseMimeType(it) == "text/plain" }
+    }
+
+    /**
+     * Picks the single preferred RTF X11 target (`text/rtf` > `application/rtf`).
+     */
+    fun selectPreferredRtfAtom(targets: Collection<String>): Pair<String, String>? {
+        if (targets.isEmpty()) return null
+        for (canonical in CANONICAL_RTF_PRIORITY) {
+            val matched = targets.firstOrNull { baseMimeType(it) == canonical }
+            if (matched != null) {
+                return canonical to matched
+            }
+        }
+        return null
+    }
+
+    /**
+     * Picks the preferred file-list X11 target (`text/uri-list` > `x-special/gnome-copied-files`).
+     */
+    fun selectPreferredFileListAtom(targets: Collection<String>): String? {
+        if (targets.isEmpty()) return null
+        return targets.firstOrNull { baseMimeType(it) == "text/uri-list" }
+            ?: targets.firstOrNull { baseMimeType(it) == "x-special/gnome-copied-files" }
+    }
+
+    /**
+     * Parses RFC 3986 `file://` URIs from `text/uri-list` or
+     * `x-special/gnome-copied-files` bytes into concrete local [File] paths.
+     */
+    fun parseFileListTarget(
+        targetName: String,
+        bytes: ByteArray,
+    ): List<File> {
+        val text = bytes.toString(Charsets.UTF_8)
+        val isGnomeCopied = baseMimeType(targetName) == "x-special/gnome-copied-files"
+        val files = ArrayList<File>()
+        for ((index, rawLine) in text.lineSequence().withIndex()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            if (isGnomeCopied && index == 0 && (line.equals("copy", true) || line.equals("cut", true))) {
+                continue
+            }
+            if (!line.startsWith("file://", ignoreCase = true)) continue
+            runCatching {
+                Paths.get(URI(line)).toFile()
+            }.getOrNull()?.let(files::add)
+        }
+        return files
     }
 
     /**

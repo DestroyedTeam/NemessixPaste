@@ -9,6 +9,7 @@ import java.awt.datatransfer.UnsupportedFlavorException
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.charset.Charset
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -33,6 +34,64 @@ internal class LinuxDirectBytesTransferable(
             throw UnsupportedFlavorException(flavor)
         }
         return ByteArrayInputStream(bytes)
+    }
+}
+
+/**
+ * Pure in-memory [Transferable] built directly from an allowlisted
+ * [X11ClipboardReader.AllowlistedClipboardSnapshot] without ever touching
+ * OpenJDK AWT's `systemClipboard.getContents(null)`.
+ *
+ * Because AWT's `ClipboardTransferable` eagerly fetches every X11 `TARGETS`
+ * atom in its constructor, bypassing it completely eliminates:
+ *  - Qt6/Wayland stalls on unknown custom MIME targets,
+ *  - Qt6's 12-format `image/...` transcode explosion,
+ *  - GNOME Files ephemeral `application/vnd.portal.*` token reads, and
+ *  - Firefox ESR `\uXXXX`-escaped bare `text/plain` reads.
+ */
+internal class LinuxDirectSnapshotTransferable(
+    snapshot: X11ClipboardReader.AllowlistedClipboardSnapshot,
+) : Transferable {
+
+    private val flavorData = LinkedHashMap<DataFlavor, () -> Any>()
+
+    init {
+        if (snapshot.files.isNotEmpty()) {
+            val filesCopy = snapshot.files.toList()
+            flavorData[DataFlavor.javaFileListFlavor] = { filesCopy }
+        }
+        if (snapshot.imageMime != null && snapshot.imageBytes != null) {
+            val imageFlavor = LinuxClipboardTargetPolicy.createCanonicalImageInputStreamFlavor(snapshot.imageMime)
+            val bytes = snapshot.imageBytes
+            flavorData[imageFlavor] = { ByteArrayInputStream(bytes) }
+        }
+        snapshot.htmlBytes?.let { htmlBytes ->
+            val knownCharset =
+                htmlBytes.charsetName?.let { name ->
+                    runCatching { Charset.forName(name) }.getOrNull()
+                }
+            val decodedHtml = HtmlClipboardDecoder.decode(htmlBytes.bytes, knownCharset)
+            val htmlFlavor = DataFlavor("text/html; class=java.lang.String", "text/html")
+            flavorData[htmlFlavor] = { decodedHtml }
+        }
+        if (snapshot.rtfMime != null && snapshot.rtfBytes != null) {
+            val normalizedRtf = LinuxClipboardTargetPolicy.baseMimeType(snapshot.rtfMime)
+            val rtfFlavor = DataFlavor("$normalizedRtf; class=java.io.InputStream", normalizedRtf)
+            val bytes = snapshot.rtfBytes
+            flavorData[rtfFlavor] = { ByteArrayInputStream(bytes) }
+        }
+        snapshot.plainText?.let { text ->
+            flavorData[DataFlavor.stringFlavor] = { text }
+        }
+    }
+
+    override fun getTransferDataFlavors(): Array<DataFlavor> = flavorData.keys.toTypedArray()
+
+    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean = flavorData.keys.any { it.equals(flavor) }
+
+    override fun getTransferData(flavor: DataFlavor): Any {
+        val entry = flavorData.entries.firstOrNull { it.key.equals(flavor) } ?: throw UnsupportedFlavorException(flavor)
+        return entry.value.invoke()
     }
 }
 

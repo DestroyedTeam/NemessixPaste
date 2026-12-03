@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.platform.linux
 
 import com.destroyedteam.nemessixpaste.paste.LinuxDirectBytesTransferable
+import com.destroyedteam.nemessixpaste.paste.LinuxDirectSnapshotTransferable
 import com.destroyedteam.nemessixpaste.paste.LinuxLargePayloadTransferable
 import com.destroyedteam.nemessixpaste.paste.LinuxPasteboardService
 import com.destroyedteam.nemessixpaste.paste.LocalOnlyFlavor
@@ -342,5 +343,75 @@ class LinuxClipboardHardeningTest {
                 expectedTarget = 200L,
             ),
         )
+    }
+
+    @Test
+    fun `plain text priority prefers UTF-8 over Firefox ASCII-escaped text plain and parses Nautilus URIs`() {
+        val firefoxTargets =
+            listOf(
+                "text/x-moz-url-priv",
+                "text/plain",
+                "STRING",
+                "TEXT",
+                "COMPOUND_TEXT",
+                "UTF8_STRING",
+                "text/plain;charset=utf-8",
+                "text/html",
+            )
+        assertEquals(
+            "text/plain;charset=utf-8",
+            LinuxClipboardTargetPolicy.selectPreferredPlainTextAtom(firefoxTargets),
+        )
+        assertEquals(
+            "UTF8_STRING",
+            LinuxClipboardTargetPolicy.selectPreferredPlainTextAtom(listOf("STRING", "text/plain", "UTF8_STRING")),
+        )
+
+        val uriBytes =
+            "file:///tmp/readme%20note.txt\r\nfile:///tmp/%E6%B5%8B%E8%AF%95%2001.md"
+                .encodeToByteArray()
+        val parsed = LinuxClipboardTargetPolicy.parseFileListTarget("text/uri-list", uriBytes)
+        assertEquals(
+            listOf(File("/tmp/readme note.txt"), File("/tmp/测试 01.md")),
+            parsed,
+        )
+
+        val gnomeBytes =
+            "copy\nfile:///tmp/readme%20note.txt\nfile:///tmp/shot.png"
+                .encodeToByteArray()
+        val gnomeParsed =
+            LinuxClipboardTargetPolicy.parseFileListTarget("x-special/gnome-copied-files", gnomeBytes)
+        assertEquals(
+            listOf(File("/tmp/readme note.txt"), File("/tmp/shot.png")),
+            gnomeParsed,
+        )
+    }
+
+    @Test
+    fun `LinuxDirectSnapshotTransferable exposes canonical flavors without touching AWT`() {
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A)
+        val rtfBytes = "{\\rtf1\\ansi Hello}".encodeToByteArray()
+        val snapshot =
+            X11ClipboardReader.AllowlistedClipboardSnapshot(
+                imageMime = "image/png",
+                imageBytes = pngBytes,
+                htmlBytes = X11ClipboardReader.HtmlBytes("<p>中文</p>".encodeToByteArray(), "UTF-8"),
+                rtfMime = "text/rtf",
+                rtfBytes = rtfBytes,
+                plainText = "中文内容",
+            )
+        val direct = LinuxDirectSnapshotTransferable(snapshot)
+        val flavors = direct.transferDataFlavors.toList()
+        assertEquals(4, flavors.size)
+        assertEquals(
+            listOf("image/png", "text/html", "text/rtf", "Unicode String"),
+            flavors.map { it.humanPresentableName },
+        )
+        val readPng = assertIs<InputStream>(direct.getTransferData(flavors[0])).use { it.readBytes() }
+        assertContentEquals(pngBytes, readPng)
+        assertEquals("<p>中文</p>", direct.getTransferData(flavors[1]))
+        val readRtf = assertIs<InputStream>(direct.getTransferData(flavors[2])).use { it.readBytes() }
+        assertContentEquals(rtfBytes, readRtf)
+        assertEquals("中文内容", direct.getTransferData(DataFlavor.stringFlavor))
     }
 }
