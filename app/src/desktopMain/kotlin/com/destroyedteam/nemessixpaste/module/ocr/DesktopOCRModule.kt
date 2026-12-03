@@ -20,10 +20,12 @@ import com.destroyedteam.nemessixpaste.module.DownloadState
 import com.destroyedteam.nemessixpaste.module.DownloadTask
 import com.destroyedteam.nemessixpaste.module.ModuleDownloadState
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
+import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.OCR
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
@@ -202,6 +204,18 @@ class DesktopOCRModule(
     override suspend fun extractText(path: Path): Result<String> =
         withContext(ioDispatcher) {
             try {
+                // On macOS production runs (no injected test TessBaseAPI factory), prefer zero-bundle
+                // native Apple Vision OCR (VNRecognizeTextRequest) which requires no downloaded traineddata
+                // and delivers higher accuracy on Chinese/English mixed screenshots.
+                if (apiFactory == null && getPlatformUtils().platform.isMacos()) {
+                    val visionResult =
+                        runCatching {
+                            MacosApi.getString(MacosApi.INSTANCE.recognizeTextInImage(path.toString()))
+                        }.getOrNull()
+                    if (visionResult != null) {
+                        return@withContext Result.success(visionResult)
+                    }
+                }
                 mutex.withLock {
                     val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
                     val ocrLanguageList = splitOcrLanguages(ocrLanguage)

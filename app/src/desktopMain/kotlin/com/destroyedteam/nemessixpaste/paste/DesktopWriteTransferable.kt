@@ -61,6 +61,13 @@ class DesktopWriteTransferableBuilder {
         return this
     }
 
+    fun remove(pasteDataFlavor: PasteDataFlavor): DesktopWriteTransferableBuilder {
+        map.remove(pasteDataFlavor)
+        return this
+    }
+
+    fun containsFlavor(pasteDataFlavor: PasteDataFlavor): Boolean = map.containsKey(pasteDataFlavor)
+
     fun build(): DesktopWriteTransferable =
         DesktopWriteTransferable(
             map

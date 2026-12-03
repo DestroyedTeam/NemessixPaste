@@ -239,6 +239,9 @@ interface MacosApi : Library {
 
     fun stopNetworkStateMonitor()
 
+    /** Native Apple Vision OCR (caller owns returned strdup allocation via [getString]). */
+    fun recognizeTextInImage(imagePath: String): Pointer?
+
     companion object {
         val INSTANCE: MacosApi = Native.load("MacosApi", MacosApi::class.java)
 

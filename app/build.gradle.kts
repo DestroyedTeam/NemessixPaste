@@ -551,6 +551,74 @@ compose.desktop {
             }
         }
 
+        // Build and stage the shared Rust `nemessix-core` native library into JNA's
+        // platform resource directory (`darwin-aarch64`, `win32-x86-64`, `linux-aarch64`, etc.).
+        val rustCrateDir =
+            rootProject.layout.projectDirectory
+                .dir("crates/nemessix-core")
+                .asFile
+        val rustJnaArchDir =
+            run {
+                val arch = System.getProperty("os.arch").lowercase()
+                val isArm = arch.contains("arm") || arch.contains("aarch64")
+                when {
+                    os.isMacOsX -> if (isArm) "darwin-aarch64" else "darwin-x86-64"
+                    os.isWindows -> if (isArm) "win32-aarch64" else "win32-x86-64"
+                    os.isLinux -> if (isArm) "linux-aarch64" else "linux-x86-64"
+                    else -> "unknown"
+                }
+            }
+        val rustLibFileName =
+            when {
+                os.isMacOsX -> "libnemessix_core.dylib"
+                os.isWindows -> "nemessix_core.dll"
+                else -> "libnemessix_core.so"
+            }
+        val buildNemessixCoreTask =
+            tasks.register<Exec>("buildNemessixCore") {
+                group = "build"
+                description = "Compile crates/nemessix-core shared library and stage it for JNA loading"
+                workingDir = rustCrateDir
+                val cargoExe =
+                    listOf(
+                        File(System.getProperty("user.home"), ".cargo/bin/cargo${if (os.isWindows) ".exe" else ""}"),
+                    ).firstOrNull { it.isFile }?.absolutePath ?: "cargo"
+                commandLine(cargoExe, "build", "--release")
+                inputs.file(File(rustCrateDir, "Cargo.toml"))
+                inputs.file(File(rustCrateDir, "Cargo.lock"))
+                inputs.dir(File(rustCrateDir, "src"))
+                val stagedDir =
+                    layout.buildDirectory
+                        .dir("generated/rust/$rustJnaArchDir")
+                        .get()
+                        .asFile
+                val stagedFile = File(stagedDir, rustLibFileName)
+                outputs.file(stagedFile)
+                doLast {
+                    val built = File(rustCrateDir, "target/release/$rustLibFileName")
+                    check(built.isFile) { "Rust build succeeded but $built was not found" }
+                    stagedDir.mkdirs()
+                    built.copyTo(stagedFile, overwrite = true)
+                }
+            }
+        tasks.named<ProcessResources>("desktopProcessResources") {
+            dependsOn(buildNemessixCoreTask)
+            from(
+                buildNemessixCoreTask.map {
+                    layout.buildDirectory.dir("generated/rust").get()
+                },
+            ) {
+                include("**/*.dylib", "**/*.dll", "**/*.so")
+                into("")
+            }
+        }
+        tasks.named("desktopJar") {
+            dependsOn("desktopProcessResources")
+        }
+        tasks.named("desktopTest") {
+            dependsOn("desktopProcessResources")
+        }
+
         nativeDistributions {
 
             appResourcesRootDir.set(layout.dir(stagePackagedResources.map { it.destinationDir }))
