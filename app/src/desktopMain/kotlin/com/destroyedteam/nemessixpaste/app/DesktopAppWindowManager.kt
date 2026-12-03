@@ -93,6 +93,8 @@ abstract class DesktopAppWindowManager(
         private const val SEARCH_WINDOW_TITLE = "$AppName Search"
 
         private const val BUBBLE_WINDOW_TITLE = "$AppName Editor"
+
+        private const val PERMISSION_GUIDE_HUD_TITLE = "$AppName Permission Guide"
     }
 
     protected val logger: KLogger = KotlinLogging.logger {}
@@ -102,6 +104,8 @@ abstract class DesktopAppWindowManager(
     val searchWindowTitle: String = SEARCH_WINDOW_TITLE
 
     val bubbleWindowTitle: String = BUBBLE_WINDOW_TITLE
+
+    val permissionGuideHudTitle: String = PERMISSION_GUIDE_HUD_TITLE
 
     protected val ioScope = namedScope(ioDispatcher, "DesktopAppWindowManager")
 
@@ -221,6 +225,40 @@ abstract class DesktopAppWindowManager(
     }
 
     fun isBubbleWindowVisible(): Boolean = _bubbleWindowInfo.value.show
+
+    enum class PermissionGuideStep {
+        APP_CONTROL,
+        INPUT_MONITORING,
+    }
+
+    data class PermissionGuideHudInfo(
+        val show: Boolean = false,
+        val focusedStep: PermissionGuideStep = PermissionGuideStep.APP_CONTROL,
+        val openedInputMonitoring: Boolean = false,
+        val requestId: Long = 0L,
+    )
+
+    private val _permissionGuideHudInfo = MutableStateFlow(PermissionGuideHudInfo())
+    val permissionGuideHudInfo: StateFlow<PermissionGuideHudInfo> = _permissionGuideHudInfo
+
+    fun showPermissionGuideHud(step: PermissionGuideStep) {
+        if (!canHandleUserInteraction()) return
+        _permissionGuideHudInfo.update { current ->
+            current.copy(
+                show = true,
+                focusedStep = step,
+                openedInputMonitoring =
+                    current.openedInputMonitoring || step == PermissionGuideStep.INPUT_MONITORING,
+                requestId = current.requestId + 1L,
+            )
+        }
+    }
+
+    fun hidePermissionGuideHud() {
+        _permissionGuideHudInfo.update { current ->
+            current.copy(show = false)
+        }
+    }
 
     abstract suspend fun focusBubbleWindow()
 

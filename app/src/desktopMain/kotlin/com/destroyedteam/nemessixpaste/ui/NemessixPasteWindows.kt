@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.app.generated.resources.application_icon
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.management.ManagementSettings
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
+import com.destroyedteam.nemessixpaste.ui.settings.PermissionGuideHudWindow
 import com.destroyedteam.nemessixpaste.ui.tray.TrayView
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
@@ -109,5 +110,12 @@ fun ApplicationScope.NemessixPasteWindows(
     val bubbleWindowInfo by appWindowManager.bubbleWindowInfo.collectAsState()
     if (bubbleWindowInfo.show) {
         BubbleWindow(windowIcon)
+    }
+
+    if (isMacos) {
+        val permissionGuideHudInfo by appWindowManager.permissionGuideHudInfo.collectAsState()
+        if (permissionGuideHudInfo.show) {
+            PermissionGuideHudWindow(windowIcon)
+        }
     }
 }

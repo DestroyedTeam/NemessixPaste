@@ -129,6 +129,8 @@ interface MacosApi : Library {
 
     fun setWindowLevelPopUpMenu(windowPtr: Pointer?)
 
+    fun configureFloatingGuideWindow(windowPtr: Pointer?)
+
     fun applyNativeShelfMaterial(
         windowPtr: Pointer?,
         isDark: Int,
@@ -198,6 +200,9 @@ interface MacosApi : Library {
     fun requestInputMonitoringPermissions(): Boolean
 
     fun revealAppBundleInFinder(): Boolean
+
+    /** Caller owns returned strdup allocation via [getString]; format "x,y,width,height" or null. */
+    fun getSystemSettingsWindowBounds(): Pointer?
 
     fun isReduceMotionEnabled(): Boolean
 

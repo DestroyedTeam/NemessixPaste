@@ -364,6 +364,7 @@ class DesktopUISupport(
 
     override fun jumpPrivacyAccessibility() {
         if (platform.isMacos()) {
+            appWindowManager.showPermissionGuideHud(DesktopAppWindowManager.PermissionGuideStep.APP_CONTROL)
             // Register NemessixPaste in System & App Protection Override / Accessibility first so
             // the entry appears immediately when System Settings opens.
             MacAppUtils.requestAccessibilityPermissions()
@@ -373,6 +374,7 @@ class DesktopUISupport(
 
     override fun jumpPrivacyInputMonitoring() {
         if (platform.isMacos()) {
+            appWindowManager.showPermissionGuideHud(DesktopAppWindowManager.PermissionGuideStep.INPUT_MONITORING)
             // Register NemessixPaste in Input Monitoring (ListenEvent) first so the user does not
             // have to manually hunt for the app bundle unless an older entry is stale.
             MacAppUtils.requestInputMonitoringPermissions()

@@ -1403,6 +1403,29 @@ public func setWindowLevelPopUpMenu(_ rawPtr: UnsafeRawPointer?) {
     }
 }
 
+@_cdecl("configureFloatingGuideWindow")
+public func configureFloatingGuideWindow(_ rawPtr: UnsafeRawPointer?) {
+    guard let rawPtr = rawPtr else { return }
+
+    let window = Unmanaged<NSWindow>.fromOpaque(rawPtr).takeUnretainedValue()
+
+    DispatchQueue.main.async {
+        if window.windowNumber <= 0 {
+            return
+        }
+
+        // Float above normal System Settings windows while remaining below Touch ID / password
+        // authorization sheets, and never hide when System Settings becomes the active app.
+        window.level = .floating
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+        window.orderFrontRegardless()
+    }
+}
+
 #if arch(arm64)
 @available(macOS 26.0, *)
 private func makeLiquidGlass(frame: NSRect) -> NSView {
@@ -2081,6 +2104,54 @@ public func revealAppBundleInFinder() -> Bool {
         NSWorkspace.shared.activateFileViewerSelecting([targetURL])
     }
     return true
+}
+
+@_cdecl("getSystemSettingsWindowBounds")
+public func getSystemSettingsWindowBounds() -> UnsafePointer<CChar>? {
+    let settingsApps = NSRunningApplication.runningApplications(
+        withBundleIdentifier: "com.apple.systempreferences"
+    )
+    let settingsPids = Set(settingsApps.map(\.processIdentifier))
+    guard !settingsPids.isEmpty else { return nil }
+
+    guard let windowInfoList = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements],
+        kCGNullWindowID
+    ) as? [[String: Any]] else {
+        return nil
+    }
+
+    var bestBounds: CGRect?
+    var bestArea: CGFloat = 0
+
+    for info in windowInfoList {
+        guard let pid = info[kCGWindowOwnerPID as String] as? Int32,
+              settingsPids.contains(pid),
+              let layer = info[kCGWindowLayer as String] as? Int,
+              layer == 0,
+              let boundsDict = info[kCGWindowBounds as String] as? NSDictionary
+        else {
+            continue
+        }
+
+        var rect = CGRect.zero
+        guard CGRectMakeWithDictionaryRepresentation(boundsDict, &rect),
+              rect.width >= 400,
+              rect.height >= 300
+        else {
+            continue
+        }
+
+        let area = rect.width * rect.height
+        if area > bestArea {
+            bestArea = area
+            bestBounds = rect
+        }
+    }
+
+    guard let rect = bestBounds else { return nil }
+    let encoded = "\(Int(rect.origin.x.rounded())),\(Int(rect.origin.y.rounded())),\(Int(rect.size.width.rounded())),\(Int(rect.size.height.rounded()))"
+    return UnsafePointer<CChar>(strdup(encoded))
 }
 
 @_cdecl("saveIconByExt")
