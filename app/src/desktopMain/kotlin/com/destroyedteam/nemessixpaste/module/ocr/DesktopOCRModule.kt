@@ -20,10 +20,13 @@ import com.destroyedteam.nemessixpaste.module.DownloadState
 import com.destroyedteam.nemessixpaste.module.DownloadTask
 import com.destroyedteam.nemessixpaste.module.ModuleDownloadState
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
+import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsWinRtOcrHelper
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.OCR
 import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
+import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +46,7 @@ class DesktopOCRModule(
     private val copywriter: GlobalCopywriter,
     private val navigateManager: NavigationManager,
     private val apiFactory: ((String) -> TessBaseAPI?)? = null,
+    private val windowsWinRtOcrHelper: WindowsWinRtOcrHelper = WindowsWinRtOcrHelper(),
 ) : OCRModule {
 
     companion object Companion {
@@ -111,6 +115,31 @@ class DesktopOCRModule(
     private var currentOrcLanguages: String? = null
 
     private var api: TessBaseAPI? = null
+
+    private val cachedWinRtReadiness by lazy {
+        windowsWinRtOcrHelper.queryReadiness()
+    }
+
+    internal fun selectPreferredWinRtLanguage(appLanguage: String): String? {
+        val readiness = cachedWinRtReadiness
+        if (!readiness.available || readiness.installedLanguages.isEmpty()) return null
+        val preferredCandidates =
+            when (appLanguage.lowercase()) {
+                "zh", "zh_cn", "zh-cn" -> listOf("zh-Hans-CN", "en-US")
+                "zh_hant", "zh-tw", "zh_tw" -> listOf("zh-Hant-TW", "zh-Hans-CN", "en-US")
+                "ja" -> listOf("ja-JP", "en-US")
+                "ko" -> listOf("ko-KR", "en-US")
+                else -> listOf("en-US", "zh-Hans-CN")
+            }
+        for (candidate in preferredCandidates) {
+            val matched =
+                readiness.installedLanguages.firstOrNull {
+                    WindowsWinRtOcrHelper.matchesBcp47Language(it.languageTag, candidate)
+                }
+            if (matched != null) return matched.languageTag
+        }
+        return readiness.installedLanguages.first().languageTag
+    }
 
     private fun createApi(ocrLanguage: String): TessBaseAPI? {
         val innerApi = TessBaseAPI()
@@ -202,6 +231,35 @@ class DesktopOCRModule(
     override suspend fun extractText(path: Path): Result<String> =
         withContext(ioDispatcher) {
             try {
+                // On macOS production runs (no injected test TessBaseAPI factory), prefer zero-bundle
+                // native Apple Vision OCR (VNRecognizeTextRequest) which requires no downloaded traineddata
+                // and delivers higher accuracy on Chinese/English mixed screenshots.
+                if (apiFactory == null && getPlatformUtils().platform.isMacos()) {
+                    val visionResult =
+                        runCatching {
+                            MacosApi.getString(MacosApi.INSTANCE.recognizeTextInImage(path.toString()))
+                        }.getOrNull()
+                    if (visionResult != null) {
+                        return@withContext Result.success(visionResult)
+                    }
+                }
+                if (apiFactory == null && getPlatformUtils().platform.isWindows()) {
+                    val preferredLang = selectPreferredWinRtLanguage(configManager.getCurrentConfig().language)
+                    if (preferredLang != null) {
+                        val winRtText =
+                            windowsWinRtOcrHelper
+                                .recognizeImage(path.toFile(), languageTag = preferredLang)
+                                .getOrNull()
+                        if (!winRtText.isNullOrBlank()) {
+                            return@withContext Result.success(winRtText)
+                        }
+                    } else if (cachedWinRtReadiness.missingCapabilityHints.isNotEmpty()) {
+                        logger.info {
+                            "Windows WinRT OCR missing optional language packs: " +
+                                cachedWinRtReadiness.missingCapabilityHints
+                        }
+                    }
+                }
                 mutex.withLock {
                     val ocrLanguage = configManager.getCurrentConfig().ocrLanguage
                     val ocrLanguageList = splitOcrLanguages(ocrLanguage)

@@ -34,7 +34,10 @@ import com.destroyedteam.nemessixpaste.paste.SearchContentService
 import com.destroyedteam.nemessixpaste.paste.TransferableConsumer
 import com.destroyedteam.nemessixpaste.paste.TransferableProducer
 import com.destroyedteam.nemessixpaste.paste.UnknownMacShelfReceiverCapabilities
+import com.destroyedteam.nemessixpaste.paste.composite.CompositeClipboardService
+import com.destroyedteam.nemessixpaste.paste.composite.CompositeCollectorService
 import com.destroyedteam.nemessixpaste.paste.createMacShelfPasteDecisionController
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.paste.getDesktopPasteboardService
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
@@ -75,6 +78,7 @@ import com.destroyedteam.nemessixpaste.task.SwitchLanguageTaskExecutor
 import com.destroyedteam.nemessixpaste.task.SyncPasteTaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import okio.Path
 import org.koin.core.module.Module
@@ -150,6 +154,15 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
         }
 
         // region Paste menu
+        single<SubItemExtractorService> {
+            SubItemExtractorService(get())
+        }
+        single<CompositeClipboardService> {
+            CompositeClipboardService(get(), get())
+        }
+        single<CompositeCollectorService> {
+            CompositeCollectorService(get())
+        }
         single<DesktopPasteMenuService> {
             DesktopPasteMenuService(
                 get(),
@@ -167,6 +180,15 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 get(),
                 get(),
                 macPasteDecisionController = if (!headless && get<Platform>().isMacos()) get() else null,
+                appFileChooser = get(),
+                subItemExtractorService = get(),
+                compositeClipboardService = get(),
+                compositeCollectorService = get(),
+                selectedPasteDataProvider = {
+                    val vm = get<PasteSelectionViewModel>()
+                    val results = get<PasteSearchViewModel>().searchResults.value
+                    vm.currentSelectionIndexes().mapNotNull(results::getOrNull)
+                },
             )
         }
         single<DesktopPasteTagMenuService> {

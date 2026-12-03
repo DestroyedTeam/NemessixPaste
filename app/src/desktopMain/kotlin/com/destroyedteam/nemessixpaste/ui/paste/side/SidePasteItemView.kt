@@ -1,5 +1,9 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropSource
@@ -11,8 +15,10 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +47,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -76,6 +83,7 @@ import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
 import com.destroyedteam.nemessixpaste.ui.search.side.shelfRuntimeTag
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfStrokes
@@ -446,6 +454,36 @@ fun PasteDataScope.SidePasteItemView(
                         }
                     }
                 }
+            }
+
+            // Synchronized top-edge focus beacon pill aligning vertically with the floating
+            // inspector bubble's bottom tracking indicator (Anchor Option A).
+            val reducedMotion = LocalSearchShelfReducedMotion.current
+            val beaconProgress by animateFloatAsState(
+                targetValue = if (selected) 1f else 0f,
+                animationSpec =
+                    if (reducedMotion) {
+                        snap()
+                    } else {
+                        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+                    },
+            )
+            if (beaconProgress > 0.01f) {
+                Box(
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 1.dp)
+                            .width(42.dp)
+                            .height(3.dp)
+                            .graphicsLayer {
+                                alpha = beaconProgress
+                                scaleX = 0.5f + 0.5f * beaconProgress
+                            }.background(
+                                color = AppUIColors.searchFocusRing,
+                                shape = CircleShape,
+                            ),
+                )
             }
 
             if (selected) {

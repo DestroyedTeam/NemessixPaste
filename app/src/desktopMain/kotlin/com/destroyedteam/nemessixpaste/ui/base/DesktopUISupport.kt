@@ -279,13 +279,36 @@ class DesktopUISupport(
     override fun openRtf(pasteData: PasteData) {
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
             actionScope.launch {
+                val rtfPasteItem = pasteData.getPasteItem(RtfPasteItem::class)
+                val rtfdBytes = rtfPasteItem?.let { DesktopRtfTypePlugin.resolveRtfdBytes(it) }
+                if (rtfdBytes != null && platform.isMacos()) {
+                    val extracted =
+                        com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
+                            .extractFlatRtfd(rtfdBytes)
+                            .getOrNull()
+                    if (extracted != null) {
+                        val bundleDir =
+                            userDataPathProvider
+                                .resolve("${pasteData.id}.rtfd", AppFileType.TEMP)
+                                .toFile()
+                        bundleDir.deleteRecursively()
+                        bundleDir.mkdirs()
+                        extracted.rtfText?.let { java.io.File(bundleDir, "TXT.rtf").writeText(it, Charsets.UTF_8) }
+                        val decoder = java.util.Base64.getDecoder()
+                        extracted.attachments.forEach { att ->
+                            java.io.File(bundleDir, att.displayName).writeBytes(decoder.decode(att.dataBase64))
+                        }
+                        Desktop.getDesktop().open(bundleDir)
+                        return@launch
+                    }
+                }
                 val fileName = "${pasteData.id}.rtf"
                 val filePath = userDataPathProvider.resolve(fileName, AppFileType.TEMP)
-                pasteData.getPasteItem(RtfPasteItem::class)?.let { rtfPasteItem ->
+                rtfPasteItem?.let { item ->
                     // Rewrite on every open: the paste item may have been edited since a temp
                     // file with the same paste-data id was first created.
                     fileUtils.writeFile(filePath) { sink ->
-                        sink.write(DesktopRtfTypePlugin.resolveTransportBytes(rtfPasteItem))
+                        sink.write(DesktopRtfTypePlugin.resolveTransportBytes(item))
                     }
                 }
                 Desktop.getDesktop().browse(filePath.toFile().toURI())

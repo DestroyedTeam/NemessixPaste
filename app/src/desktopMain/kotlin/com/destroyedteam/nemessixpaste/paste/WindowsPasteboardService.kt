@@ -5,9 +5,7 @@ import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.paste.item.ImagesPasteItem
-import com.destroyedteam.nemessixpaste.paste.item.PasteHtml
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
-import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
@@ -15,7 +13,10 @@ import com.destroyedteam.nemessixpaste.platform.windows.WINDOWS_MAX_NATIVE_PNG_B
 import com.destroyedteam.nemessixpaste.platform.windows.WindowClipboard
 import com.destroyedteam.nemessixpaste.platform.windows.WindowsPastePublication
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
+import com.destroyedteam.nemessixpaste.platform.windows.buildPlainTextOnlyTransferableForImAtomic
 import com.destroyedteam.nemessixpaste.platform.windows.isValidPngPayload
+import com.destroyedteam.nemessixpaste.platform.windows.resolveWindowsNativeWriteOverlayForItem
+import com.destroyedteam.nemessixpaste.platform.windows.resolveWindowsNativeWriteOverlayForPasteData
 import com.destroyedteam.nemessixpaste.platform.windows.tagWindowsClipboardWrite
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.utils.cpuDispatcher
@@ -31,11 +32,13 @@ import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Toolkit
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.Transferable
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 class WindowsPasteboardService(
@@ -67,6 +70,11 @@ class WindowsPasteboardService(
     @Volatile
     override var ownerTransferable: Transferable? = null
 
+    @Volatile
+    private var lastPublishedTransferable: Transferable? = null
+
+    private val inFlightTargetApps = ConcurrentHashMap<Long, String>()
+
     override val systemClipboard: Clipboard = Toolkit.getDefaultToolkit().systemClipboard
 
     private val serviceConsumerScope = namedScope(cpuDispatcher, "WindowsPasteboardService")
@@ -93,7 +101,7 @@ class WindowsPasteboardService(
                                 // Keep our in-process owner object recognizable so the consume
                                 // stage still ignores our own write. External clipboard snapshots
                                 // overlay AWT-normalized text with bytes from this same sequence.
-                                if (contents == ownerTransferable) {
+                                if (isSelfPublishedTransferable(contents)) {
                                     contents
                                 } else {
                                     WindowClipboard.withFidelitySnapshot(contents)
@@ -104,7 +112,7 @@ class WindowsPasteboardService(
                 }
             },
             consume = { contents, event ->
-                if (contents != ownerTransferable) {
+                if (!isSelfPublishedTransferable(contents)) {
                     ownerTransferable = contents
                     val pasteTransferable = DesktopReadTransferable(contents)
                     // in windows, we don't know if the pasteboard is local or remote
@@ -290,7 +298,20 @@ class WindowsPasteboardService(
         commit: PasteboardCommit?,
     ): Result<Unit?> =
         withContext(ioDispatcher) {
-            super.tryWritePasteboard(pasteData, localOnly, primary, updateCreateTime, commit)
+            val targetAppName =
+                runCatching {
+                    appWindowManager.getPrevAppName().firstOrNull()
+                }.getOrNull()
+            if (targetAppName != null) {
+                inFlightTargetApps[pasteData.id] = targetAppName
+            }
+            try {
+                super.tryWritePasteboard(pasteData, localOnly, primary, updateCreateTime, commit)
+            } finally {
+                if (targetAppName != null) {
+                    inFlightTargetApps.remove(pasteData.id, targetAppName)
+                }
+            }
         }
 
     override fun publishClipboard(
@@ -306,17 +327,16 @@ class WindowsPasteboardService(
         pasteItem: PasteItem,
         transferable: DesktopWriteTransferable,
     ) {
-        val unicodeText = (pasteItem as? PasteText)?.text
-        val html = (pasteItem as? PasteHtml)?.html
-        val pngBytes = resolveSinglePngBytes(pasteItem)
-        val legacyText =
-            if (desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility) {
-                unicodeText
-            } else {
-                null
-            }
+        val overlay =
+            resolveWindowsNativeWriteOverlayForItem(
+                pasteItem = pasteItem,
+                transferable = transferable,
+                legacySoftwareCompatibility = desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility,
+                pngBytesResolver = ::resolveSinglePngBytes,
+            )
         val expectedOwnershipNonce = prepareWindowsWrite(transferable)
 
+        lastPublishedTransferable = transferable
         super.writePasteboard(pasteItem, transferable)
         WindowsPastePublication.shared.recordWrite(expectedOwnershipNonce)
         if (expectedOwnershipNonce == null) return
@@ -324,10 +344,11 @@ class WindowsPasteboardService(
         WindowClipboard.supplementFidelityFormats(
             expectedSequenceNumber = User32.INSTANCE.GetClipboardSequenceNumber(),
             expectedOwnershipNonce = expectedOwnershipNonce,
-            unicodeText = unicodeText,
-            html = html,
-            ansiText = legacyText,
-            pngBytes = pngBytes,
+            unicodeText = overlay.unicodeText,
+            html = overlay.html,
+            ansiText = overlay.ansiText,
+            pngBytes = overlay.pngBytes,
+            imRichEdit = overlay.imRichEdit,
         )
     }
 
@@ -335,26 +356,44 @@ class WindowsPasteboardService(
         pasteData: PasteData,
         transferable: DesktopWriteTransferable,
     ) {
-        val pasteAppearItems = pasteData.getPasteAppearItems()
-        val text = (pasteAppearItems.firstOrNull { it is PasteText } as? PasteText)?.text
-        val html = (pasteAppearItems.firstOrNull { it is PasteHtml } as? PasteHtml)?.html
-        val pngBytes = resolveSinglePngBytes(pasteAppearItems.firstOrNull { it is ImagesPasteItem })
-        val ansiText = text.takeIf { desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility }
-        val expectedOwnershipNonce = prepareWindowsWrite(transferable)
+        val overlay =
+            resolveWindowsNativeWriteOverlayForPasteData(
+                pasteData = pasteData,
+                transferable = transferable,
+                targetAppName = inFlightTargetApps[pasteData.id],
+                legacySoftwareCompatibility = desktopConfigManager.getCurrentConfig().legacySoftwareCompatibility,
+                userDataPathProvider = userDataPathProvider,
+                pngBytesResolver = ::resolveSinglePngBytes,
+            )
+        val effectiveTransferable =
+            if (overlay.stripNonTextAwtFlavorsForImAtomic && overlay.imRichEdit != null) {
+                buildPlainTextOnlyTransferableForImAtomic(
+                    plainText = overlay.unicodeText.orEmpty(),
+                    sourceTransferable = transferable,
+                )
+            } else {
+                transferable
+            }
+        val expectedOwnershipNonce = prepareWindowsWrite(effectiveTransferable)
 
-        super.writePasteboard(pasteData, transferable)
+        lastPublishedTransferable = effectiveTransferable
+        super.writePasteboard(pasteData, effectiveTransferable)
         WindowsPastePublication.shared.recordWrite(expectedOwnershipNonce)
         if (expectedOwnershipNonce == null) return
 
         WindowClipboard.supplementFidelityFormats(
             expectedSequenceNumber = User32.INSTANCE.GetClipboardSequenceNumber(),
             expectedOwnershipNonce = expectedOwnershipNonce,
-            unicodeText = text,
-            html = html,
-            ansiText = ansiText,
-            pngBytes = pngBytes,
+            unicodeText = overlay.unicodeText,
+            html = overlay.html,
+            ansiText = overlay.ansiText,
+            pngBytes = overlay.pngBytes,
+            imRichEdit = overlay.imRichEdit,
         )
     }
+
+    private fun isSelfPublishedTransferable(contents: Transferable): Boolean =
+        contents == ownerTransferable || contents == lastPublishedTransferable
 
     private fun resolveSinglePngBytes(pasteItem: PasteItem?): ByteArray? {
         val imagesItem = pasteItem as? ImagesPasteItem ?: return null

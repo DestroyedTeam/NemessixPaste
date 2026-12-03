@@ -25,6 +25,16 @@ interface AppFileChooser {
         cancel: (() -> Unit)? = null,
         action: (Any) -> Unit,
     )
+
+    fun openFileSaver(
+        suggestedName: String,
+        defaultExtension: String? = null,
+        initPath: Path? = null,
+        cancel: (() -> Unit)? = null,
+        action: (Path) -> Unit,
+    ) {
+        cancel?.invoke()
+    }
 }
 
 enum class FileSelectionMode {

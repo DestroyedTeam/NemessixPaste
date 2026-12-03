@@ -48,3 +48,7 @@ skills-lock.json
 
 # Python packaging helper caches
 __pycache__/
+
+# Rust shared core build output
+/crates/*/target/
+/crates/target/

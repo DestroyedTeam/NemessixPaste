@@ -116,18 +116,23 @@ Chrome 扩展位于 [`web/`](./web) 目录，通过 Gradle 构建（需要 Node.
 
 ## 🗺️ 路线图
 
-**NemessixPaste 当前已支持：**
+**已发布支持（`v0.1.0`）：**
 - [x] **三端桌面体验对齐** — macOS、Windows 11（`.msi`/`.zip`）与 Linux Debian/Ubuntu（`.deb`/`.tar.gz`）的逐字节保真与无损 PNG 往返
 - [x] **原生命令行工具与 Headless 守护进程** — `nemessixpaste` / `nemessixpaste-cli` 终端工作流与 Linux 服务器常驻模式
 - [x] **独立 Chrome 扩展** — 浏览器剪贴板同步与同机桌面端自动协同
 - [x] **本地离线 OCR、MCP 服务与 SPAKE2 v3 局域网端到端加密同步**
 
-**后续规划：**
-- [ ] **插件系统** — 支持社区扩展自定义粘贴类型与第三方集成
-- [ ] **更多 Linux 打包与 Wayland 适配** — 扩展 RPM/Flatpak 等发行版格式与更多合成器支持
-- [ ] **可选自托管中继与移动端客户端** — 在不依赖中心化云服务的前提下支持跨网同步
+**桌面端近期重点（`v0.2` – `v0.3`）：**
+- [ ] **共享 Rust 核心（`crates/nemessix-core`）与桌面端瘦身** — 承载离线分词、富文本解包与复合剪贴板规划，并以系统原生 OCR（Apple Vision / WinRT）替代冗余打包
+- [ ] **精细子元素拆解与「另存为」** — 支持从堆叠文件/图片、macOS `flat-rtfd`、RTF `\pict`、HTML 与复合条目中单独查看、复制和另存为任意子项
+- [ ] **智能拆词（Big Bang）** — 离线实体保护 + 中英词性分词选块与智能排版重拼
+- [ ] **图文复合条目、拼接收集篮与 `P1–P6` 目标感知智能粘贴** — 跨聊天软件、复杂网页编辑器与桌面文档的无损混排与三端同步
 
-更多详情请查看[完整路线图](doc/zh/Roadmap.md)。
+**远期规划（暂未开工）：**
+- [ ] **原生系统扩展形态移动端（iOS & Android）** — 基于共享 Rust Core（UniFFI）打造零切屏体验（iOS 键盘/分享/控制中心扩展；Android 剪贴板切换输入法/快捷磁贴/悬浮边条）
+- [ ] **插件系统、更多 Linux 打包（RPM/Flatpak）与可选自托管中继**
+
+更多详情请查看[完整路线图](doc/zh/Roadmap.md)与 [vNext 架构演进规划](doc/en/ArchitectureVNext.md)。
 
 ## 🙋 常见问题
 

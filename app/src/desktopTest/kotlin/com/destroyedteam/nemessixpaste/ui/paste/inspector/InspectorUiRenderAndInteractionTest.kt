@@ -1,0 +1,293 @@
+package com.destroyedteam.nemessixpaste.ui.paste.inspector
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.destroyedteam.nemessixpaste.i18n.DesktopCopywriter
+import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
+import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
+import com.destroyedteam.nemessixpaste.ui.LocalThemeState
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
+import com.destroyedteam.nemessixpaste.ui.theme.NemessixPasteColor
+import com.destroyedteam.nemessixpaste.ui.theme.ThemeExt
+import com.destroyedteam.nemessixpaste.ui.theme.ThemeState
+import io.mockk.every
+import io.mockk.mockk
+import org.jetbrains.skia.EncodedImageFormat
+import java.io.File
+import java.util.Base64
+import javax.swing.SwingUtilities
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+class InspectorUiRenderAndInteractionTest {
+
+    private val tinyPng =
+        Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        )
+
+    private fun copywriterFor(lang: String): GlobalCopywriter {
+        val catalog = DesktopCopywriter(lang)
+        return mockk {
+            every { getText(any()) } answers { catalog.getText(firstArg()) }
+        }
+    }
+
+    @Test
+    fun `BigBangPanel renders in light and dark modes, selects entity tokens, and triggers copy and paste`() {
+        val sample = "验证码：518290，查看 https://github.com/DestroyedTeam/NemessixPaste 的 getPasteItem 函数"
+        for (lang in listOf("zh", "en")) {
+            for (dark in listOf(false, true)) {
+                var copiedText: String? = null
+                var pastedText: String? = null
+                val cw = copywriterFor(lang)
+                val theme = ThemeState.createThemeState(NemessixPasteColor, false, dark, false)
+                val scene =
+                    edt {
+                        ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
+                            CompositionLocalProvider(
+                                LocalThemeState provides theme,
+                                LocalThemeExtState provides ThemeExt.buildThemeExt(dark),
+                            ) {
+                                MaterialTheme(colorScheme = theme.colorScheme) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxSize(),
+                                        color = AppUIColors.searchCardBackground,
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                            BigBangPanel(
+                                                sourceText = sample,
+                                                copywriter = cw,
+                                                isMac = true,
+                                                onPaste = { pastedText = it },
+                                                onCopy = { copiedText = it },
+                                                onSaveAsClip = {},
+                                                onOpenUrl = {},
+                                                onClose = {},
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                try {
+                    await(scene) { findByTag(scene, "bigbang_entity_OTP_CODE") != null }
+                    edt {
+                        // Click OTP entity pill -> selects 518290
+                        val otpPill = assertNotNull(findByTag(scene, "bigbang_entity_OTP_CODE"))
+                        assertTrue(otpPill.boundsInRoot.width > 0f)
+                        click(otpPill)
+                    }
+                    await(scene) {
+                        val preview = findByTag(scene, "bigbang_preview_text")
+                        preview != null && nodeText(preview).contains("518290")
+                    }
+                    edt {
+                        // Also select URL entity pill -> preview includes both 518290 and URL
+                        val urlPill = assertNotNull(findByTag(scene, "bigbang_entity_URL"))
+                        click(urlPill)
+                    }
+                    await(scene) {
+                        val preview = findByTag(scene, "bigbang_preview_text")
+                        preview != null && nodeText(preview).contains("github.com")
+                    }
+                    edt {
+                        // Advance frame clock past the 130ms chip/pill color transition so visual proof captures steady state.
+                        val settledTime = System.nanoTime() + 250_000_000L
+                        scene.render(settledTime).close()
+                        val outDir = File("build/reports/vnext-ui").apply { mkdirs() }
+                        scene.render(settledTime + 16_000_000L).use { img ->
+                            img.encodeToData(EncodedImageFormat.PNG)!!.use { encoded ->
+                                File(outDir, "bigbang-$lang-${if (dark) "dark" else "light"}.png")
+                                    .writeBytes(encoded.bytes)
+                            }
+                        }
+                        click(assertNotNull(findByTag(scene, "bigbang_copy_btn")))
+                        click(assertNotNull(findByTag(scene, "bigbang_paste_btn")))
+                    }
+                    assertNotNull(copiedText)
+                    assertTrue(copiedText.contains("518290"))
+                    assertTrue(copiedText.contains("https://github.com/DestroyedTeam/NemessixPaste"))
+                    assertEquals(copiedText, pastedText)
+                } finally {
+                    edt { scene.close() }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `SubItemInspectorPanel filters categories and invokes granular copy and save callbacks`() {
+        val items =
+            listOf(
+                ExtractedSubItem(
+                    id = "img-1",
+                    kind = SubItemKind.IMAGE,
+                    displayName = "screenshot.png",
+                    extension = "png",
+                    sizeBytes = tinyPng.size.toLong(),
+                    sourceLabel = "RTFD",
+                    payload = SubItemPayload.InMemoryBytes(tinyPng, "image/png"),
+                ),
+                ExtractedSubItem(
+                    id = "txt-1",
+                    kind = SubItemKind.TEXT,
+                    displayName = "Text from RTFD.txt",
+                    extension = "txt",
+                    sizeBytes = 24L,
+                    sourceLabel = "RTFD",
+                    payload = SubItemPayload.TextContent("RTF 混排正文内容"),
+                ),
+                ExtractedSubItem(
+                    id = "lnk-1",
+                    kind = SubItemKind.LINK,
+                    displayName = "NemessixPaste Repo",
+                    extension = null,
+                    sizeBytes = null,
+                    sourceLabel = "HTML Link",
+                    payload = SubItemPayload.RemoteUrl("https://github.com/DestroyedTeam/NemessixPaste"),
+                ),
+            )
+        var savedItem: ExtractedSubItem? = null
+        var copiedItems: List<ExtractedSubItem>? = null
+        var splitText: String? = null
+
+        val cw = copywriterFor("zh")
+        val darkTheme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        val scene =
+            edt {
+                ImageComposeScene(width = 516, height = 328, density = Density(1f)) {
+                    CompositionLocalProvider(
+                        LocalThemeState provides darkTheme,
+                        LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    ) {
+                        MaterialTheme(colorScheme = darkTheme.colorScheme) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = AppUIColors.searchCardBackground,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                    SubItemInspectorPanel(
+                                        subItems = items,
+                                        copywriter = cw,
+                                        onCopySubItems = { copiedItems = it },
+                                        onSaveSubItemAs = { savedItem = it },
+                                        onSaveSubItemsToFolder = {},
+                                        onOpenSubItem = {},
+                                        onSplitWordsText = { splitText = it },
+                                        onOcrAndSplitWords = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        try {
+            await(scene) { findByTag(scene, "subitem_row_img-1") != null }
+            edt {
+                val outDir = File("build/reports/vnext-ui").apply { mkdirs() }
+                scene.render(System.nanoTime()).use { img ->
+                    img.encodeToData(EncodedImageFormat.PNG)!!.use { encoded ->
+                        File(outDir, "subitems-zh-dark.png").writeBytes(encoded.bytes)
+                    }
+                }
+                click(assertNotNull(findByTag(scene, "subitem_save_img-1")))
+                click(assertNotNull(findByTag(scene, "subitem_copy_img-1")))
+                click(assertNotNull(findByTag(scene, "subitem_split_txt-1")))
+                click(assertNotNull(findByTag(scene, "subitem_filter_IMAGES")))
+            }
+            await(scene) { findByTag(scene, "subitem_row_lnk-1") == null }
+            assertEquals("img-1", savedItem?.id)
+            assertEquals(listOf("img-1"), copiedItems?.map { it.id })
+            assertEquals("RTF 混排正文内容", splitText)
+        } finally {
+            edt { scene.close() }
+        }
+    }
+
+    private fun <T> edt(block: () -> T): T {
+        var result: T? = null
+        var error: Throwable? = null
+        SwingUtilities.invokeAndWait {
+            try {
+                result = block()
+            } catch (t: Throwable) {
+                error = t
+            }
+        }
+        error?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
+
+    private fun await(
+        scene: ImageComposeScene,
+        predicate: () -> Boolean,
+    ) {
+        val deadline = System.nanoTime() + 4_000_000_000L
+        while (System.nanoTime() < deadline) {
+            val matched =
+                edt {
+                    Snapshot.sendApplyNotifications()
+                    scene.render(System.nanoTime()).close()
+                    predicate()
+                }
+            if (matched) return
+            Thread.sleep(16)
+        }
+        error("Timed out awaiting Compose scene condition")
+    }
+
+    private fun allNodes(scene: ImageComposeScene): List<SemanticsNode> {
+        val out = mutableListOf<SemanticsNode>()
+
+        fun visit(node: SemanticsNode) {
+            out.add(node)
+            node.children.forEach(::visit)
+        }
+        scene.semanticsOwners.forEach { owner -> visit(owner.unmergedRootSemanticsNode) }
+        return out
+    }
+
+    private fun findByTag(
+        scene: ImageComposeScene,
+        tag: String,
+    ): SemanticsNode? = allNodes(scene).firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+    private fun nodeText(node: SemanticsNode): String =
+        node.config
+            .getOrNull(SemanticsProperties.Text)
+            .orEmpty()
+            .joinToString("") { it.text }
+
+    private fun click(node: SemanticsNode) {
+        val action =
+            generateSequence(node) { it.parent }
+                .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick) }
+        assertNotNull(action, "Node has no clickable ancestor")
+        action.action?.invoke()
+    }
+}

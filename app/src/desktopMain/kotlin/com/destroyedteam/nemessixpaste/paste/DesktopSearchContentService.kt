@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.paste
 
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.ibm.icu.text.BreakIterator
 import java.util.Locale
 
@@ -32,6 +33,19 @@ class DesktopSearchContentService : SearchContentService {
         string: String,
         tokens: MutableList<String>,
     ) {
+        if (string.isBlank()) return
+        val coreTokens = NemessixCoreBridge.buildSearchTokens(string).getOrNull()
+        if (coreTokens != null) {
+            coreTokens
+                .split(' ')
+                .asSequence()
+                .map(String::trim)
+                .filter { it.isNotEmpty() }
+                .forEach { tokens.add(it) }
+            return
+        }
+
+        // Fallback if native core library is unavailable in isolated host environments.
         val breaker = BreakIterator.getWordInstance(Locale.ROOT)
         breaker.setText(string)
         var start = breaker.first()

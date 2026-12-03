@@ -7,6 +7,7 @@ import Network
 import QuickLookThumbnailing
 import QuartzCore
 import Security
+import Vision
 
 @_cdecl("isReduceMotionEnabled")
 public func isReduceMotionEnabled() -> Bool {
@@ -2456,4 +2457,35 @@ public func stopNetworkStateMonitor() {
         networkPathMonitor = nil
         networkStateCallback = nil
     }
+}
+
+// MARK: - Native Apple Vision OCR (zero-bundle offline CJK + Latin OCR)
+
+@_cdecl("recognizeTextInImage")
+public func recognizeTextInImage(imagePath: UnsafePointer<CChar>) -> UnsafePointer<CChar>? {
+    let pathStr = String(cString: imagePath)
+    let url = URL(fileURLWithPath: pathStr)
+    guard FileManager.default.fileExists(atPath: pathStr) else {
+        return nil
+    }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = true
+    if #available(macOS 13.0, *) {
+        request.automaticallyDetectsLanguage = true
+    }
+    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"]
+
+    let handler = VNImageRequestHandler(url: url, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        return nil
+    }
+    guard let observations = request.results, !observations.isEmpty else {
+        return UnsafePointer<CChar>(strdup(""))
+    }
+    let lines = observations.compactMap { $0.topCandidates(1).first?.string }
+    let joined = lines.joined(separator: "\n")
+    return UnsafePointer<CChar>(strdup(joined))
 }

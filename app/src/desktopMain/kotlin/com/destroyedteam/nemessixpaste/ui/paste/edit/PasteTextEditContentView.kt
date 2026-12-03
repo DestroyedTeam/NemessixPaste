@@ -1,26 +1,39 @@
 package com.destroyedteam.nemessixpaste.ui.paste.edit
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingToolbarDefaults
-import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -28,9 +41,10 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.composables.icons.materialsymbols.MaterialSymbols
-import com.composables.icons.materialsymbols.rounded.Close
 import com.composables.icons.materialsymbols.rounded.Redo
 import com.composables.icons.materialsymbols.rounded.Save
 import com.composables.icons.materialsymbols.rounded.Undo
@@ -41,20 +55,16 @@ import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.paste.item.TextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.UpdatePasteItemHelper
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.ui.LocalThemeState
 import com.destroyedteam.nemessixpaste.ui.base.CustomTextField
-import com.destroyedteam.nemessixpaste.ui.base.InnerScaffold
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
+import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIFont.pasteTextStyle
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.mediumRoundedCornerShape
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small2X
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tinyRoundedCornerShape
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 private const val MAX_HISTORY_SIZE = 50
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PasteDataScope.PasteTextEditContentView() {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
@@ -65,6 +75,7 @@ fun PasteDataScope.PasteTextEditContentView() {
 
     val scope = rememberCoroutineScope()
     val isMac = remember { platform.isMacos() }
+    val isDark = LocalThemeState.current.isCurrentThemeDark
 
     val textPasteItem = getPasteItem(TextPasteItem::class)
     val originalText = remember(pasteData.id, pasteData.hash) { textPasteItem.text }
@@ -123,11 +134,17 @@ fun PasteDataScope.PasteTextEditContentView() {
         }
     }
 
-    InnerScaffold(
+    val editorSurface =
+        if (isDark) {
+            Color(0xFF1A1D24).copy(alpha = 0.78f)
+        } else {
+            Color(0xFFF3F6FB)
+        }
+
+    Column(
         modifier =
             Modifier
                 .fillMaxSize()
-                .clip(tinyRoundedCornerShape)
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type == KeyEventType.KeyDown &&
                         keyEvent.key == Key.S &&
@@ -139,88 +156,121 @@ fun PasteDataScope.PasteTextEditContentView() {
                         false
                     }
                 },
-        containerColor = MaterialTheme.colorScheme.surface,
-        floatingActionButton = {
-            HorizontalFloatingToolbar(
-                modifier = Modifier.offset(y = 20.dp),
-                expanded = true,
-                floatingActionButton = {
-                    FloatingActionButton(
-                        onClick = { save() },
-                        containerColor =
-                            if (hasChanges) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        contentColor =
-                            if (hasChanges) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                            },
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbols.Rounded.Save,
-                            contentDescription = copywriter.getText("save"),
-                        )
-                    }
-                },
-                colors =
-                    FloatingToolbarDefaults.standardFloatingToolbarColors(
-                        toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
-            ) {
-                IconButton(
-                    onClick = { undo() },
-                    enabled = canUndo,
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Rounded.Undo,
-                        contentDescription = "undo",
-                    )
-                }
-
-                IconButton(
-                    onClick = { redo() },
-                    enabled = canRedo,
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Rounded.Redo,
-                        contentDescription = "redo",
-                    )
-                }
-
-                IconButton(
-                    onClick = { appWindowManager.hideBubbleWindow() },
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbols.Rounded.Close,
-                        contentDescription = "cancel",
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Recessed calm editor well matching Big Bang & Sub-Items visual grammar
+        Box(
             modifier =
                 Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = small2X)
-                    .padding(top = small2X, bottom = 85.dp)
-                    .clip(mediumRoundedCornerShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(editorSurface)
+                    .padding(4.dp),
         ) {
             CustomTextField(
-                modifier =
-                    Modifier
-                        .fillMaxSize(),
-                shape = RoundedCornerShape(tiny),
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(10.dp),
                 value = textValue,
                 onValueChange = { updateTextWithHistory(it) },
-                textStyle = pasteTextStyle,
+                textStyle = pasteTextStyle.copy(color = AppUIColors.searchOnSurface),
             )
         }
+
+        // Unified calm footer (Undo/Redo left, Cancel/Save right)
+        val actionShape = RoundedCornerShape(9.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth().height(34.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            EditFooterIcon(
+                icon = MaterialSymbols.Rounded.Undo,
+                contentDescription = "undo",
+                enabled = canUndo,
+                isDark = isDark,
+                onClick = { undo() },
+            )
+            EditFooterIcon(
+                icon = MaterialSymbols.Rounded.Redo,
+                contentDescription = "redo",
+                enabled = canRedo,
+                isDark = isDark,
+                onClick = { redo() },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            FilledTonalButton(
+                onClick = { appWindowManager.hideBubbleWindow() },
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor =
+                            if (isDark) Color.White.copy(alpha = 0.08f) else AppUIColors.searchFieldBackground,
+                        contentColor = AppUIColors.searchOnSurface,
+                    ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Text(copywriter.getText("cancel"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Button(
+                onClick = { save() },
+                enabled = hasChanges,
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.buttonColors(
+                        containerColor = AppUIColors.searchPrimary,
+                        contentColor = AppUIColors.searchOnPrimary,
+                        disabledContainerColor = AppUIColors.searchFieldBackground,
+                        disabledContentColor = AppUIColors.searchSecondary.copy(alpha = 0.55f),
+                    ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Icon(MaterialSymbols.Rounded.Save, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(copywriter.getText("save"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditFooterIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    isDark: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg =
+        when {
+            !enabled -> Color.Transparent
+            hovered -> if (isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+            else -> if (isDark) Color.White.copy(alpha = 0.06f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+        }
+    Box(
+        modifier =
+            Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(bg)
+                .hoverable(interaction)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = AppUIColors.searchOnSurface.copy(alpha = if (enabled) 0.85f else 0.30f),
+            modifier = Modifier.size(16.dp),
+        )
     }
 }

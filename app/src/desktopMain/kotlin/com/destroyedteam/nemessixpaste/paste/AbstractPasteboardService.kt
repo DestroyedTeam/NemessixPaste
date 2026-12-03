@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.paste
 
 import com.destroyedteam.nemessixpaste.app.AppWindowManager
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.notification.MessageType
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
@@ -10,6 +11,7 @@ import com.destroyedteam.nemessixpaste.utils.namedScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.onFailure
+import kotlinx.coroutines.flow.firstOrNull
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.ClipboardOwner
 import java.awt.datatransfer.Transferable
@@ -85,9 +87,19 @@ abstract class AbstractPasteboardService :
         updateCreateTime: Boolean,
         commit: PasteboardCommit?,
     ): Result<Unit?> {
+        val targetAppName =
+            runCatching {
+                (appWindowManager as? DesktopAppWindowManager)?.getPrevAppName()?.firstOrNull()
+            }.getOrNull()
         val produced =
             runCatching {
-                pasteProducer.produce(pasteData, localOnly, primary) as? DesktopWriteTransferable
+                val transferable =
+                    if (targetAppName != null) {
+                        pasteProducer.produceForTarget(pasteData, localOnly, primary, targetAppName)
+                    } else {
+                        pasteProducer.produce(pasteData, localOnly, primary)
+                    }
+                transferable as? DesktopWriteTransferable
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 logger.error(e) { "tryWritePasteboard produce error" }

@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.platform.linux.api
 
+import com.destroyedteam.nemessixpaste.platform.linux.LinuxClipboardTargetPolicy
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
@@ -11,6 +12,8 @@ import com.sun.jna.ptr.NativeLongByReference
 import com.sun.jna.ptr.PointerByReference
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.Charset
 
 /**
  * Reads the `text/html` payload of the X11 `CLIPBOARD` selection as **raw
@@ -92,6 +95,30 @@ object X11ClipboardReader {
     )
 
     /**
+     * Bounded, allowlist-only snapshot read directly over a single X11
+     * connection without invoking OpenJDK AWT's eager `ClipboardTransferable`,
+     * preventing AWT from probing unknown custom MIME targets (Qt6 stalls),
+     * redundant image transcodes (Qt6 12-format explosion), or ephemeral XDG
+     * Portal transfer tokens (GNOME Files / Nautilus).
+     */
+    class AllowlistedClipboardSnapshot(
+        val files: List<File> = emptyList(),
+        val imageMime: String? = null,
+        val imageBytes: ByteArray? = null,
+        val htmlBytes: HtmlBytes? = null,
+        val rtfMime: String? = null,
+        val rtfBytes: ByteArray? = null,
+        val plainText: String? = null,
+    ) {
+        fun isEmpty(): Boolean =
+            files.isEmpty() &&
+                imageBytes == null &&
+                htmlBytes == null &&
+                rtfBytes == null &&
+                plainText == null
+    }
+
+    /**
      * Blocks until the `CLIPBOARD` selection owner can actually convert data,
      * or [timeoutMs] elapses.
      *
@@ -157,6 +184,7 @@ object X11ClipboardReader {
                     logger.debug { "awaitClipboardTargets: CLIPBOARD has no owner" }
                     return null
                 }
+                drainSelectionNotifies(x11, display, window)
                 x11.XConvertSelection(display, clipboard, targets, property, window, NO_EVENT_TIMESTAMP)
                 x11.XFlush(display)
 
@@ -166,9 +194,11 @@ object X11ClipboardReader {
                 }
                 val notify =
                     waitForSelectionNotify(
-                        x11,
-                        display,
-                        window,
+                        x11 = x11,
+                        display = display,
+                        window = window,
+                        expectedSelection = clipboard,
+                        expectedTarget = targets,
                         timeoutMs = minOf(PROBE_NOTIFY_TIMEOUT_MS, remainingMs),
                     )
                 if (notify?.property != null && notify.property.toLong() != 0L) {
@@ -242,6 +272,126 @@ object X11ClipboardReader {
     }
 
     /**
+     * Reads ONLY allowlisted canonical targets from the current X11 `CLIPBOARD`
+     * over a single X11 connection (with bounded ICCCM `INCR` support and
+     * strict `SelectionNotify` target verification), completely avoiding
+     * OpenJDK AWT's eager full-`TARGETS` conversion loop.
+     */
+    fun captureAllowlistedClipboard(rawTargets: List<String>): AllowlistedClipboardSnapshot? {
+        val allowedTargets = LinuxClipboardTargetPolicy.filterAllowedTargets(rawTargets)
+        if (allowedTargets.isEmpty()) return null
+        val x11 = X11Api.INSTANCE
+        val display = x11.XOpenDisplay(null)
+        if (display == null) {
+            logger.warn { "captureAllowlistedClipboard: XOpenDisplay returned null" }
+            return null
+        }
+        return try {
+            captureAllowlistedClipboard(x11, display, allowedTargets)
+        } catch (e: Throwable) {
+            logger.warn(e) { "Failed to capture allowlisted X11 clipboard snapshot" }
+            null
+        } finally {
+            x11.XCloseDisplay(display)
+        }
+    }
+
+    private fun captureAllowlistedClipboard(
+        x11: X11Api,
+        display: X11.Display,
+        allowedTargets: List<String>,
+    ): AllowlistedClipboardSnapshot? {
+        val clipboard = x11.XInternAtom(display, "CLIPBOARD", false)
+        if (x11.XGetSelectionOwner(display, clipboard) == null) return null
+
+        val root = x11.XDefaultRootWindow(display)
+        val window = x11.XCreateSimpleWindow(display, root, 0, 0, 1, 1, 0, 0, 0)
+        return try {
+            x11.XSelectInput(display, window, NativeLong(X11.PropertyChangeMask.toLong()))
+
+            val fileTarget = LinuxClipboardTargetPolicy.selectPreferredFileListAtom(allowedTargets)
+            val files =
+                if (fileTarget != null) {
+                    convertAndReadBytes(x11, display, window, clipboard, fileTarget)
+                        ?.let { LinuxClipboardTargetPolicy.parseFileListTarget(fileTarget, it) }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
+
+            val imageSelection =
+                if (files.isEmpty()) {
+                    LinuxClipboardTargetPolicy.selectPreferredImageAtom(allowedTargets)
+                } else {
+                    null
+                }
+            val imageBytes =
+                imageSelection?.let { (_, exactAtom) ->
+                    convertAndReadBytes(x11, display, window, clipboard, exactAtom)
+                }
+            val imageMime = if (imageBytes != null) imageSelection.first else null
+
+            val htmlTarget = chooseHtmlTarget(allowedTargets)
+            val htmlBytes =
+                htmlTarget?.let { target ->
+                    convertAndReadBytes(x11, display, window, clipboard, target)
+                        ?.let { HtmlBytes(it, htmlTargetCharset(target)) }
+                }
+
+            val rtfSelection = LinuxClipboardTargetPolicy.selectPreferredRtfAtom(allowedTargets)
+            val rtfBytes =
+                rtfSelection?.let { (_, exactAtom) ->
+                    convertAndReadBytes(x11, display, window, clipboard, exactAtom)
+                }
+            val rtfMime = if (rtfBytes != null) rtfSelection.first else null
+
+            val plainText = readPreferredPlainText(x11, display, window, clipboard, allowedTargets)
+
+            AllowlistedClipboardSnapshot(
+                files = files,
+                imageMime = imageMime,
+                imageBytes = imageBytes,
+                htmlBytes = htmlBytes,
+                rtfMime = rtfMime,
+                rtfBytes = rtfBytes,
+                plainText = plainText,
+            ).takeUnless { it.isEmpty() }
+        } finally {
+            x11.XDestroyWindow(display, window)
+        }
+    }
+
+    private fun readPreferredPlainText(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+        clipboard: X11.Atom,
+        allowedTargets: List<String>,
+    ): String? {
+        val preferred = LinuxClipboardTargetPolicy.selectPreferredPlainTextAtom(allowedTargets) ?: return null
+        val bytes = convertAndReadBytes(x11, display, window, clipboard, preferred) ?: return null
+        val charset = plainTextCharset(preferred, bytes)
+        return bytes.toString(charset)
+    }
+
+    private fun plainTextCharset(
+        targetName: String,
+        bytes: ByteArray,
+    ): Charset {
+        val declared = htmlTargetCharset(targetName)
+        if (declared != null) {
+            runCatching { Charset.forName(declared) }.getOrNull()?.let { return it }
+        }
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return Charsets.UTF_16LE
+            if (b0 == 0xFE && b1 == 0xFF) return Charsets.UTF_16BE
+        }
+        return Charsets.UTF_8
+    }
+
+    /**
      * Reads raw bytes for an exact X11 `CLIPBOARD` target (e.g. `image/png`,
      * `image/jpeg`, `UTF8_STRING`, `application/rtf`), supporting bounded ICCCM
      * `INCR` transfers up to [MAX_TOTAL_BYTES].
@@ -251,6 +401,10 @@ object X11ClipboardReader {
      * high-resolution screenshots.
      */
     fun readClipboardTarget(targetName: String): ByteArray? {
+        if (!LinuxClipboardTargetPolicy.isAllowedX11Target(targetName)) {
+            logger.debug { "readClipboardTarget('$targetName'): skipping disallowed/ephemeral target" }
+            return null
+        }
         val x11 = X11Api.INSTANCE
         val display = x11.XOpenDisplay(null)
         if (display == null) {
@@ -338,10 +492,18 @@ object X11ClipboardReader {
     ): List<String> {
         val targets = x11.XInternAtom(display, "TARGETS", false)
         val property = x11.XInternAtom(display, "NEMESSIXPASTE_TARGETS", false)
+        drainSelectionNotifies(x11, display, window)
         x11.XConvertSelection(display, clipboard, targets, property, window, NO_EVENT_TIMESTAMP)
         x11.XFlush(display)
 
-        val notify = waitForSelectionNotify(x11, display, window) ?: return emptyList()
+        val notify =
+            waitForSelectionNotify(
+                x11 = x11,
+                display = display,
+                window = window,
+                expectedSelection = clipboard,
+                expectedTarget = targets,
+            ) ?: return emptyList()
         if (notify.property == null || notify.property.toLong() == 0L) {
             logger.warn { "TARGETS request returned property=None" }
             return emptyList()
@@ -389,13 +551,14 @@ object X11ClipboardReader {
                     Integer.BYTES -> prop.value.getIntArray(0, count).map { it.toLong() }
                     else -> emptyList()
                 }
-            atomIds.mapNotNull { id ->
-                if (id == 0L) {
-                    null
-                } else {
-                    atomName(x11, display, X11.Atom(id))
-                }
-            }
+            atomIds
+                .mapNotNull { id ->
+                    if (id == 0L) {
+                        null
+                    } else {
+                        atomName(x11, display, X11.Atom(id))
+                    }
+                }.distinct()
         } finally {
             prop.value?.let { x11.XFree(it) }
             x11.XDeleteProperty(display, window, property)
@@ -413,10 +576,18 @@ object X11ClipboardReader {
         val target = x11.XInternAtom(display, targetName, false)
         val property = x11.XInternAtom(display, "NEMESSIXPASTE_CLIPBOARD", false)
 
+        drainSelectionNotifies(x11, display, window)
         x11.XConvertSelection(display, clipboard, target, property, window, NO_EVENT_TIMESTAMP)
         x11.XFlush(display)
 
-        val notify = waitForSelectionNotify(x11, display, window) ?: return null
+        val notify =
+            waitForSelectionNotify(
+                x11 = x11,
+                display = display,
+                window = window,
+                expectedSelection = clipboard,
+                expectedTarget = target,
+            ) ?: return null
         // property == None means the owner could not provide the target.
         if (notify.property == null || notify.property.toLong() == 0L) {
             logger.warn { "convertAndReadBytes('$targetName'): owner returned property=None" }
@@ -445,10 +616,31 @@ object X11ClipboardReader {
             }
         }.getOrNull()
 
+    internal fun isMatchingSelectionNotify(
+        eventSelection: Long?,
+        eventTarget: Long?,
+        expectedSelection: Long,
+        expectedTarget: Long,
+    ): Boolean = eventSelection == expectedSelection && eventTarget == expectedTarget
+
+    private fun drainSelectionNotifies(
+        x11: X11Api,
+        display: X11.Display,
+        window: X11.Window,
+    ) {
+        val stale = X11.XEvent()
+        while (x11.XCheckTypedWindowEvent(display, window, X11.SelectionNotify, stale)) {
+            // Discard late SelectionNotify events from prior timed-out conversions
+            // so XWayland cannot bleed an earlier target's bytes into the next read.
+        }
+    }
+
     private fun waitForSelectionNotify(
         x11: X11Api,
         display: X11.Display,
         window: X11.Window,
+        expectedSelection: X11.Atom,
+        expectedTarget: X11.Atom,
         timeoutMs: Long = SELECTION_TIMEOUT_MS,
     ): X11.XSelectionEvent? {
         val event = X11.XEvent()
@@ -458,7 +650,22 @@ object X11ClipboardReader {
             if (x11.XCheckTypedWindowEvent(display, window, X11.SelectionNotify, event)) {
                 event.setType(X11.XSelectionEvent::class.java)
                 event.read()
-                return event.xselection
+                val selectionEvent = event.xselection
+                if (isMatchingSelectionNotify(
+                        eventSelection = selectionEvent.selection?.toLong(),
+                        eventTarget = selectionEvent.target?.toLong(),
+                        expectedSelection = expectedSelection.toLong(),
+                        expectedTarget = expectedTarget.toLong(),
+                    )
+                ) {
+                    return selectionEvent
+                }
+                logger.debug {
+                    "Discarding mismatched SelectionNotify: got selection=${selectionEvent.selection?.toLong()} " +
+                        "target=${selectionEvent.target?.toLong()}, expected selection=${expectedSelection.toLong()} " +
+                        "target=${expectedTarget.toLong()}"
+                }
+                continue
             }
             Thread.sleep(5L)
         }

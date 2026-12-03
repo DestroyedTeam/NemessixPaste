@@ -116,18 +116,23 @@ To iterate rapidly on extension UI code, run `npm run dev` inside `web/` and rel
 
 ## 🗺️ Roadmap
 
-**Already shipped in NemessixPaste:**
+**Shipped (`v0.1.0`):**
 - [x] **Cross-platform desktop parity** — macOS, Windows 11 (`.msi`/`.zip`), and Linux Debian/Ubuntu (`.deb`/`.tar.gz`) with byte-exact clipboard fidelity & lossless PNG round-trip
 - [x] **Native CLI & headless daemon** — terminal workflow (`nemessixpaste` / `nemessixpaste-cli`) and Linux server mode
 - [x] **Independent Chrome extension** — browser clipboard sync with same-machine desktop handoff
 - [x] **Offline OCR, MCP Server & SPAKE2 v3 E2EE LAN sync**
 
-**Upcoming:**
-- [ ] **Plugin system** — extensible custom paste types and community integrations
-- [ ] **Additional Linux packaging & Wayland polish** — broader distro packaging (e.g., RPM/Flatpak) and compositor coverage
-- [ ] **Optional self-hosted relay & mobile clients** — opt-in cross-network sync without centralized cloud lock-in
+**Next Desktop Milestones (`v0.2` – `v0.3`):**
+- [ ] **Shared Rust core (`crates/nemessix-core`) & desktop slimming** — zero-GC core for tokenization, rich-text codecs, and composite projection + native OS OCR (Apple Vision / WinRT)
+- [ ] **Granular sub-item extraction & Save-As** — selectively inspect, copy, and save individual files/images from stacked clips, macOS `flat-rtfd`, RTF `\pict`, HTML, and composite clips
+- [ ] **Big Bang smart text tokenization** — offline entity-preserving CJK+EN POS word burst selection inside the quick inspector
+- [ ] **Unified composite clips, Collector mode & `P1–P6` target-aware paste** — lossless mixed text/image/link/file workflows across IMs, browsers, rich web editors, and desktop documents
 
-See the [full roadmap](doc/en/Roadmap.md) for more details.
+**Long-Term Future (Deferred — Not Active Yet):**
+- [ ] **Native mobile clients with zero-app-switch OS extensions (iOS & Android)** — thin native SwiftUI/Compose shells & extensions (iOS Keyboard/Share/Control Center; Android Clipboard IME/Quick Tile/Overlay) backed by `crates/nemessix-core` via UniFFI
+- [ ] **Plugin system, additional Linux packaging (RPM/Flatpak) & optional self-hosted relay**
+
+See the [full roadmap](doc/en/Roadmap.md) and [vNext architecture specification](doc/en/ArchitectureVNext.md) for complete details.
 
 ## 🙋 FAQ
 
