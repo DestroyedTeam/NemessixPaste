@@ -92,6 +92,13 @@ private val CODE_TITLE_SUFFIXES =
         "yml",
     )
 
+private val CODE_LINE_REGEX =
+    Regex(
+        pattern =
+            """(?m)^\s*(package|import|class|interface|object|fun|val|var|const|def|""" +
+                """function|return|SELECT|INSERT|UPDATE)\b""",
+    )
+
 internal fun isCodeLikeText(
     text: String,
     title: String? = null,
@@ -107,13 +114,7 @@ internal fun isCodeLikeText(
         return true
     }
 
-    val codeLine =
-        Regex(
-            pattern =
-                """(?m)^\s*(package|import|class|interface|object|fun|val|var|const|def|""" +
-                    """function|return|SELECT|INSERT|UPDATE)\b""",
-        )
-    return codeLine.containsMatchIn(sample) ||
+    return CODE_LINE_REGEX.containsMatchIn(sample) ||
         (sample.contains('\n') && sample.count { it == '{' || it == '}' || it == ';' } >= 2)
 }
 

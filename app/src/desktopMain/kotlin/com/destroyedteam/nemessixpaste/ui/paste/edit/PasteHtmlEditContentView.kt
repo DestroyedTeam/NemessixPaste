@@ -1,10 +1,13 @@
 package com.destroyedteam.nemessixpaste.ui.paste.edit
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButton
@@ -23,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
@@ -70,10 +74,12 @@ import com.mohamedrejeb.richeditor.model.RichTextState
 import com.mohamedrejeb.richeditor.model.rememberRichTextState
 import com.mohamedrejeb.richeditor.ui.material3.RichTextEditor
 import com.mohamedrejeb.richeditor.ui.material3.RichTextEditorDefaults
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 private const val MAX_UNDO_STACK_SIZE = 50
@@ -91,10 +97,7 @@ fun PasteDataScope.PasteHtmlEditContentView() {
     val isMac = remember { platform.isMacos() }
 
     val htmlPasteItem = getPasteItem(HtmlPasteItem::class)
-    val originalHtml =
-        remember(pasteData.id, pasteData.hash) {
-            getHtmlUtils().sanitizeForRichText(htmlPasteItem.html)
-        }
+    var sanitizedHtml by remember(pasteData.id, pasteData.hash) { mutableStateOf<String?>(null) }
     val richTextState = rememberRichTextState()
 
     val currentThemeState = LocalThemeState.current
@@ -136,7 +139,7 @@ fun PasteDataScope.PasteHtmlEditContentView() {
     val undoStack = remember(pasteData.id, pasteData.hash) { mutableStateListOf<String>() }
     val redoStack = remember(pasteData.id, pasteData.hash) { mutableStateListOf<String>() }
     var isUndoRedoAction by remember { mutableStateOf(false) }
-    var currentHtml by remember(pasteData.id, pasteData.hash) { mutableStateOf(originalHtml) }
+    var currentHtml by remember(pasteData.id, pasteData.hash) { mutableStateOf("") }
 
     // Track the annotated string at the last save point for robust change detection
     var savedAnnotatedString by remember(pasteData.id, pasteData.hash) {
@@ -153,9 +156,14 @@ fun PasteDataScope.PasteHtmlEditContentView() {
     val canUndo = undoStack.isNotEmpty()
     val canRedo = redoStack.isNotEmpty()
 
-    // Load HTML into the rich text editor and scroll to the top
+    // Sanitize HTML off EDT before loading into the rich text editor
     LaunchedEffect(pasteData.id, pasteData.hash) {
-        richTextState.setHtml(originalHtml)
+        val cleaned =
+            withContext(Dispatchers.Default) {
+                getHtmlUtils().sanitizeForRichText(htmlPasteItem.html)
+            }
+        sanitizedHtml = cleaned
+        richTextState.setHtml(cleaned)
         richTextState.selection = TextRange.Zero
         savedAnnotatedString = richTextState.annotatedString
         currentHtml = richTextState.toHtml()
@@ -167,6 +175,9 @@ fun PasteDataScope.PasteHtmlEditContentView() {
             .debounce(300)
             .distinctUntilChanged()
             .collect { newHtml ->
+                if (savedAnnotatedString == null) {
+                    return@collect
+                }
                 if (isUndoRedoAction) {
                     isUndoRedoAction = false
                     return@collect
@@ -277,20 +288,32 @@ fun PasteDataScope.PasteHtmlEditContentView() {
                     .clip(mediumRoundedCornerShape)
                     .background(effectiveBackgroundColor),
         ) {
-            RichTextEditor(
-                state = richTextState,
-                modifier =
-                    Modifier
-                        .fillMaxSize(),
-                textStyle = TextStyle(color = richTextColor),
-                colors =
-                    RichTextEditorDefaults.richTextEditorColors(
-                        containerColor = Color.Transparent,
-                        textColor = richTextColor,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-            )
+            if (sanitizedHtml == null) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            } else {
+                RichTextEditor(
+                    state = richTextState,
+                    modifier =
+                        Modifier
+                            .fillMaxSize(),
+                    textStyle = TextStyle(color = richTextColor),
+                    colors =
+                        RichTextEditorDefaults.richTextEditorColors(
+                            containerColor = Color.Transparent,
+                            textColor = richTextColor,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                        ),
+                )
+            }
         }
     }
 }

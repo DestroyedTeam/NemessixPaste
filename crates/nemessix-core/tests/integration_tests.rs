@@ -805,3 +805,41 @@ fn paste_profile_exhaustive_three_os_matrix() {
     });
     assert_eq!(p_ext.delivery_mode, PasteDeliveryMode::DelegateToDesktopHost);
 }
+
+#[test]
+fn bigbang_100kb_mixed_text_stress_is_fast_and_offset_exact() {
+    let chunk = concat!(
+        "2026-12-04T20:15:00Z [INFO] NemessixPaste sync_engine_worker ",
+        "处理剪贴板记录 id=849201，URL https://github.com/DestroyedTeam/NemessixPaste/pull/29?ref=main&ok=1 ",
+        "联系 ops@nemessix.dev 路径 /Users/demo/project/src/InspectorAnalysisCache.kt ",
+        "提交 35fea78e 版本 v0.2.1 金额 ¥199.50 IP 192.168.10.42 ",
+        "json={\"key\":\"camelCaseIdentifier\",\"snake_case_flag\":true}\n"
+    );
+    let huge_text = chunk.repeat(400); // > 120 KB UTF-8, dense entities & CJK
+    assert!(huge_text.len() > 100_000);
+
+    // Warm once so Jieba dictionary load time is excluded from throughput measurement.
+    let _ = tokenize_big_bang("预热 warmup", &TokenizeOptions::default());
+
+    let start = std::time::Instant::now();
+    let res = tokenize_big_bang(&huge_text, &TokenizeOptions::default());
+    let elapsed = start.elapsed();
+
+    assert!(res.tokens.len() > 5_000);
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "100KB Big Bang tokenization took too long: {:?}",
+        elapsed
+    );
+    for tok in &res.tokens {
+        assert_eq!(&huge_text[tok.byte_start..tok.byte_end], tok.text.as_str());
+    }
+
+    // Search token indexing caps scan window cleanly on huge pastes without panicking on UTF-8 boundaries.
+    let fts_start = std::time::Instant::now();
+    let fts = build_search_tokens(&huge_text);
+    assert!(fts_start.elapsed().as_secs_f64() < 5.0);
+    assert!(fts.contains("849201"));
+    assert!(fts.contains("camelCaseIdentifier"));
+    assert!(fts.contains("https://github.com/DestroyedTeam/NemessixPaste/pull/29?ref=main&ok=1"));
+}

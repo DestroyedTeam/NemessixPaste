@@ -23,6 +23,21 @@ pub enum ChipCategory {
     FunctionPunct,
 }
 
+impl ChipCategory {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LinkPath => "LINK_PATH",
+            Self::CodeNumber => "CODE_NUMBER",
+            Self::IdentifierEn => "IDENTIFIER_EN",
+            Self::NounProper => "NOUN_PROPER",
+            Self::Verb => "VERB",
+            Self::Modifier => "MODIFIER",
+            Self::FunctionPunct => "FUNCTION_PUNCT",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TokenGranularity {
@@ -225,11 +240,9 @@ pub fn tokenize_big_bang(text: &str, options: &TokenizeOptions) -> BigBangResult
     let mut category_counts = std::collections::BTreeMap::new();
     for (i, tok) in raw_tokens.iter_mut().enumerate() {
         tok.index = i;
-        let key = serde_json::to_value(tok.category)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "OTHER".into());
-        *category_counts.entry(key).or_insert(0) += 1;
+        *category_counts
+            .entry(tok.category.as_str().to_string())
+            .or_insert(0) += 1;
     }
 
     BigBangResult {
@@ -281,14 +294,27 @@ fn emit_prose_slice(
     }
 }
 
+/// Upper byte budget for FTS5 search token generation so multi-megabyte log pastes
+/// never stall clipboard persistence while keeping full search recall on practical clips.
+const MAX_SEARCH_TOKEN_INPUT_BYTES: usize = 64 * 1024;
+
 /// Produce space-separated FTS5 search content tokens, replacing ICU4J BreakIterator
 /// while preserving URLs, file paths, OTP codes, and code identifiers intact for search recall!
 pub fn build_search_tokens(text: &str) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
+    let bounded = if text.len() > MAX_SEARCH_TOKEN_INPUT_BYTES {
+        let mut end = MAX_SEARCH_TOKEN_INPUT_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    } else {
+        text
+    };
     let result = tokenize_big_bang(
-        text,
+        bounded,
         &TokenizeOptions {
             granularity: TokenGranularity::Word,
             sub_split_identifiers: false,
@@ -304,8 +330,8 @@ pub fn build_search_tokens(text: &str) -> String {
         parts.push(trimmed.to_string());
         // Also emit sub-tokens for compound identifiers so both `getPasteItem` and `Paste` match!
         if tok.entity_kind == Some(EntityKind::CodeIdentifier) {
-            for (s, e) in entities::sub_split_identifier(text, tok.byte_start, tok.byte_end) {
-                let sub = text[s..e].trim();
+            for (s, e) in entities::sub_split_identifier(bounded, tok.byte_start, tok.byte_end) {
+                let sub = bounded[s..e].trim();
                 if sub.len() >= 2 && sub != trimmed && !is_pure_punctuation(sub) {
                     parts.push(sub.to_string());
                 }

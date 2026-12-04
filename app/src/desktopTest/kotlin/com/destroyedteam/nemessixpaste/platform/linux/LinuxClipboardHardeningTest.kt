@@ -414,4 +414,33 @@ class LinuxClipboardHardeningTest {
         assertContentEquals(rtfBytes, readRtf)
         assertEquals("中文内容", direct.getTransferData(DataFlavor.stringFlavor))
     }
+
+    @Test
+    fun `isLocalOnlyTarget recognizes OpenJDK JAVA_DATAFLAVOR encoded X11 atom and bare MIME`() {
+        assertTrue(
+            LinuxClipboardTargetPolicy.isLocalOnlyTarget(
+                "JAVA_DATAFLAVOR:application/x-local-only-flavor; class=java.lang.Boolean",
+            ),
+        )
+        assertTrue(
+            LinuxClipboardTargetPolicy.isLocalOnlyTarget(
+                "java_dataflavor:application/x-local-only-flavor;class=java.lang.Boolean",
+            ),
+        )
+        assertTrue(
+            LinuxClipboardTargetPolicy.isLocalOnlyTarget("application/x-local-only-flavor"),
+        )
+        assertTrue(
+            LinuxClipboardTargetPolicy.isLocalOnlyTarget(
+                "application/x-local-only-flavor; class=java.lang.Boolean",
+            ),
+        )
+        assertFalse(LinuxClipboardTargetPolicy.isLocalOnlyTarget("UTF8_STRING"))
+        assertFalse(LinuxClipboardTargetPolicy.isLocalOnlyTarget("text/html;charset=UTF-8"))
+        assertFalse(
+            LinuxClipboardTargetPolicy.isLocalOnlyTarget(
+                "JAVA_DATAFLAVOR:application/x-java-serialized-object; class=java.lang.String",
+            ),
+        )
+    }
 }

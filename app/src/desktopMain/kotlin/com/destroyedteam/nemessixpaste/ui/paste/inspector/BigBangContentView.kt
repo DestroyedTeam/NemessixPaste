@@ -10,7 +10,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,6 +19,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,12 +33,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -45,10 +49,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,7 +63,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -69,12 +73,13 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -89,12 +94,9 @@ import com.composables.icons.materialsymbols.rounded.Save
 import com.composables.icons.materialsymbols.rounded.Settings
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.core.nativecore.BigBangToken
-import com.destroyedteam.nemessixpaste.core.nativecore.ChipCategory
 import com.destroyedteam.nemessixpaste.core.nativecore.EntityKind
-import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.core.nativecore.RejoinMode
 import com.destroyedteam.nemessixpaste.core.nativecore.TokenGranularity
-import com.destroyedteam.nemessixpaste.core.nativecore.TokenizeOptions
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.platform.Platform
@@ -329,6 +331,7 @@ fun BigBangContentView(
     val copywriter = koinInject<GlobalCopywriter>()
     val menuService = koinInject<DesktopPasteMenuService>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
+    val inspectorCache = koinInject<InspectorAnalysisCache>()
     val platform = koinInject<Platform>()
 
     BigBangPanel(
@@ -337,6 +340,7 @@ fun BigBangContentView(
         optionsState = optionsState,
         showInlineOptionsButton = showInlineOptionsButton,
         isMac = platform.isMacos(),
+        tokenCache = inspectorCache.tokenCache,
         onPaste = { text ->
             appWindowManager.hideBubbleWindow()
             menuService.quickPastePlainText(text, fromSearchWindow = fromSearchWindow)
@@ -364,6 +368,7 @@ fun BigBangPanel(
     optionsState: BigBangOptionsState = remember(sourceText) { BigBangOptionsState() },
     showInlineOptionsButton: Boolean = true,
     isMac: Boolean = false,
+    tokenCache: BigBangTokenCache = InspectorAnalysisCache.sharedFallbackTokenCache,
     onPaste: (String) -> Unit,
     onCopy: (String) -> Unit,
     onSaveAsClip: (String) -> Unit,
@@ -382,24 +387,65 @@ fun BigBangPanel(
     var shiftHeld by remember { mutableStateOf(false) }
     var inlineOptionsExpanded by remember { mutableStateOf(false) }
 
-    val tokens: List<BigBangToken> =
-        remember(sourceText, granularity, subSplitIdentifiers) {
-            tokenizeWithFallback(
-                text = sourceText,
-                options =
-                    TokenizeOptions(
-                        granularity = granularity,
-                        subSplitIdentifiers = subSplitIdentifiers,
-                        hidePunctuation = false,
-                    ),
-            )
+    var charLimit by remember(sourceText, granularity) {
+        mutableStateOf(BigBangTokenCache.defaultCharLimit(granularity))
+    }
+    var tokenizedSnapshot by remember(sourceText, granularity, subSplitIdentifiers, tokenCache) {
+        mutableStateOf(
+            tokenCache.peek(
+                sourceText = sourceText,
+                granularity = granularity,
+                subSplitIdentifiers = subSplitIdentifiers,
+                maxChars = BigBangTokenCache.defaultCharLimit(granularity),
+            ),
+        )
+    }
+    var loadedCharLimit by remember(sourceText, granularity, subSplitIdentifiers, tokenCache) {
+        mutableStateOf(if (tokenizedSnapshot != null) BigBangTokenCache.defaultCharLimit(granularity) else -1)
+    }
+    var isTokenizing by remember(sourceText, granularity, subSplitIdentifiers, tokenCache) {
+        mutableStateOf(tokenizedSnapshot == null && sourceText.isNotEmpty())
+    }
+    var isLoadingMore by remember(sourceText, granularity, subSplitIdentifiers, tokenCache) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(sourceText, granularity, subSplitIdentifiers, charLimit, tokenCache) {
+        if (sourceText.isEmpty()) {
+            tokenizedSnapshot = tokenCache.peek("", granularity, subSplitIdentifiers, charLimit)
+            loadedCharLimit = charLimit
+            isTokenizing = false
+            isLoadingMore = false
+            return@LaunchedEffect
         }
+        if (tokenizedSnapshot != null && loadedCharLimit == charLimit) {
+            isTokenizing = false
+            isLoadingMore = false
+            return@LaunchedEffect
+        }
+        val hadPrevious = tokenizedSnapshot != null
+        isTokenizing = !hadPrevious
+        isLoadingMore = hadPrevious
+        tokenizedSnapshot =
+            tokenCache.getOrTokenize(
+                sourceText = sourceText,
+                granularity = granularity,
+                subSplitIdentifiers = subSplitIdentifiers,
+                maxChars = charLimit,
+            )
+        loadedCharLimit = charLimit
+        isTokenizing = false
+        isLoadingMore = false
+    }
 
     // Reset selection cleanly when tokenization parameters change
     LaunchedEffect(granularity, subSplitIdentifiers) {
         selectedIndices = emptySet()
         lastAnchorIndex = null
     }
+
+    val tokens = tokenizedSnapshot?.tokens.orEmpty()
+    val analyzedText = tokenizedSnapshot?.analyzedText.orEmpty()
 
     val visibleTokens =
         remember(tokens, hidePunctuation) {
@@ -411,18 +457,18 @@ fun BigBangPanel(
         }
 
     val entityGroups =
-        remember(visibleTokens) {
-            visibleTokens
-                .mapNotNull { token -> token.entityKind?.let { it to token.index } }
-                .groupBy({ it.first }, { it.second })
+        if (hidePunctuation) {
+            tokenizedSnapshot?.entityGroupsNoPunct.orEmpty()
+        } else {
+            tokenizedSnapshot?.entityGroups.orEmpty()
         }
 
     val joinedText =
-        remember(sourceText, tokens, selectedIndices, rejoinMode) {
+        remember(analyzedText, tokens, selectedIndices, rejoinMode) {
             if (selectedIndices.isEmpty()) {
                 ""
             } else {
-                rejoinWithFallback(sourceText, tokens, selectedIndices.sorted(), rejoinMode)
+                BigBangRejoiner.rejoin(analyzedText, tokens, selectedIndices, rejoinMode)
             }
         }
 
@@ -433,17 +479,38 @@ fun BigBangPanel(
                 trimmed.startsWith("https://", ignoreCase = true)
         }
 
-    val chipBounds = remember(visibleTokens) { mutableStateMapOf<Int, Rect>() }
+    // Non-snapshot map of mounted chip LayoutCoordinates avoids recomposition churn on layout
+    // and computes exact viewport-relative bounds lazily during hit testing (zero stale row offsets).
+    val chipCoords = remember(visibleTokens) { HashMap<Int, LayoutCoordinates>() }
     var canvasCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dragStartIndex by remember { mutableStateOf<Int?>(null) }
     var dragSelectMode by remember { mutableStateOf(true) }
     var dragBaseSelection by remember { mutableStateOf(emptySet<Int>()) }
 
     fun findTokenAt(offset: Offset): Int? {
-        for ((idx, rect) in chipBounds) {
-            if (rect.contains(offset)) return idx
+        val parent = canvasCoords ?: return null
+        if (!parent.isAttached) return null
+        for ((idx, coords) in chipCoords) {
+            if (coords.isAttached) {
+                val rect = parent.localBoundingBoxOf(coords, clipBounds = false)
+                if (rect.contains(offset)) return idx
+            }
         }
         return null
+    }
+
+    fun rangeIndicesIn(
+        lo: Int,
+        hi: Int,
+    ): Set<Int> {
+        val result = HashSet<Int>((hi - lo + 1).coerceAtLeast(1))
+        for (tok in visibleTokens) {
+            if (tok.index > hi) break
+            if (tok.index >= lo) {
+                result.add(tok.index)
+            }
+        }
+        return result
     }
 
     fun applySwipeRange(
@@ -452,7 +519,7 @@ fun BigBangPanel(
     ) {
         val lo = minOf(startIdx, endIdx)
         val hi = maxOf(startIdx, endIdx)
-        val rangeIndices = visibleTokens.map { it.index }.filter { it in lo..hi }.toSet()
+        val rangeIndices = rangeIndicesIn(lo, hi)
         selectedIndices =
             if (dragSelectMode) {
                 dragBaseSelection + rangeIndices
@@ -469,8 +536,7 @@ fun BigBangPanel(
         if (isShift && anchor != null) {
             val lo = minOf(anchor, tokenIndex)
             val hi = maxOf(anchor, tokenIndex)
-            val range = visibleTokens.map { it.index }.filter { it in lo..hi }.toSet()
-            selectedIndices = selectedIndices + range
+            selectedIndices = selectedIndices + rangeIndicesIn(lo, hi)
         } else {
             selectedIndices =
                 if (tokenIndex in selectedIndices) {
@@ -550,10 +616,13 @@ fun BigBangPanel(
                             EntityMicroChip(
                                 label =
                                     if (indices.size == 1 && kind == EntityKind.OTP_CODE) {
+                                        val firstIdx = indices.first()
                                         val codeText =
-                                            visibleTokens
-                                                .firstOrNull { it.index == indices.first() }
+                                            tokens
+                                                .getOrNull(firstIdx)
+                                                ?.takeIf { it.index == firstIdx }
                                                 ?.text
+                                                ?: visibleTokens.firstOrNull { it.index == firstIdx }?.text
                                         if (!codeText.isNullOrBlank()) {
                                             "${entityLabel(kind, copywriter)} $codeText"
                                         } else {
@@ -614,15 +683,80 @@ fun BigBangPanel(
                 }
             }
 
-            // Interactive FlowRow Chip Canvas (click, Shift-range, drag-swipe)
-            Box(
+            // Virtualized LazyColumn Chip Canvas (click, Shift-range, multi-row drag-swipe).
+            // Intercepting chip-initiated drags on PointerEventPass.Initial after touchSlop keeps
+            // multi-row swipe selection working without LazyColumn stealing vertical drags, while
+            // preserving single-chip clicks, wheel/trackpad scrolling, and whitespace drags.
+            BoxWithConstraints(
                 modifier =
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .testTag("bigbang_chip_canvas")
+                        .onGloballyPositioned { canvasCoords = it }
+                        .pointerInput(visibleTokens) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down =
+                                    awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial,
+                                    )
+                                val startHit = findTokenAt(down.position) ?: return@awaitEachGesture
+                                var dragging = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (dragging) {
+                                            change.consume()
+                                        }
+                                        break
+                                    }
+                                    if (!dragging) {
+                                        if ((change.position - down.position).getDistance() > touchSlop) {
+                                            dragging = true
+                                            dragStartIndex = startHit
+                                            dragSelectMode = startHit !in selectedIndices
+                                            dragBaseSelection = selectedIndices
+                                            applySwipeRange(startHit, startHit)
+                                            change.consume()
+                                            findTokenAt(change.position)?.let { applySwipeRange(startHit, it) }
+                                        }
+                                    } else if (change.positionChanged()) {
+                                        change.consume()
+                                        findTokenAt(change.position)?.let { applySwipeRange(startHit, it) }
+                                    }
+                                }
+                                dragStartIndex = null
+                            }
+                        },
             ) {
-                if (visibleTokens.isEmpty()) {
+                val availableWidthDp = maxWidth.value
+                val tokenRows =
+                    remember(visibleTokens, availableWidthDp) {
+                        packTokensIntoRows(visibleTokens, availableWidthDp)
+                    }
+                val lightweightChips = visibleTokens.size > 80
+
+                if (isTokenizing && visibleTokens.isEmpty()) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center).testTag("bigbang_loading"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = AppUIColors.searchPrimary,
+                        )
+                        Text(
+                            text = copywriter.getText("management_loading"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppUIColors.searchSecondary,
+                        )
+                    }
+                } else if (visibleTokens.isEmpty()) {
                     Text(
                         text = copywriter.getText("empty"),
                         style = MaterialTheme.typography.bodySmall,
@@ -630,55 +764,90 @@ fun BigBangPanel(
                         modifier = Modifier.align(Alignment.Center),
                     )
                 } else {
-                    FlowRow(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .testTag("bigbang_chip_canvas")
-                                .onGloballyPositioned { canvasCoords = it }
-                                .pointerInput(visibleTokens) {
-                                    detectDragGestures(
-                                        onDragStart = { startOffset ->
-                                            val hit = findTokenAt(startOffset)
-                                            if (hit != null) {
-                                                dragStartIndex = hit
-                                                dragSelectMode = hit !in selectedIndices
-                                                dragBaseSelection = selectedIndices
-                                                applySwipeRange(hit, hit)
-                                            }
-                                        },
-                                        onDragEnd = { dragStartIndex = null },
-                                        onDragCancel = { dragStartIndex = null },
-                                        onDrag = { change, _ ->
-                                            val start = dragStartIndex ?: return@detectDragGestures
-                                            val hit = findTokenAt(change.position) ?: return@detectDragGestures
-                                            applySwipeRange(start, hit)
-                                        },
-                                    )
-                                },
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        visibleTokens.forEach { token ->
-                            val isSelected = token.index in selectedIndices
-                            BigBangTokenChip(
-                                token = token,
-                                selected = isSelected,
-                                isDark = isDark,
-                                reducedMotion = reducedMotion,
-                                onPositioned = { coords ->
-                                    val parent = canvasCoords
-                                    if (parent != null && coords.isAttached && parent.isAttached) {
-                                        chipBounds[token.index] =
-                                            parent.localBoundingBoxOf(coords, clipBounds = false)
-                                    } else {
-                                        chipBounds[token.index] = coords.boundsInParent()
+                        items(tokenRows, key = { it.rowIndex }) { row ->
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                row.tokens.forEach { token ->
+                                    key(token.index) {
+                                        DisposableEffect(token.index) {
+                                            onDispose { chipCoords.remove(token.index) }
+                                        }
+                                        val isSelected = token.index in selectedIndices
+                                        BigBangTokenChip(
+                                            token = token,
+                                            selected = isSelected,
+                                            isDark = isDark,
+                                            reducedMotion = reducedMotion,
+                                            lightweight = lightweightChips,
+                                            onPositioned = { coords ->
+                                                chipCoords[token.index] = coords
+                                            },
+                                            onClick = { pointerShift ->
+                                                onChipClick(token.index, pointerShift || shiftHeld)
+                                            },
+                                        )
                                     }
-                                },
-                                onClick = { pointerShift ->
-                                    onChipClick(token.index, pointerShift || shiftHeld)
-                                },
-                            )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val currentSnapshot = tokenizedSnapshot
+            if (currentSnapshot != null && currentSnapshot.isTruncated) {
+                val canLoadMore = charLimit < BigBangTokenCache.maxCharLimit(granularity)
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("bigbang_truncated_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${currentSnapshot.analyzedCharCount} / ${currentSnapshot.totalCharCount}",
+                        fontSize = 11.sp,
+                        color = AppUIColors.searchSecondary,
+                    )
+                    if (canLoadMore) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = AppUIColors.searchPrimary.copy(alpha = if (isDark) 0.18f else 0.11f),
+                            modifier =
+                                Modifier
+                                    .testTag("bigbang_load_more_btn")
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .clickable(enabled = !isLoadingMore) {
+                                        charLimit = BigBangTokenCache.expandCharLimit(charLimit, granularity)
+                                    },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = if (isDark) Color(0xFF7CC0FF) else AppUIColors.searchPrimary,
+                                    )
+                                }
+                                Text(
+                                    text = "${copywriter.getText("load")} ${copywriter.getText("management_more")}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDark) Color(0xFF7CC0FF) else AppUIColors.searchPrimary,
+                                )
+                            }
                         }
                     }
                 }
@@ -944,12 +1113,12 @@ private fun BigBangTokenChip(
     selected: Boolean,
     isDark: Boolean,
     reducedMotion: Boolean,
+    lightweight: Boolean = false,
     onPositioned: (LayoutCoordinates) -> Unit,
     onClick: (shiftPressed: Boolean) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val pressed by interaction.collectIsPressedAsState()
     val accent = token.entityKind?.let { entityAccentColor(it, isDark) }
     val unselectedBg =
         when {
@@ -959,23 +1128,42 @@ private fun BigBangTokenChip(
             token.isPunctuation -> Color.White.copy(alpha = 0.72f)
             else -> AppUIColors.searchCardBackground
         }
-    val animatedBg by animateColorAsState(
-        targetValue = if (selected) AppUIColors.searchPrimary else unselectedBg,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 130, easing = BigBangEaseOut),
-    )
-    val animatedFg by animateColorAsState(
-        targetValue =
-            when {
-                selected -> AppUIColors.searchOnPrimary
-                token.isPunctuation -> AppUIColors.searchSecondary
-                else -> AppUIColors.searchOnSurface
-            },
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 120),
-    )
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
-        animationSpec = tween(durationMillis = 75),
-    )
+    val targetBg = if (selected) AppUIColors.searchPrimary else unselectedBg
+    val targetFg =
+        when {
+            selected -> AppUIColors.searchOnPrimary
+            token.isPunctuation -> AppUIColors.searchSecondary
+            else -> AppUIColors.searchOnSurface
+        }
+    val resolvedBg: Color
+    val resolvedFg: Color
+    val scaleModifier: Modifier
+    if (lightweight) {
+        resolvedBg = targetBg
+        resolvedFg = targetFg
+        scaleModifier = Modifier
+    } else {
+        val pressed by interaction.collectIsPressedAsState()
+        val animatedBg by animateColorAsState(
+            targetValue = targetBg,
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 130, easing = BigBangEaseOut),
+        )
+        val animatedFg by animateColorAsState(
+            targetValue = targetFg,
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 120),
+        )
+        val pressScale by animateFloatAsState(
+            targetValue = if (pressed && !reducedMotion) 0.965f else 1f,
+            animationSpec = tween(durationMillis = 75),
+        )
+        resolvedBg = animatedBg
+        resolvedFg = animatedFg
+        scaleModifier =
+            Modifier.graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+    }
     var lastPointerShift by remember { mutableStateOf(false) }
     val chipShape = RoundedCornerShape(9.dp)
 
@@ -984,11 +1172,9 @@ private fun BigBangTokenChip(
             Modifier
                 .testTag("bigbang_token_${token.index}")
                 .onGloballyPositioned(onPositioned)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.then(
-                    if (!isDark && !token.isPunctuation) {
+                .then(scaleModifier)
+                .then(
+                    if (!lightweight && !isDark && !token.isPunctuation) {
                         Modifier.shadow(
                             elevation = if (selected) 3.dp else 1.dp,
                             shape = chipShape,
@@ -998,7 +1184,7 @@ private fun BigBangTokenChip(
                         Modifier
                     },
                 ).clip(chipShape)
-                .background(animatedBg)
+                .background(resolvedBg)
                 .hoverable(interaction)
                 .onPointerEvent(PointerEventType.Press) { event ->
                     lastPointerShift = event.keyboardModifiers.isShiftPressed
@@ -1041,7 +1227,7 @@ private fun BigBangTokenChip(
                                 FontFamily.Default
                             },
                     ),
-                color = animatedFg,
+                color = resolvedFg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 360.dp),
@@ -1165,50 +1351,3 @@ private fun rejoinModeLabel(
         RejoinMode.NEWLINE -> copywriter.getText("big_bang_join_newline")
         RejoinMode.RAW -> copywriter.getText("big_bang_join_raw")
     }
-
-private fun tokenizeWithFallback(
-    text: String,
-    options: TokenizeOptions,
-): List<BigBangToken> {
-    if (NemessixCoreBridge.isAvailable) {
-        val result = NemessixCoreBridge.tokenizeBigBang(text, options).getOrNull()
-        if (result != null) return result.tokens
-    }
-    val tokens = mutableListOf<BigBangToken>()
-    var idx = 0
-    val regex = Regex("\\S+")
-    for (match in regex.findAll(text)) {
-        tokens.add(
-            BigBangToken(
-                index = idx++,
-                text = match.value,
-                byteStart = match.range.first,
-                byteEnd = match.range.last + 1,
-                utf16Start = match.range.first,
-                utf16End = match.range.last + 1,
-                category = ChipCategory.IDENTIFIER_EN,
-                rawTag = "x",
-            ),
-        )
-    }
-    return tokens
-}
-
-private fun rejoinWithFallback(
-    sourceText: String,
-    tokens: List<BigBangToken>,
-    selectedIndices: List<Int>,
-    mode: RejoinMode,
-): String {
-    if (NemessixCoreBridge.isAvailable) {
-        val result = NemessixCoreBridge.rejoinTokens(sourceText, tokens, selectedIndices, mode).getOrNull()
-        if (result != null) return result
-    }
-    val byIndex = tokens.associateBy { it.index }
-    val picked = selectedIndices.mapNotNull { byIndex[it]?.text }
-    return when (mode) {
-        RejoinMode.NEWLINE -> picked.joinToString("\n")
-        RejoinMode.RAW -> picked.joinToString("")
-        RejoinMode.SPACE, RejoinMode.SMART -> picked.joinToString(" ")
-    }
-}

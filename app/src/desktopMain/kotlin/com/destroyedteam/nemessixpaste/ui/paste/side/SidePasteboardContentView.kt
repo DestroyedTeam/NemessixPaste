@@ -76,7 +76,6 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.composite.CompositeCollectorService
-import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
@@ -86,7 +85,7 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.model.RequestSearchInputFocus
 import com.destroyedteam.nemessixpaste.ui.paste.createPasteDataScope
-import com.destroyedteam.nemessixpaste.ui.paste.inspector.BubbleAutoPolicy
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.InspectorAnalysisCache
 import com.destroyedteam.nemessixpaste.ui.paste.side.preview.ShelfPreviewPrefetch
 import com.destroyedteam.nemessixpaste.ui.paste.side.preview.SidePreviewView
 import com.destroyedteam.nemessixpaste.ui.search.side.LocalShelfRuntimeTarget
@@ -99,7 +98,6 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -107,7 +105,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -227,7 +224,7 @@ fun SidePasteboardContentView(
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val pasteMenuService = koinInject<DesktopPasteMenuService>()
     val compositeCollector = koinInject<CompositeCollectorService>()
-    val subItemExtractor = koinInject<SubItemExtractorService>()
+    val inspectorCache = koinInject<InspectorAnalysisCache>()
     val copywriter = koinInject<GlobalCopywriter>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
@@ -416,10 +413,7 @@ fun SidePasteboardContentView(
         }
         // Brief debounce keeps rapid Left/Right arrow scrubbing buttery-smooth with zero flicker.
         delay(160.milliseconds)
-        val targetTab =
-            withContext(Dispatchers.IO) {
-                BubbleAutoPolicy.resolveAutoBubbleTab(selectedData, subItemExtractor)
-            }
+        val targetTab = inspectorCache.getOrAnalyzeCard(selectedData).autoBubbleTab
         if (targetTab != null) {
             appWindowManager.showBubbleWindow(
                 pasteId = selectedData.id,

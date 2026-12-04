@@ -107,6 +107,7 @@ object LinuxClipboardTargetPolicy {
         CANONICAL_IMAGE_PRIORITY.toSet() + "image/jpg"
 
     private const val JAVA_IMAGE_MIME = "image/x-java-image"
+    private const val JAVA_DATAFLAVOR_PREFIX = "java_dataflavor:"
 
     fun baseMimeType(raw: String): String =
         raw
@@ -125,7 +126,24 @@ object LinuxClipboardTargetPolicy {
         return base in EPHEMERAL_PORTAL_TARGETS || base.startsWith(PORTAL_TARGET_PREFIX)
     }
 
-    fun isLocalOnlyTarget(targetOrMime: String): Boolean = baseMimeType(targetOrMime) == flavorBaseMime(LocalOnlyFlavor)
+    /**
+     * OpenJDK's X11 clipboard (`XDataTransferer`) exports unregistered custom
+     * `DataFlavor`s with a `JAVA_DATAFLAVOR:` prefix (for example,
+     * `JAVA_DATAFLAVOR:application/x-local-only-flavor; class=java.lang.Boolean`).
+     * Match both the bare MIME type and OpenJDK's encoded X11 target atom so
+     * Linux self-writes marked with [LocalOnlyFlavor] are never re-captured and
+     * bounced back across paired peers.
+     */
+    fun isLocalOnlyTarget(targetOrMime: String): Boolean {
+        val trimmed = targetOrMime.trim()
+        val unwrapped =
+            if (trimmed.lowercase().startsWith(JAVA_DATAFLAVOR_PREFIX)) {
+                trimmed.substring(JAVA_DATAFLAVOR_PREFIX.length)
+            } else {
+                trimmed
+            }
+        return baseMimeType(unwrapped) == flavorBaseMime(LocalOnlyFlavor)
+    }
 
     fun isFileListTarget(targetOrMime: String): Boolean = baseMimeType(targetOrMime) in FILE_LIST_BASE_MIMES
 

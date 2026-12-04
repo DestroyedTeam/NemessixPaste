@@ -10,6 +10,8 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemProperties
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
+import com.destroyedteam.nemessixpaste.paste.item.PasteText
+import com.destroyedteam.nemessixpaste.paste.item.PasteUrl
 import com.destroyedteam.nemessixpaste.paste.item.bindItem
 import com.destroyedteam.nemessixpaste.paste.plugin.process.DiscardOversizedNonFilePlugin
 import com.destroyedteam.nemessixpaste.paste.plugin.process.PasteProcessPlugin
@@ -21,15 +23,19 @@ import com.destroyedteam.nemessixpaste.sync.FilePullService
 import com.destroyedteam.nemessixpaste.sync.PastePullCursorManager
 import com.destroyedteam.nemessixpaste.task.TaskBuilder
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.StripedMutex
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.update
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -56,6 +62,7 @@ class PasteReleaseService(
     private val syncRuntimeInfoDao: SyncRuntimeInfoDao,
     private val taskSubmitter: TaskSubmitter,
     private val userDataPathProvider: UserDataPathProvider,
+    private val nowMillis: () -> Long = { DateUtils.nowEpochMilliseconds() },
 ) {
 
     companion object {
@@ -66,11 +73,177 @@ class PasteReleaseService(
         // Burst events need no second sync; a later intentional re-copy still
         // reuses its history id but syncs again. This is NOT a dedup age cutoff.
         val IMAGE_DEDUP_WINDOW = 5.seconds
+
+        // Short window to suppress clipboard echoes when a Wayland/XWayland
+        // bridge or external clipboard manager strips LocalOnlyFlavor after we
+        // write a local-only (e.g. synced remote) payload to the OS clipboard.
+        val LOCAL_ONLY_ECHO_WINDOW = 5.seconds
+        private const val MAX_RECENT_SELF_WRITES = 16
+        private const val MAX_RECENT_REMOTE_ARRIVALS = 64
+
+        // Matches a single-line file:// URI pointing into NemessixPaste's internal managed
+        // media/file store on Linux (.nemessixpaste), macOS (Application Support/NemessixPaste),
+        // or Windows (AppData/Local/NemessixPaste). Leaked when an older peer or clipboard
+        // manager strips LocalOnlyFlavor and turns text/uri-list into UTF8_STRING/URL text.
+        private val INTERNAL_MANAGED_MEDIA_URI_REGEX =
+            Regex(
+                pattern =
+                    """^file://.*/\.?nemessixpaste[^/]*/(?:images|files|videos)/[^/]+/\d{4}-\d{2}-\d{2}/\d+/[^/]+$""",
+                option = RegexOption.IGNORE_CASE,
+            )
+
+        internal fun isInternalManagedMediaFileUri(
+            raw: String,
+            localUserDataRoot: String? = null,
+        ): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) {
+                return false
+            }
+            if (!trimmed.startsWith("file://", ignoreCase = true)) {
+                return false
+            }
+            val normalized = trimmed.replace('\\', '/').replace("%20", " ")
+            if (INTERNAL_MANAGED_MEDIA_URI_REGEX.matches(normalized)) {
+                return true
+            }
+            val root =
+                localUserDataRoot
+                    ?.trim()
+                    ?.replace('\\', '/')
+                    ?.trimEnd('/')
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return false
+            val afterScheme = normalized.substringAfter("://")
+            val uriPath =
+                if (afterScheme.startsWith("localhost/", ignoreCase = true)) {
+                    afterScheme.substring("localhost".length)
+                } else {
+                    afterScheme
+                }
+            val rootNorm = if (root.startsWith("/")) root else "/$root"
+            if (!uriPath.startsWith("$rootNorm/", ignoreCase = true)) {
+                return false
+            }
+            val relative = uriPath.substring(rootNorm.length + 1)
+            return relative.startsWith("images/", ignoreCase = true) ||
+                relative.startsWith("files/", ignoreCase = true) ||
+                relative.startsWith("videos/", ignoreCase = true)
+        }
     }
+
+    private data class RecentLocalOnlySelfWrite(
+        val token: Long,
+        val pasteType: Int,
+        val hash: String,
+        val expiresAtMs: Long,
+    )
+
+    private data class RecentRemoteArrival(
+        val pasteId: Long,
+        val arrivedAtMs: Long,
+    )
 
     private val logger = KotlinLogging.logger {}
 
     private val localContentDedupMutex = StripedMutex()
+
+    private val nextSelfWriteToken = atomic(0L)
+    private val recentSelfWrites = atomic<List<RecentLocalOnlySelfWrite>>(emptyList())
+    private val recentRemoteArrivals = atomic<List<RecentRemoteArrival>>(emptyList())
+
+    fun recordLocalOnlySelfWrite(
+        pasteType: Int,
+        hash: String,
+    ): Long {
+        if (hash.isBlank()) return 0L
+        val now = nowMillis()
+        val token = nextSelfWriteToken.incrementAndGet()
+        val expiresAtMs = now + LOCAL_ONLY_ECHO_WINDOW.inWholeMilliseconds
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            (active + RecentLocalOnlySelfWrite(token, pasteType, hash, expiresAtMs))
+                .takeLast(MAX_RECENT_SELF_WRITES)
+        }
+        return token
+    }
+
+    fun removeLocalOnlySelfWrite(token: Long) {
+        if (token <= 0L) return
+        recentSelfWrites.update { current -> current.filterNot { it.token == token } }
+    }
+
+    private fun isRecentLocalOnlySelfWrite(
+        pasteType: Int,
+        hash: String,
+    ): Boolean {
+        if (hash.isBlank()) return false
+        val now = nowMillis()
+        var matched = false
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            matched = active.any { it.pasteType == pasteType && it.hash == hash }
+            active
+        }
+        return matched
+    }
+
+    private fun hasActiveRecentLocalOnlySelfWrite(): Boolean {
+        val now = nowMillis()
+        var activeAny = false
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            activeAny = active.isNotEmpty()
+            active
+        }
+        return activeAny
+    }
+
+    private fun clearRecentLocalOnlySelfWrites() {
+        recentSelfWrites.value = emptyList()
+    }
+
+    private fun isInternalManagedMediaUriItem(
+        item: PasteItem?,
+        localUserDataRoot: String? = null,
+    ): Boolean =
+        when (item) {
+            is PasteUrl -> isInternalManagedMediaFileUri(item.url, localUserDataRoot)
+            is PasteText -> isInternalManagedMediaFileUri(item.text, localUserDataRoot)
+            else -> false
+        }
+
+    private fun isLocalInternalManagedRefFile(
+        item: PasteItem,
+        localUserDataRoot: String?,
+    ): Boolean {
+        if (item !is PasteFiles || !item.isRefFiles()) return false
+        val basePath = item.basePath?.replace('\\', '/') ?: return false
+        val root =
+            localUserDataRoot
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.trimEnd('/')
+                ?.takeIf { it.isNotEmpty() }
+                ?: return false
+        if (!basePath.startsWith("$root/", ignoreCase = true)) return false
+        val relative = basePath.substring(root.length + 1)
+        return relative.startsWith("images/", ignoreCase = true) ||
+            relative.startsWith("files/", ignoreCase = true) ||
+            relative.startsWith("videos/", ignoreCase = true)
+    }
+
+    private fun recordRecentRemoteArrival(pasteId: Long) {
+        val now = nowMillis()
+        val minKeepMs = now - IMAGE_DEDUP_WINDOW.inWholeMilliseconds * 2
+        recentRemoteArrivals.update { current ->
+            (current.filter { it.arrivedAtMs >= minKeepMs } + RecentRemoteArrival(pasteId, now))
+                .takeLast(MAX_RECENT_REMOTE_ARRIVALS)
+        }
+    }
+
+    private fun recentRemoteArrivalTime(pasteId: Long): Long? =
+        recentRemoteArrivals.value.lastOrNull { it.pasteId == pasteId }?.arrivedAtMs
 
     @OptIn(ExperimentalTime::class)
     private fun TaskBuilder.markDeleteSameHash(
@@ -149,6 +322,36 @@ class PasteReleaseService(
 
             val hash = firstItem.hash
             val pasteType = firstItem.getPasteType()
+
+            if (!pasteData.remote && hash.isNotEmpty()) {
+                val localUserDataRoot = runCatching { userDataPathProvider.getUserDataPath().toString() }.getOrNull()
+                val isSelfWriteEcho =
+                    isRecentLocalOnlySelfWrite(pasteType.type, hash) ||
+                        (
+                            hasActiveRecentLocalOnlySelfWrite() &&
+                                (
+                                    isInternalManagedMediaUriItem(firstItem, localUserDataRoot) ||
+                                        isLocalInternalManagedRefFile(firstItem, localUserDataRoot)
+                                )
+                        )
+                if (isSelfWriteEcho) {
+                    logger.info {
+                        "Suppressing clipboard echo matching recent local-only self-write " +
+                            "(type=${pasteType.type}, hash=${hash.take(12)}); discarding capture id=$id"
+                    }
+                    taskSubmitter.submit {
+                        database.transaction {
+                            writeLoadedRow(firstItem, remainingItems, size, hash, pasteType, id, null)
+                            if (database.pasteDatabaseQueries.change().executeAsOne() > 0) {
+                                database.pasteDatabaseQueries.markDeletePasteData(listOf(id))
+                                addDeletePasteTasks(listOf(id))
+                            }
+                        }
+                    }
+                    return@let
+                }
+                clearRecentLocalOnlySelfWrites()
+            }
 
             val change =
                 if (!pasteData.remote && hash.isNotEmpty()) {
@@ -441,12 +644,95 @@ class PasteReleaseService(
         )
     }
 
+    /**
+     * Discards a remote URL/Text payload whose entire content is a `file://` URI
+     * pointing into another device's internal NemessixPaste managed storage
+     * (e.g. `file:///home/.../.nemessixpaste/images/...png`). Such URIs can never
+     * resolve across machines and are leaked when an unpatched peer or X11/Wayland
+     * clipboard bridge flattens `text/uri-list` into plain text — overwriting the
+     * user's live image clipboard with a broken path string.
+     */
+    private suspend fun discardInternalManagedMediaUriEcho(pasteData: PasteData): Boolean {
+        val primaryItem = pasteData.pasteAppearItem ?: pasteData.getPasteAppearItems().firstOrNull()
+        if (!isInternalManagedMediaUriItem(primaryItem)) {
+            return false
+        }
+        logger.warn {
+            "Discarding leaked internal NemessixPaste file URI from ${pasteData.appInstanceId} " +
+                "(type=${pasteData.pasteType}, source=${pasteData.source})"
+        }
+        pastePullCursorManager.persistDiscardedMaxCreateTime(
+            appInstanceId = pasteData.appInstanceId,
+            createTime = pasteData.createTime,
+        )
+        return true
+    }
+
+    /**
+     * Suppresses a remote echo of a payload we already captured locally (or
+     * received from another peer) moments earlier — for example when an older
+     * peer or a VM shared-clipboard bridge bounces a copy right back with a
+     * different `appInstanceId` / `source`.
+     */
+    private suspend fun discardRecentCrossDeviceEcho(pasteData: PasteData): Boolean {
+        // Skip only generic FILE_TYPE; IMAGE_TYPE echoes (e.g. from VM shared clipboard
+        // or unpatched peers) carry their content hash before file pull and must be
+        // discarded here before scheduling redundant file transfer or clobbering clipboard.
+        if (pasteData.getType().isFile() || pasteData.hash.isBlank()) {
+            return false
+        }
+        val windowMs = IMAGE_DEDUP_WINDOW.inWholeMilliseconds
+        val now = nowMillis()
+        val matched =
+            pasteDao
+                .getSameHashPasteDataIds(pasteData.hash, pasteData.pasteType, -1L)
+                .any { existingId ->
+                    val existing = pasteDao.getLoadedPasteDataBlock(existingId) ?: return@any false
+                    if (existing.appInstanceId == pasteData.appInstanceId) return@any false
+                    if (existing.hash != pasteData.hash || existing.pasteType != pasteData.pasteType) return@any false
+                    val withinWindow =
+                        if (!existing.remote) {
+                            // Use local wall clock against our own local capture so
+                            // cross-machine clock skew cannot defeat echo suppression.
+                            abs(now - existing.createTime) <= windowMs
+                        } else {
+                            // Prefer local reception timestamp so clock skew between two
+                            // remote peers (Peer B -> Peer A -> Peer C echo) cannot slip through.
+                            val arrivedAt = recentRemoteArrivalTime(existing.id)
+                            if (arrivedAt != null) {
+                                abs(now - arrivedAt) <= windowMs
+                            } else {
+                                abs(pasteData.createTime - existing.createTime) <= windowMs
+                            }
+                        }
+                    withinWindow
+                }
+        if (!matched) {
+            return false
+        }
+        logger.info {
+            "Discarding cross-device clipboard echo from ${pasteData.appInstanceId} " +
+                "(type=${pasteData.pasteType}, hash=${pasteData.hash.take(12)}, source=${pasteData.source})"
+        }
+        pastePullCursorManager.persistDiscardedMaxCreateTime(
+            appInstanceId = pasteData.appInstanceId,
+            createTime = pasteData.createTime,
+        )
+        return true
+    }
+
     suspend fun releaseRemotePasteData(
         pasteData: PasteData,
         tryWritePasteboard: (PasteData) -> Unit,
     ): Result<Unit> {
         return runCatching {
             if (discardOversizedRemoteNonFilePaste(pasteData)) {
+                return@runCatching
+            }
+            if (discardInternalManagedMediaUriEcho(pasteData)) {
+                return@runCatching
+            }
+            if (discardRecentCrossDeviceEcho(pasteData)) {
                 return@runCatching
             }
             val remotePasteDataId = pasteData.id
@@ -468,6 +754,7 @@ class PasteReleaseService(
                 val id: Long =
                     if (!isFileType) {
                         val newId = pasteDao.createPasteData(pasteData, PasteState.LOADED)
+                        recordRecentRemoteArrival(newId)
                         markDeleteSameHash(newId, pasteData.pasteType, pasteData.hash)
                         addRenderingTask(newId, pasteData.getType())
                         tryWritePasteboard(pasteData)
@@ -524,6 +811,7 @@ class PasteReleaseService(
                                 null
                             }
                         }?.let {
+                            recordRecentRemoteArrival(id)
                             markDeleteSameHash(id, it.pasteType, it.hash)
                             addRelaySyncTask(id, it.appInstanceId)
                             tryWritePasteboard(it)

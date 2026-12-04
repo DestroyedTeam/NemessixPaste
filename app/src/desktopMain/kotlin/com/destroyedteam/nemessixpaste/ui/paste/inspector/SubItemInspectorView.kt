@@ -77,7 +77,6 @@ import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
-import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
@@ -105,11 +104,17 @@ fun SubItemInspectorView(
     onOpenBigBangWithText: (String) -> Unit,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
-    val extractor = koinInject<SubItemExtractorService>()
+    val inspectorCache = koinInject<InspectorAnalysisCache>()
     val menuService = koinInject<DesktopPasteMenuService>()
 
-    val subItems by produceState(initialValue = emptyList(), pasteData.id, pasteData.hash) {
-        value = withContext(Dispatchers.IO) { extractor.extractAll(pasteData) }
+    val cachedSubItems =
+        remember(pasteData.id, pasteData.hash) {
+            inspectorCache.peekCard(pasteData.id, pasteData.hash)?.subItems
+        }
+    val subItems by produceState(initialValue = cachedSubItems.orEmpty(), pasteData.id, pasteData.hash) {
+        if (cachedSubItems == null) {
+            value = inspectorCache.getOrAnalyzeCard(pasteData).subItems
+        }
     }
 
     SubItemInspectorPanel(

@@ -1,13 +1,27 @@
 //! Stage 2: Offline CJK + English POS-aware segmentation via `jieba-rs` (MIT) and
 //! `icu_segmenter` (Unicode-3.0, JA/KO/TH/multi-script + grapheme clusters).
 
-use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
+use icu_segmenter::{
+    GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, WordSegmenter,
+    WordSegmenterBorrowed,
+};
 use jieba_rs::Jieba;
 use once_cell::sync::Lazy;
 
 use super::{is_pure_punctuation, ChipCategory};
 
 static JIEBA: Lazy<Jieba> = Lazy::new(Jieba::new);
+static WORD_SEGMENTER: Lazy<WordSegmenterBorrowed<'static>> =
+    Lazy::new(|| WordSegmenter::new_auto(Default::default()));
+static GRAPHEME_SEGMENTER: Lazy<GraphemeClusterSegmenterBorrowed<'static>> =
+    Lazy::new(GraphemeClusterSegmenter::new);
+
+/// Eagerly warms up the static Jieba dictionary and ICU4X segmenters on a background thread.
+pub fn warm_up_segmenters() {
+    let _ = &*JIEBA;
+    let _ = &*WORD_SEGMENTER;
+    let _ = &*GRAPHEME_SEGMENTER;
+}
 
 #[derive(Debug, Clone)]
 pub struct ProsePiece {
@@ -20,8 +34,7 @@ pub struct ProsePiece {
 
 /// Segment text into extended grapheme cluster byte ranges `(start, end)`.
 pub fn segment_graphemes(text: &str) -> Vec<(usize, usize)> {
-    let segmenter = GraphemeClusterSegmenter::new();
-    let mut bounds = segmenter.segment_str(text);
+    let mut bounds = GRAPHEME_SEGMENTER.segment_str(text);
     let mut prev = match bounds.next() {
         Some(p) => p,
         None => return Vec::new(),
@@ -168,8 +181,7 @@ pub fn segment_prose_slice(slice: &str) -> Vec<ProsePiece> {
 }
 
 fn segment_with_icu(slice: &str) -> Vec<ProsePiece> {
-    let segmenter = WordSegmenter::new_auto(Default::default());
-    let mut iter = segmenter.segment_str(slice);
+    let mut iter = WORD_SEGMENTER.segment_str(slice);
     let mut prev = match iter.next() {
         Some(p) => p,
         None => return Vec::new(),
