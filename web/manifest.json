@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "NemessixPaste",
   "description": "Cross-device LAN clipboard sync with NemessixPaste",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxf2jsVm6riGs9txsegeBzw+uMcfrNloBNO/k6OhMe+GoMNj8wO55NqOrykpEnSFeRSqVVO8LMbf8OWHybAC+AM2cn+eC8vELjVnXdHxpebr0L/TtGkTMSE237JkmAeWDdZxT4jhDrqZAq8p1m2Az+vocpvHCi4W2Aj8NQ9/+QpwGB4+grWdZUlQsXXDQ1IZ+lHJV5IahrlPGE6/7IWNKcNA+vMeoIeGNJL1JJzB2l5Ci+rksgQP+IM6y419dUSNK0lqAANvGVs/FxTfAkqgOnf7NkykuymA3YI0M3ZHofMIqJGHpDNeW0NBitHWEMEv/W4qtmHbWsVD5TQxo/ZOFtQIDAQAB",
   "permissions": ["storage", "sidePanel", "alarms", "offscreen", "clipboardRead", "clipboardWrite", "downloads", "nativeMessaging"],
   "optional_host_permissions": ["http://*/*"],

@@ -1,3 +1,11 @@
+# [0.2.2] - 2026-12-04
+
+## NemessixPaste 0.2.2 更新内容
+
+自 `v0.2.1` 以来合入正式版 `0.2.2` 的变更汇总：
+
+- **优化与重构（core）：** offload streaming RTF/HTML/hash/media preprocessing and fused inspector analysis to nemessix-core (#31)
+
 # [0.2.1] - 2026-12-04
 
 ## NemessixPaste 0.2.1 更新内容

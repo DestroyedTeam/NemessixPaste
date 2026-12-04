@@ -1,3 +1,11 @@
+# [0.2.2] - 2026-12-04
+
+## NemessixPaste 0.2.2 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.2.2` since `v0.2.1`:
+
+- **Improvement (core):** Offload streaming RTF/HTML/hash/media preprocessing and fused inspector analysis to nemessix-core (#31)
+
 # [0.2.1] - 2026-12-04
 
 ## NemessixPaste 0.2.1 Release Notes
