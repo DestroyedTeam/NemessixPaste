@@ -232,22 +232,16 @@ class DesktopTransferableProducer(
         emitHtmlDataUri: Boolean,
         builder: DesktopWriteTransferableBuilder,
     ) {
-        val extracted = NemessixCoreBridge.extractFlatRtfd(rtfdBytes).getOrNull() ?: return
-        if (extracted.attachments.isEmpty()) return
+        val analyzed = NemessixCoreBridge.analyzeFlatRtfd(rtfdBytes).getOrNull() ?: return
+        if (analyzed.attachments.isEmpty()) return
 
         val blocks = mutableListOf<CompositeBlock>()
         val assetBytesB64 = LinkedHashMap<String, String>()
-        val plainText =
-            extracted.rtfText
-                ?.let { rtfText ->
-                    com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
-                        .getText(rtfText.toByteArray())
-                }?.trim()
-                .orEmpty()
+        val plainText = analyzed.plainText.trim()
         if (plainText.isNotEmpty()) {
             blocks.add(CompositeBlock.Text(text = plainText))
         }
-        extracted.attachments.forEach { att ->
+        analyzed.attachments.forEach { att ->
             assetBytesB64[att.id] = att.dataBase64
             blocks.add(
                 CompositeBlock.Image(

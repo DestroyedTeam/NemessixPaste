@@ -127,7 +127,6 @@ kotlin {
             implementation(libs.conveyor.control)
             implementation(libs.cryptography.provider.jdk)
             implementation(libs.hikaricp)
-            implementation(libs.icu4j)
             implementation(libs.imageio.core)
             implementation(libs.imageio.jpeg)
             implementation(libs.jmdns)

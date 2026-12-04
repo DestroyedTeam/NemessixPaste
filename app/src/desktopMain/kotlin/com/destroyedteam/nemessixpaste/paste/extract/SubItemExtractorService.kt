@@ -1,8 +1,11 @@
 package com.destroyedteam.nemessixpaste.paste.extract
 
 import com.destroyedteam.nemessixpaste.app.AppFileType
+import com.destroyedteam.nemessixpaste.core.nativecore.BigBangResult
+import com.destroyedteam.nemessixpaste.core.nativecore.HtmlAnalyzeOptions
 import com.destroyedteam.nemessixpaste.core.nativecore.HtmlAssetSource
 import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
+import com.destroyedteam.nemessixpaste.core.nativecore.RtfAnalyzeOptions
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createFilesPasteItem
@@ -23,6 +26,7 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.presist.DirFileInfoTree
 import com.destroyedteam.nemessixpaste.presist.FileInfoTree
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangTokenCache
 import com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
 import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
 import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
@@ -84,6 +88,13 @@ data class ExtractedSubItem(
     val sourceLabel: String,
     val payload: SubItemPayload,
     val sourceIndex: Int? = null,
+)
+
+data class CardExtractionResult(
+    val subItems: List<ExtractedSubItem>,
+    val bigBangText: String?,
+    val prefetchedBigBang: BigBangResult? = null,
+    val prefetchedBigBangAnalyzedText: String? = null,
 )
 
 class SubItemExtractorService(
@@ -158,7 +169,14 @@ class SubItemExtractorService(
             }
     }
 
-    fun extractAll(pasteData: PasteData): List<ExtractedSubItem> {
+    fun extractAll(pasteData: PasteData): List<ExtractedSubItem> =
+        analyzeCard(pasteData, includeInitialBigBang = false).subItems
+
+    fun analyzeCard(
+        pasteData: PasteData,
+        includeInitialBigBang: Boolean = false,
+        initialBigBangMaxChars: Int = BigBangTokenCache.INITIAL_WORD_CHAR_LIMIT,
+    ): CardExtractionResult {
         val result = mutableListOf<ExtractedSubItem>()
         val seenLocalPaths = LinkedHashSet<String>()
         val seenBlobHashes = LinkedHashSet<String>()
@@ -169,6 +187,24 @@ class SubItemExtractorService(
         fun nextId(prefix: String): String = "$prefix-${++seq}"
 
         val items = pasteData.getPasteAppearItems()
+        val directTextCandidate =
+            items.firstNotNullOfOrNull { (it as? PasteText)?.text?.takeIf(String::isNotBlank) }
+        val directUrlCandidate =
+            if (directTextCandidate == null) {
+                items.firstNotNullOfOrNull { (it as? PasteUrl)?.url?.takeIf(String::isNotBlank) }
+            } else {
+                null
+            }
+        val hasDirectTextOrUrl = directTextCandidate != null || directUrlCandidate != null
+        val hasHtmlItem = items.any { it is PasteHtml }
+
+        var htmlBigBangText: String? = null
+        var htmlPrefetchedBigBang: BigBangResult? = null
+        var htmlPrefetchedBigBangAnalyzedText: String? = null
+
+        var rtfBigBangText: String? = null
+        var rtfPrefetchedBigBang: BigBangResult? = null
+        var rtfPrefetchedBigBangAnalyzedText: String? = null
 
         // 1. Stacked Images & Files (including DirFileInfoTree nested files)
         for (item in items) {
@@ -250,14 +286,22 @@ class SubItemExtractorService(
         for (item in items) {
             if (item is RtfPasteItem) {
                 val rtfdBytes = DesktopRtfTypePlugin.resolveRtfdBytes(item)
+                val needBigBangFromRtf =
+                    includeInitialBigBang && !hasDirectTextOrUrl && !hasHtmlItem && rtfBigBangText == null
+                val rtfBigBangMax = if (needBigBangFromRtf) initialBigBangMaxChars else null
                 if (rtfdBytes != null && NemessixCoreBridge.isAvailable) {
-                    val extracted = NemessixCoreBridge.extractFlatRtfd(rtfdBytes).getOrNull()
-                    if (extracted != null) {
-                        extracted.attachments.forEachIndexed { idx, att ->
+                    val analyzed =
+                        NemessixCoreBridge
+                            .analyzeFlatRtfd(
+                                rtfdBytes = rtfdBytes,
+                                options = RtfAnalyzeOptions(bigBangMaxChars = rtfBigBangMax),
+                            ).getOrNull()
+                    if (analyzed != null) {
+                        analyzed.attachments.forEachIndexed { idx, att ->
                             val raw =
                                 runCatching { Base64.getDecoder().decode(att.dataBase64) }.getOrNull()
                                     ?: return@forEachIndexed
-                            val hash = codecsUtils.hash(raw)
+                            val hash = att.sha256.ifBlank { codecsUtils.hash(raw) }
                             if (!seenBlobHashes.add(hash)) return@forEachIndexed
                             val ext =
                                 att.displayName
@@ -285,33 +329,79 @@ class SubItemExtractorService(
                                 ),
                             )
                         }
-                        val plainText =
-                            extracted.rtfText
-                                ?.let { DesktopRtfUtils.getText(it.toByteArray()) }
-                                ?.trim()
-                        if (!plainText.isNullOrEmpty() && seenTexts.add(plainText)) {
-                            result.add(
-                                ExtractedSubItem(
-                                    id = nextId("rtfd-text"),
-                                    kind = SubItemKind.TEXT,
-                                    displayName = "Text from RTFD.txt",
-                                    extension = "txt",
-                                    sizeBytes = plainText.encodeToByteArray().size.toLong(),
-                                    sourceLabel = "RTFD",
-                                    payload = SubItemPayload.TextContent(plainText),
-                                ),
-                            )
+                        val plainText = analyzed.plainText.trim()
+                        if (plainText.isNotEmpty()) {
+                            if (rtfBigBangText == null) {
+                                rtfBigBangText = plainText
+                                val canUsePrefetched =
+                                    isUsablePrefetchedBigBang(
+                                        plainText = plainText,
+                                        bigBang = analyzed.bigBang,
+                                        analyzedText = analyzed.bigBangAnalyzedText,
+                                        maxChars = initialBigBangMaxChars,
+                                    )
+                                if (canUsePrefetched) {
+                                    rtfPrefetchedBigBang = analyzed.bigBang
+                                    rtfPrefetchedBigBangAnalyzedText = analyzed.bigBangAnalyzedText
+                                }
+                            }
+                            if (seenTexts.add(plainText)) {
+                                result.add(
+                                    ExtractedSubItem(
+                                        id = nextId("rtfd-text"),
+                                        kind = SubItemKind.TEXT,
+                                        displayName = "Text from RTFD.txt",
+                                        extension = "txt",
+                                        sizeBytes = plainText.encodeToByteArray().size.toLong(),
+                                        sourceLabel = "RTFD",
+                                        payload = SubItemPayload.TextContent(plainText),
+                                    ),
+                                )
+                            }
+                        }
+                    } else if (rtfBigBangText == null) {
+                        val fallbackBytes = DesktopRtfTypePlugin.resolveTransportBytes(item)
+                        val fallbackAnalyzed =
+                            NemessixCoreBridge
+                                .analyzeRtf(
+                                    rtfBytes = fallbackBytes,
+                                    options = RtfAnalyzeOptions(bigBangMaxChars = rtfBigBangMax),
+                                ).getOrNull()
+                        val fallbackPlain = fallbackAnalyzed?.plainText?.trim()
+                        if (fallbackAnalyzed != null && !fallbackPlain.isNullOrEmpty()) {
+                            rtfBigBangText = fallbackPlain
+                            val canUsePrefetched =
+                                isUsablePrefetchedBigBang(
+                                    plainText = fallbackPlain,
+                                    bigBang = fallbackAnalyzed.bigBang,
+                                    analyzedText = fallbackAnalyzed.bigBangAnalyzedText,
+                                    maxChars = initialBigBangMaxChars,
+                                )
+                            if (canUsePrefetched) {
+                                rtfPrefetchedBigBang = fallbackAnalyzed.bigBang
+                                rtfPrefetchedBigBangAnalyzedText = fallbackAnalyzed.bigBangAnalyzedText
+                            }
                         }
                     }
                 } else {
                     val rtfBytes = DesktopRtfTypePlugin.resolveTransportBytes(item)
+                    val plain: String?
                     if (NemessixCoreBridge.isAvailable) {
-                        val pics = NemessixCoreBridge.extractRtfPictures(rtfBytes).getOrNull().orEmpty()
-                        pics.forEachIndexed { idx, pic ->
+                        val analyzed =
+                            NemessixCoreBridge
+                                .analyzeRtf(
+                                    rtfBytes = rtfBytes,
+                                    options =
+                                        RtfAnalyzeOptions(
+                                            includePictures = true,
+                                            bigBangMaxChars = rtfBigBangMax,
+                                        ),
+                                ).getOrNull()
+                        analyzed?.pictures.orEmpty().forEachIndexed { idx, pic ->
                             val raw =
                                 runCatching { Base64.getDecoder().decode(pic.dataBase64) }.getOrNull()
                                     ?: return@forEachIndexed
-                            val hash = codecsUtils.hash(raw)
+                            val hash = pic.sha256.ifBlank { codecsUtils.hash(raw) }
                             if (!seenBlobHashes.add(hash)) return@forEachIndexed
                             result.add(
                                 ExtractedSubItem(
@@ -329,8 +419,27 @@ class SubItemExtractorService(
                                 ),
                             )
                         }
+                        plain = analyzed?.plainText?.trim() ?: DesktopRtfUtils.getText(rtfBytes)?.trim()
+                        if (!plain.isNullOrEmpty() && rtfBigBangText == null) {
+                            rtfBigBangText = plain
+                            val canUsePrefetched =
+                                isUsablePrefetchedBigBang(
+                                    plainText = plain,
+                                    bigBang = analyzed?.bigBang,
+                                    analyzedText = analyzed?.bigBangAnalyzedText,
+                                    maxChars = initialBigBangMaxChars,
+                                )
+                            if (canUsePrefetched) {
+                                rtfPrefetchedBigBang = analyzed?.bigBang
+                                rtfPrefetchedBigBangAnalyzedText = analyzed?.bigBangAnalyzedText
+                            }
+                        }
+                    } else {
+                        plain = DesktopRtfUtils.getText(rtfBytes)?.trim()
+                        if (!plain.isNullOrEmpty() && rtfBigBangText == null) {
+                            rtfBigBangText = plain
+                        }
                     }
-                    val plain = DesktopRtfUtils.getText(rtfBytes)?.trim()
                     if (!plain.isNullOrEmpty() && seenTexts.add(plain)) {
                         result.add(
                             ExtractedSubItem(
@@ -351,15 +460,29 @@ class SubItemExtractorService(
         // 3. HTML embedded data:image, inline SVG, safe local files, remote links & text
         for (item in items) {
             if (item is PasteHtml) {
+                val htmlText: String
                 if (NemessixCoreBridge.isAvailable) {
-                    val assets = NemessixCoreBridge.extractHtmlAssets(item.html).getOrNull().orEmpty()
+                    val needBigBangFromHtml =
+                        includeInitialBigBang && !hasDirectTextOrUrl && htmlBigBangText == null
+                    val analyzed =
+                        NemessixCoreBridge
+                            .analyzeHtml(
+                                html = item.html,
+                                options =
+                                    HtmlAnalyzeOptions(
+                                        includeAssets = true,
+                                        bigBangMaxChars = if (needBigBangFromHtml) initialBigBangMaxChars else null,
+                                    ),
+                            ).getOrNull()
+                    val assets = analyzed?.assets.orEmpty()
                     assets.forEachIndexed { idx, asset ->
                         when (asset.source) {
                             HtmlAssetSource.DATA_URI -> {
                                 val b64 = asset.dataBase64 ?: return@forEachIndexed
                                 val raw =
-                                    runCatching { Base64.getDecoder().decode(b64) }.getOrNull() ?: return@forEachIndexed
-                                val hash = codecsUtils.hash(raw)
+                                    runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+                                        ?: return@forEachIndexed
+                                val hash = asset.sha256?.takeIf { it.isNotBlank() } ?: codecsUtils.hash(raw)
                                 if (!seenBlobHashes.add(hash)) return@forEachIndexed
                                 val ext =
                                     asset.displayName
@@ -383,7 +506,7 @@ class SubItemExtractorService(
                                 val svgBytes =
                                     asset.dataBase64?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
                                         ?: return@forEachIndexed
-                                val hash = codecsUtils.hash(svgBytes)
+                                val hash = asset.sha256?.takeIf { it.isNotBlank() } ?: codecsUtils.hash(svgBytes)
                                 if (!seenBlobHashes.add(hash)) return@forEachIndexed
                                 result.add(
                                     ExtractedSubItem(
@@ -453,8 +576,24 @@ class SubItemExtractorService(
                             }
                         }
                     }
+                    htmlText =
+                        analyzed?.plainText?.trim()
+                            ?: htmlUtils.getPlainTextForPaste(item.html).trim()
+                    if (htmlText.isNotEmpty() && htmlBigBangText == null) {
+                        htmlBigBangText = htmlText
+                        val prefetched = analyzed?.bigBang
+                        val analyzedBbText = analyzed?.bigBangAnalyzedText
+                        if (prefetched != null && !analyzedBbText.isNullOrBlank()) {
+                            htmlPrefetchedBigBang = prefetched
+                            htmlPrefetchedBigBangAnalyzedText = analyzedBbText
+                        }
+                    }
+                } else {
+                    htmlText = htmlUtils.getPlainTextForPaste(item.html).trim()
+                    if (htmlText.isNotEmpty() && htmlBigBangText == null) {
+                        htmlBigBangText = htmlText
+                    }
                 }
-                val htmlText = htmlUtils.getPlainTextForPaste(item.html).trim()
                 if (htmlText.isNotEmpty() && seenTexts.add(htmlText)) {
                     result.add(
                         ExtractedSubItem(
@@ -510,7 +649,42 @@ class SubItemExtractorService(
             }
         }
 
-        return result
+        return when {
+            directTextCandidate != null ->
+                CardExtractionResult(
+                    subItems = result,
+                    bigBangText = directTextCandidate,
+                )
+            directUrlCandidate != null ->
+                CardExtractionResult(
+                    subItems = result,
+                    bigBangText = directUrlCandidate,
+                )
+            htmlBigBangText != null ->
+                CardExtractionResult(
+                    subItems = result,
+                    bigBangText = htmlBigBangText,
+                    prefetchedBigBang = htmlPrefetchedBigBang,
+                    prefetchedBigBangAnalyzedText = htmlPrefetchedBigBangAnalyzedText,
+                )
+            rtfBigBangText != null ->
+                CardExtractionResult(
+                    subItems = result,
+                    bigBangText = rtfBigBangText,
+                    prefetchedBigBang = rtfPrefetchedBigBang,
+                    prefetchedBigBangAnalyzedText = rtfPrefetchedBigBangAnalyzedText,
+                )
+            else -> {
+                val colorText =
+                    items
+                        .firstNotNullOfOrNull { (it as? PasteColor)?.color }
+                        ?.let { color -> String.format("#%08X", color) }
+                CardExtractionResult(
+                    subItems = result,
+                    bigBangText = colorText,
+                )
+            }
+        }
     }
 
     fun hasRichSubItems(pasteData: PasteData): Boolean {
@@ -620,25 +794,50 @@ class SubItemExtractorService(
             .firstNotNullOfOrNull { (it as? PasteUrl)?.url?.takeIf(String::isNotBlank) }
             ?.let { return it }
 
-        items
-            .firstNotNullOfOrNull { (it as? PasteHtml)?.html }
-            ?.let { html ->
-                val text = htmlUtils.getPlainTextForPaste(html).trim()
+        for (item in items) {
+            if (item is PasteHtml) {
+                val text =
+                    if (NemessixCoreBridge.isAvailable) {
+                        NemessixCoreBridge
+                            .analyzeHtml(item.html)
+                            .getOrNull()
+                            ?.plainText
+                            ?.trim()
+                            ?: htmlUtils.getPlainTextForPaste(item.html).trim()
+                    } else {
+                        htmlUtils.getPlainTextForPaste(item.html).trim()
+                    }
                 if (text.isNotEmpty()) return text
             }
+        }
 
-        items
-            .firstNotNullOfOrNull { it as? RtfPasteItem }
-            ?.let { rtf ->
-                val rtfdBytes = DesktopRtfTypePlugin.resolveRtfdBytes(rtf)
+        for (item in items) {
+            if (item is RtfPasteItem) {
+                val rtfdBytes = DesktopRtfTypePlugin.resolveRtfdBytes(item)
                 if (rtfdBytes != null && NemessixCoreBridge.isAvailable) {
-                    val extracted = NemessixCoreBridge.extractFlatRtfd(rtfdBytes).getOrNull()
-                    val plain = extracted?.rtfText?.let { DesktopRtfUtils.getText(it.toByteArray()) }?.trim()
+                    val plain =
+                        NemessixCoreBridge
+                            .analyzeFlatRtfd(rtfdBytes)
+                            .getOrNull()
+                            ?.plainText
+                            ?.trim()
                     if (!plain.isNullOrEmpty()) return plain
                 }
-                val plain = DesktopRtfUtils.getText(DesktopRtfTypePlugin.resolveTransportBytes(rtf))?.trim()
+                val rtfBytes = DesktopRtfTypePlugin.resolveTransportBytes(item)
+                val plain =
+                    if (NemessixCoreBridge.isAvailable) {
+                        NemessixCoreBridge
+                            .analyzeRtf(rtfBytes)
+                            .getOrNull()
+                            ?.plainText
+                            ?.trim()
+                            ?: DesktopRtfUtils.getText(rtfBytes)?.trim()
+                    } else {
+                        DesktopRtfUtils.getText(rtfBytes)?.trim()
+                    }
                 if (!plain.isNullOrEmpty()) return plain
             }
+        }
 
         items
             .firstNotNullOfOrNull { (it as? PasteColor)?.color }
@@ -810,10 +1009,25 @@ class SubItemExtractorService(
     }
 
     private fun buildFileInfoTree(file: File): FileInfoTree {
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge
+                .buildFileInfoTree(
+                    path = file.absolutePath,
+                    emptyDirHashName = false,
+                    emptyFileEmptyHash = true,
+                    unreadableFallbackNameSize = true,
+                    followSymlinks = false,
+                ).getOrNull()
+                ?.let { return it }
+        }
+        return buildFileInfoTreeFallback(file)
+    }
+
+    private fun buildFileInfoTreeFallback(file: File): FileInfoTree {
         if (file.isDirectory) {
             val children = LinkedHashMap<String, FileInfoTree>()
             file.listFiles().orEmpty().sortedBy { it.name }.forEach { child ->
-                children[child.name] = buildFileInfoTree(child)
+                children[child.name] = buildFileInfoTreeFallback(child)
             }
             val size = children.values.sumOf { it.size }
             val hash = codecsUtils.hashByArray(children.values.map { it.hash }.toTypedArray())
@@ -901,6 +1115,16 @@ class SubItemExtractorService(
             }
         }
     }
+
+    private fun isUsablePrefetchedBigBang(
+        plainText: String,
+        bigBang: BigBangResult?,
+        analyzedText: String?,
+        maxChars: Int,
+    ): Boolean =
+        bigBang != null &&
+            !analyzedText.isNullOrBlank() &&
+            (plainText.length > maxChars || analyzedText.trim() == plainText)
 
     private fun resolveLocalFileUrlOrPath(raw: String): File? =
         runCatching {

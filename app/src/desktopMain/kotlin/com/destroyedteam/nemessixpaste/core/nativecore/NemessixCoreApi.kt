@@ -40,6 +40,71 @@ interface NemessixCoreApi : Library {
 
     fun nemessix_core_project_composite(reqJson: String): Pointer?
 
+    // Raw-byte pointer FFI & P0/P1 fused analysis / hash / media exports
+    // Uses fixed-width 64-bit `Long` (`u64` in Rust) for safe LLP64/LP64 portability across Windows/macOS/Linux.
+
+    fun nemessix_core_extract_flat_rtfd_bytes(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_analyze_flat_rtfd_bytes(
+        bytes: ByteArray,
+        len: Long,
+        optsJson: String?,
+    ): Pointer?
+
+    fun nemessix_core_extract_rtf_picts_bytes(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_analyze_rtf_bytes(
+        bytes: ByteArray,
+        len: Long,
+        optsJson: String?,
+    ): Pointer?
+
+    fun nemessix_core_parse_im_richedit_bytes(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_decode_html_bytes(
+        bytes: ByteArray,
+        len: Long,
+        knownCharset: String?,
+    ): Pointer?
+
+    fun nemessix_core_analyze_html_bytes(
+        bytes: ByteArray,
+        len: Long,
+        optsJson: String?,
+    ): Pointer?
+
+    fun nemessix_core_sanitize_html_rich_text(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_hash_file(
+        path: String,
+        emptyReturnsEmpty: Byte,
+    ): Pointer?
+
+    fun nemessix_core_build_file_info_tree(reqJson: String): Pointer?
+
+    fun nemessix_core_calculate_total_size_with_limit(reqJson: String): Pointer?
+
+    fun nemessix_core_probe_image_file(path: String): Pointer?
+
+    fun nemessix_core_probe_image_bytes(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_generate_thumbnail(reqJson: String): Pointer?
+
     companion object {
         val INSTANCE: NemessixCoreApi? by lazy {
             runCatching {

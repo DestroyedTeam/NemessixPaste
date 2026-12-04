@@ -758,8 +758,19 @@ class CompositeClipboardService(
                 treeMap[dst.name] = buildDirTree(dst)
             } else {
                 Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                val bytes = dst.readBytes()
-                treeMap[dst.name] = SingleFileInfoTree(size = bytes.size.toLong(), hash = codecsUtils.hash(bytes))
+                val rustHash =
+                    if (NemessixCoreBridge.isAvailable) {
+                        NemessixCoreBridge.hashFile(dst.absolutePath, emptyReturnsEmpty = true).getOrNull()
+                    } else {
+                        null
+                    }
+                treeMap[dst.name] =
+                    if (rustHash != null) {
+                        SingleFileInfoTree(size = rustHash.sizeBytes, hash = rustHash.hash)
+                    } else {
+                        val bytes = dst.readBytes()
+                        SingleFileInfoTree(size = bytes.size.toLong(), hash = codecsUtils.hash(bytes))
+                    }
             }
             relPaths.add(dst.name)
         }
@@ -771,6 +782,16 @@ class CompositeClipboardService(
     }
 
     private fun buildDirTree(dir: File): FileInfoTree {
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge
+                .buildFileInfoTree(
+                    path = dir.absolutePath,
+                    emptyDirHashName = false,
+                    emptyFileEmptyHash = true,
+                    followSymlinks = false,
+                ).getOrNull()
+                ?.let { return it }
+        }
         val map = LinkedHashMap<String, FileInfoTree>()
         dir.listFiles().orEmpty().sortedBy { it.name }.forEach { child ->
             map[child.name] =
@@ -795,10 +816,18 @@ class CompositeClipboardService(
             }
         }.getOrNull()
 
-    private fun readImageDimensions(file: File): Pair<Int, Int>? =
-        runCatching {
+    private fun readImageDimensions(file: File): Pair<Int, Int>? {
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge.probeImageFile(file.absolutePath).getOrNull()?.let { probed ->
+                if (probed.width > 0 && probed.height > 0) {
+                    return probed.width to probed.height
+                }
+            }
+        }
+        return runCatching {
             ImageIO.read(file)?.let { it.width to it.height }
         }.getOrNull()
+    }
 
     private fun guessMimeFromExt(ext: String?): String =
         when (ext?.lowercase()?.trimStart('.')) {

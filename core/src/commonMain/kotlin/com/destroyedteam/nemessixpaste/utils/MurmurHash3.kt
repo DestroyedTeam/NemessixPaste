@@ -395,10 +395,10 @@ class StreamingMurmurHash3(
             }
         }
 
-        // Process 16-byte chunks
+        // Process 16-byte chunks directly with zero per-block heap allocation.
         while (remainingLength >= 16) {
-            val chunk = input.sliceArray(currentOffset until currentOffset + 16)
-            val (k1, k2) = chunk.asULongArray()
+            val k1 = readLeULong(input, currentOffset)
+            val k2 = readLeULong(input, currentOffset + 8)
             processChunk(k1, k2)
             currentOffset += 16
             remainingLength -= 16
@@ -457,12 +457,25 @@ class StreamingMurmurHash3(
         return arrayOf(h1, h2)
     }
 
-    @OptIn(ExperimentalUnsignedTypes::class)
     private fun processBuffer() {
-        val (k1, k2) = buffer.asULongArray()
+        val k1 = readLeULong(buffer, 0)
+        val k2 = readLeULong(buffer, 8)
         processChunk(k1, k2)
         bufferSize = 0
     }
+
+    private fun readLeULong(
+        bytes: ByteArray,
+        offset: Int,
+    ): ULong =
+        (bytes[offset].toUByte().toULong()) or
+            (bytes[offset + 1].toUByte().toULong() shl 8) or
+            (bytes[offset + 2].toUByte().toULong() shl 16) or
+            (bytes[offset + 3].toUByte().toULong() shl 24) or
+            (bytes[offset + 4].toUByte().toULong() shl 32) or
+            (bytes[offset + 5].toUByte().toULong() shl 40) or
+            (bytes[offset + 6].toUByte().toULong() shl 48) or
+            (bytes[offset + 7].toUByte().toULong() shl 56)
 
     private fun processChunk(
         k1: ULong,

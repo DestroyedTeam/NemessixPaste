@@ -1,8 +1,11 @@
 //! Unified cross-platform sub-item extraction & synthesis for `flat-rtfd`, RTF `\pict`, and HTML.
 
+pub mod charset;
 pub mod flat_rtfd;
 pub mod html_assets;
+pub mod html_stream;
 pub mod rtf_pict;
+pub mod rtf_stream;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

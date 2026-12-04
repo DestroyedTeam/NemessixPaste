@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.image
 
 import androidx.compose.ui.unit.IntSize
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.noOptionParent
 import com.drew.imaging.ImageMetadataReader
@@ -128,11 +129,19 @@ object DesktopImageHandler : ImageHandler<BufferedImage> {
             ImageIO.read(byteReadChannel.toInputStream())
         }.getOrNull()
 
-    override suspend fun readSize(imagePath: Path): IntSize? =
-        runCatching {
+    override suspend fun readSize(imagePath: Path): IntSize? {
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge.probeImageFile(imagePath.toString()).getOrNull()?.let { probed ->
+                if (probed.width > 0 && probed.height > 0) {
+                    return IntSize(probed.width, probed.height)
+                }
+            }
+        }
+        return runCatching {
             val metadata = ImageMetadataReader.readMetadata(imagePath.toFile())
             extractors.firstNotNullOfOrNull { extractor -> extractor(metadata) }
         }.getOrNull()
+    }
 
     private inline fun <reified T : Directory> Metadata.dir(block: (T) -> IntSize?): IntSize? =
         runCatching {

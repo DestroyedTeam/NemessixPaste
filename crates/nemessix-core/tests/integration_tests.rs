@@ -843,3 +843,135 @@ fn bigbang_100kb_mixed_text_stress_is_fast_and_offset_exact() {
     assert!(fts.contains("camelCaseIdentifier"));
     assert!(fts.contains("https://github.com/DestroyedTeam/NemessixPaste/pull/29?ref=main&ok=1"));
 }
+
+#[test]
+fn ffi_v2_raw_byte_and_media_hash_exports_round_trip_and_guard_nulls() {
+    use nemessix_core::ffi::*;
+    use std::ffi::{CStr, CString};
+
+    unsafe fn take_json(ptr: *mut std::os::raw::c_char) -> serde_json::Value {
+        assert!(!ptr.is_null(), "FFI response pointer must never be null");
+        let s = CStr::from_ptr(ptr).to_str().unwrap().to_string();
+        nemessix_core_free_string(ptr);
+        serde_json::from_str(&s).expect("valid JSON envelope")
+    }
+
+    unsafe {
+        // 1. Null-pointer safety with non-zero length returns ok=false without crashing
+        let err_env = take_json(nemessix_core_analyze_rtf_bytes(std::ptr::null(), 10, std::ptr::null()));
+        assert_eq!(err_env["ok"], false);
+
+        // 2. Streaming RTF raw-byte FFI with fused Big Bang + background color + pict
+        let hex_png: String = TINY_PNG.iter().map(|b| format!("{:02x}", b)).collect();
+        let rtf = format!(
+            "{{\\rtf1\\ansi{{\\colortbl;\\red240\\green245\\blue250;}}\\cb1 Hello \\u20320?\\u22909? {{\\pict\\pngblip {hex_png}}}}}"
+        );
+        let opts = CString::new(r#"{"includePictures":true,"includeBackgroundColor":true,"bigBangMaxChars":256}"#).unwrap();
+        let rtf_env = take_json(nemessix_core_analyze_rtf_bytes(
+            rtf.as_ptr(),
+            rtf.len() as u64,
+            opts.as_ptr(),
+        ));
+        assert_eq!(rtf_env["ok"], true);
+        assert!(rtf_env["data"]["plainText"].as_str().unwrap().contains("你好"));
+        assert_eq!(rtf_env["data"]["pictures"].as_array().unwrap().len(), 1);
+        assert_eq!(rtf_env["data"]["backgroundArgb"].as_i64(), Some(0xFFF0_F5FAu32 as i32 as i64));
+        assert!(rtf_env["data"]["bigBang"]["tokens"].as_array().unwrap().len() >= 2);
+
+        // 3. Flat-RTFD raw-byte fused analysis FFI
+        let rtfd = write_flat_rtfd(
+            "{\\rtf1\\ansi Fused RTFD \\u27979?\\u35797?}",
+            &[("pic.png", TINY_PNG)],
+        );
+        let rtfd_opts = CString::new(r#"{"bigBangMaxChars":256}"#).unwrap();
+        let rtfd_env = take_json(nemessix_core_analyze_flat_rtfd_bytes(
+            rtfd.as_ptr(),
+            rtfd.len() as u64,
+            rtfd_opts.as_ptr(),
+        ));
+        assert_eq!(rtfd_env["ok"], true);
+        assert!(rtfd_env["data"]["plainText"].as_str().unwrap().contains("测试"));
+        assert_eq!(rtfd_env["data"]["attachments"].as_array().unwrap().len(), 1);
+        assert!(rtfd_env["data"]["bigBang"].is_object());
+
+        // 4. HTML streaming analysis + sanitize + charset decode FFI
+        let html = r#"<html><body style="background-color:#112233;"><p style="text-indent:2em;color:red;">Hello&nbsp;Rust</p></body></html>"#;
+        let html_opts = CString::new(r#"{"maxPlainChars":64,"includeBackgroundColor":true,"bigBangMaxChars":64}"#).unwrap();
+        let html_env = take_json(nemessix_core_analyze_html_bytes(
+            html.as_ptr(),
+            html.len() as u64,
+            html_opts.as_ptr(),
+        ));
+        assert_eq!(html_env["ok"], true);
+        assert_eq!(html_env["data"]["plainText"].as_str(), Some("Hello\u{00a0}Rust"));
+        assert_eq!(html_env["data"]["backgroundArgb"].as_i64(), Some(0xFF11_2233u32 as i32 as i64));
+
+        let san_env = take_json(nemessix_core_sanitize_html_rich_text(html.as_ptr(), html.len() as u64));
+        assert_eq!(san_env["ok"], true);
+        assert!(!san_env["data"].as_str().unwrap().contains("text-indent"));
+
+        let dec_env = take_json(nemessix_core_decode_html_bytes(
+            html.as_ptr(),
+            html.len() as u64,
+            std::ptr::null(),
+        ));
+        assert_eq!(dec_env["ok"], true);
+        assert_eq!(dec_env["data"]["text"].as_str(), Some(html));
+
+        // 5. File hash, FileInfoTree, size limit, image probe, and thumbnail FFI
+        let tmp_dir = std::env::temp_dir().join(format!("nemessix_ffi_v2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let txt_path = tmp_dir.join("hello.txt");
+        std::fs::write(&txt_path, b"test").unwrap();
+
+        let txt_c = CString::new(txt_path.to_str().unwrap()).unwrap();
+        let hash_env = take_json(nemessix_core_hash_file(txt_c.as_ptr(), 0));
+        assert_eq!(hash_env["ok"], true);
+        assert_eq!(
+            hash_env["data"]["hash"].as_str(),
+            Some("2e9715792ae84f8c71471d75ace36b46")
+        );
+
+        let tree_req = CString::new(
+            serde_json::json!({ "path": tmp_dir.to_str().unwrap() }).to_string(),
+        )
+        .unwrap();
+        let tree_env = take_json(nemessix_core_build_file_info_tree(tree_req.as_ptr()));
+        assert_eq!(tree_env["ok"], true);
+        assert_eq!(tree_env["data"]["type"], "dir");
+        assert_eq!(tree_env["data"]["size"], 4);
+
+        let probe_env = take_json(nemessix_core_probe_image_bytes(
+            TINY_PNG.as_ptr(),
+            TINY_PNG.len() as u64,
+        ));
+        assert_eq!(probe_env["ok"], true);
+        assert_eq!(probe_env["data"]["width"], 1);
+        assert_eq!(probe_env["data"]["height"], 1);
+        assert_eq!(probe_env["data"]["format"], "png");
+
+        let png_path = tmp_dir.join("sample.png");
+        let thumb_path = tmp_dir.join("thumb.png");
+        let meta_path = tmp_dir.join("meta.properties");
+        std::fs::write(&png_path, TINY_PNG).unwrap();
+        let thumb_req = CString::new(
+            serde_json::json!({
+                "sourcePath": png_path.to_str().unwrap(),
+                "destPath": thumb_path.to_str().unwrap(),
+                "metaPath": meta_path.to_str().unwrap(),
+                "targetShortSide": 200
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let thumb_env = take_json(nemessix_core_generate_thumbnail(thumb_req.as_ptr()));
+        assert_eq!(thumb_env["ok"], true);
+        assert_eq!(thumb_env["data"]["thumbnailWidth"], 200);
+        assert_eq!(thumb_env["data"]["thumbnailHeight"], 200);
+        assert!(thumb_path.is_file());
+        assert!(std::fs::read_to_string(&meta_path).unwrap().contains("dimensions=1 x 1"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

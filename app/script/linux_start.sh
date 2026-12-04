@@ -18,6 +18,15 @@ if [ $# -ge 1 ]; then
     fi
 fi
 
+# Ensure JVM uses UTF-8 filename encoding (sun.jnu.encoding) even if launched under C/POSIX locale
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    ""|C|POSIX)
+        if locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+            export LANG=C.UTF-8
+        fi
+        ;;
+esac
+
 # Set the DISPLAY and replace this helper shell with the relaunched application
 export DISPLAY=$DISPLAY
 exec "$app_path" </dev/null

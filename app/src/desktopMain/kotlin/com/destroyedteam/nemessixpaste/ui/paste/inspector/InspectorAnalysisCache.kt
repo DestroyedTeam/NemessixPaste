@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui.paste.inspector
 
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowTab
+import com.destroyedteam.nemessixpaste.core.nativecore.BigBangResult
 import com.destroyedteam.nemessixpaste.core.nativecore.BigBangToken
 import com.destroyedteam.nemessixpaste.core.nativecore.ChipCategory
 import com.destroyedteam.nemessixpaste.core.nativecore.EntityKind
@@ -426,6 +427,40 @@ class BigBangTokenCache(
         return deferred.await()
     }
 
+    fun seedFromPrecomputed(
+        sourceText: String,
+        granularity: TokenGranularity = TokenGranularity.WORD,
+        subSplitIdentifiers: Boolean = false,
+        maxChars: Int = defaultCharLimit(granularity),
+        analyzedText: String,
+        rustResult: BigBangResult,
+    ) {
+        if (sourceText.isEmpty() || analyzedText.isEmpty()) return
+        val digestHex =
+            synchronized(lock) { findDigestByRefLocked(sourceText) }
+                ?: sha256PrefixHex(sourceText).also { computed ->
+                    synchronized(lock) {
+                        rememberDigestByRefLocked(sourceText, computed)
+                    }
+                }
+        val key = buildKeyWithDigest(digestHex, sourceText.length, granularity, subSplitIdentifiers, maxChars)
+        val tokens = rustResult.tokens
+        val entityGroups = buildEntityGroups(tokens, hidePunctuation = false)
+        val entityGroupsNoPunct = buildEntityGroups(tokens, hidePunctuation = true)
+        val analyzedCharCount = analyzedText.length.coerceAtMost(sourceText.length)
+        val snapshot =
+            BigBangTokenizedSnapshot(
+                analyzedText = analyzedText,
+                tokens = tokens,
+                entityGroups = entityGroups,
+                entityGroupsNoPunct = entityGroupsNoPunct,
+                analyzedCharCount = analyzedCharCount,
+                totalCharCount = sourceText.length,
+                isTruncated = analyzedCharCount < sourceText.length,
+            )
+        put(key, snapshot)
+    }
+
     private fun put(
         key: Key,
         snapshot: BigBangTokenizedSnapshot,
@@ -570,7 +605,29 @@ class InspectorAnalysisCache(
             inFlightCards.computeIfAbsent(key) {
                 schedulerScope.async(extractDispatcher) {
                     try {
-                        val snapshot = BubbleAutoPolicy.analyzeForBubble(pasteData, subItemExtractor)
+                        val analysis =
+                            BubbleAutoPolicy.analyzeForBubbleWithPrefetch(
+                                pasteData = pasteData,
+                                extractor = subItemExtractor,
+                                includeInitialBigBang = true,
+                            )
+                        val snapshot = analysis.snapshot
+                        val bigBangText = snapshot.bigBangText
+                        val prefetchedBigBang = analysis.prefetchedBigBang
+                        val prefetchedAnalyzedText = analysis.prefetchedBigBangAnalyzedText
+                        if (prefetchedBigBang != null &&
+                            prefetchedAnalyzedText != null &&
+                            !bigBangText.isNullOrBlank()
+                        ) {
+                            tokenCache.seedFromPrecomputed(
+                                sourceText = bigBangText,
+                                granularity = TokenGranularity.WORD,
+                                subSplitIdentifiers = false,
+                                maxChars = BigBangTokenCache.INITIAL_WORD_CHAR_LIMIT,
+                                analyzedText = prefetchedAnalyzedText,
+                                rustResult = prefetchedBigBang,
+                            )
+                        }
                         synchronized(cardLock) {
                             cardLru[key] = snapshot
                         }
