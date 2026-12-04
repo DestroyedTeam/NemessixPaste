@@ -624,6 +624,10 @@ class VNextComprehensiveExperienceTest {
                 edt { click(assertNotNull(findByTag(scene, "bigbang_paste_btn"))) }
                 assertEquals("849201 SF1234567890123", pastedText)
 
+                // Clear active selection explicitly before granularity/split toggles reset it automatically.
+                edt { click(assertNotNull(findByTag(scene, "bigbang_clear_btn"))) }
+                await(scene) { findByTag(scene, "bigbang_select_all_btn") != null }
+
                 // 4. Test granularity switch (Word -> Char) + subSplitIdentifiers + hidePunctuation
                 edt {
                     optionsRef.subSplitIdentifiers = true
@@ -640,7 +644,6 @@ class VNextComprehensiveExperienceTest {
                 }
                 edt {
                     optionsRef.granularity = TokenGranularity.WORD
-                    click(assertNotNull(findByTag(scene, "bigbang_clear_btn")))
                 }
 
                 // 5. Switch to SUB_ITEMS tab -> filter -> multi-select -> batch copy & save -> jump to BIG_BANG
