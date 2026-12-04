@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.utils
 
 import androidx.compose.ui.graphics.Color
+import com.destroyedteam.nemessixpaste.core.nativecore.HtmlAnalyzeOptions
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.utils.ColorParser.hslToColor
 import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.nodes.Element
@@ -23,6 +25,17 @@ object HtmlColorUtils {
     private val cssReaderSettings = CSSReaderSettings()
 
     fun getBackgroundColor(html: String): Color? {
+        if (NemessixCoreBridge.isAvailable) {
+            val rustResult =
+                NemessixCoreBridge.analyzeHtml(
+                    html = html,
+                    options = HtmlAnalyzeOptions(maxPlainChars = 0, includeBackgroundColor = true),
+                )
+            if (rustResult.isSuccess) {
+                return rustResult.getOrNull()?.backgroundArgb?.let { Color(it) }
+            }
+        }
+
         val document = Ksoup.parse(html)
         val body = document.body()
 

@@ -2,6 +2,8 @@ package com.destroyedteam.nemessixpaste.paste.plugin.type
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
+import com.destroyedteam.nemessixpaste.core.nativecore.RtfAnalyzeOptions
 import com.destroyedteam.nemessixpaste.paste.MacosNativeTransferable
 import com.destroyedteam.nemessixpaste.paste.PasteCollector
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
@@ -192,14 +194,30 @@ class DesktopRtfTypePlugin : RtfTypePlugin {
                 } else {
                     codecsUtils.base64Encode(rtfBytes)
                 }
-            val html = rtfUtils.rtfToHtml(rtf)
-            if (html == null) {
-                // Preview derivation must not decide whether the original clipboard payload is
-                // retained. A valid producer-specific RTF stream can exceed Swing's parser even
-                // though another application can paste it correctly.
-                logger.warn { "Failed to convert RTF to HTML for pasteId=$pasteId itemIndex=$itemIndex" }
-            }
-            val background = html?.let(HtmlColorUtils::getBackgroundColor) ?: Color.Transparent
+            val background =
+                if (NemessixCoreBridge.isAvailable) {
+                    NemessixCoreBridge
+                        .analyzeRtf(
+                            rtfBytes = rtfBytes,
+                            options =
+                                RtfAnalyzeOptions(
+                                    maxPlainChars = 0,
+                                    includeBackgroundColor = true,
+                                ),
+                        ).getOrNull()
+                        ?.backgroundArgb
+                        ?.let { Color(it) }
+                        ?: Color.Transparent
+                } else {
+                    val html = rtfUtils.rtfToHtml(rtf)
+                    if (html == null) {
+                        // Preview derivation must not decide whether the original clipboard payload is
+                        // retained. A valid producer-specific RTF stream can exceed Swing's parser even
+                        // though another application can paste it correctly.
+                        logger.warn { "Failed to convert RTF to HTML for pasteId=$pasteId itemIndex=$itemIndex" }
+                    }
+                    html?.let(HtmlColorUtils::getBackgroundColor) ?: Color.Transparent
+                }
             val update: (PasteItem) -> PasteItem = { pasteItem ->
                 createRtfPasteItem(
                     identifiers = pasteItem.identifiers,

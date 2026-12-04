@@ -13,5 +13,7 @@ pub mod bigbang;
 pub mod composite;
 pub mod extract;
 pub mod ffi;
+pub mod fs_hash;
+pub mod media;
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,5 +1,9 @@
 package com.destroyedteam.nemessixpaste.core.nativecore
 
+import com.destroyedteam.nemessixpaste.presist.FileInfoTree
+import com.destroyedteam.nemessixpaste.utils.DesktopFileUtils
+import com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
+import com.destroyedteam.nemessixpaste.utils.HtmlUtils
 import com.sun.jna.Pointer
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -8,7 +12,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonClassDiscriminator
-import java.util.Base64
 
 @Serializable
 enum class ChipCategory {
@@ -355,6 +358,117 @@ data class ProjectCompositeResponse(
 )
 
 @Serializable
+data class RtfAnalyzeOptions(
+    val maxPlainChars: Int? = null,
+    val includePictures: Boolean = false,
+    val includeBackgroundColor: Boolean = false,
+    val includeSearchTokens: Boolean = false,
+    val bigBangMaxChars: Int? = null,
+    val bigBangOptions: TokenizeOptions? = null,
+)
+
+@Serializable
+data class RtfAnalyzeResult(
+    val plainText: String = "",
+    val totalPlainChars: Int = 0,
+    val truncated: Boolean = false,
+    val backgroundArgb: Int? = null,
+    val pictures: List<RtfExtractedPicture> = emptyList(),
+    val searchTokens: String? = null,
+    val bigBang: BigBangResult? = null,
+    val bigBangAnalyzedText: String? = null,
+)
+
+@Serializable
+data class FlatRtfdAnalyzeResult(
+    val rtfText: String? = null,
+    val plainText: String = "",
+    val totalPlainChars: Int = 0,
+    val truncated: Boolean = false,
+    val backgroundArgb: Int? = null,
+    val attachments: List<RtfdAttachment> = emptyList(),
+    val skippedSymlinks: Int = 0,
+    val bigBang: BigBangResult? = null,
+    val bigBangAnalyzedText: String? = null,
+)
+
+@Serializable
+data class HtmlAnalyzeOptions(
+    val maxPlainChars: Int? = null,
+    val includeBackgroundColor: Boolean = false,
+    val includeAssets: Boolean = false,
+    val includeSearchTokens: Boolean = false,
+    val bigBangMaxChars: Int? = null,
+    val bigBangOptions: TokenizeOptions? = null,
+)
+
+@Serializable
+data class HtmlAnalyzeResult(
+    val plainText: String = "",
+    val totalPlainChars: Int = 0,
+    val truncated: Boolean = false,
+    val backgroundArgb: Int? = null,
+    val assets: List<HtmlExtractedAsset> = emptyList(),
+    val searchTokens: String? = null,
+    val bigBang: BigBangResult? = null,
+    val bigBangAnalyzedText: String? = null,
+)
+
+@Serializable
+data class DecodedHtmlResult(
+    val text: String,
+    val detectedCharset: String,
+    val source: String,
+)
+
+@Serializable
+data class FileHashResult(
+    val hash: String,
+    val sizeBytes: Long,
+)
+
+@Serializable
+data class ImageProbeResult(
+    val width: Int,
+    val height: Int,
+    val format: String,
+    val mimeType: String,
+    val fileSizeBytes: Long? = null,
+)
+
+@Serializable
+data class ThumbnailResult(
+    val originalWidth: Int,
+    val originalHeight: Int,
+    val thumbnailWidth: Int,
+    val thumbnailHeight: Int,
+    val fileSizeBytes: Long,
+)
+
+@Serializable
+private data class FileInfoTreeRequestPayload(
+    val path: String,
+    val emptyDirHashName: Boolean = true,
+    val emptyFileEmptyHash: Boolean = false,
+    val unreadableFallbackNameSize: Boolean = false,
+    val followSymlinks: Boolean = false,
+)
+
+@Serializable
+private data class TotalSizeRequestPayload(
+    val paths: List<String>,
+    val limit: Long,
+)
+
+@Serializable
+private data class ThumbnailRequestPayload(
+    val sourcePath: String,
+    val destPath: String,
+    val metaPath: String? = null,
+    val targetShortSide: Int = 200,
+)
+
+@Serializable
 private data class FfiEnvelope<T>(
     val ok: Boolean,
     val data: T? = null,
@@ -397,6 +511,42 @@ object NemessixCoreBridge {
 
     val isAvailable: Boolean
         get() = NemessixCoreApi.INSTANCE != null
+
+    init {
+        installSharedAccelerators()
+    }
+
+    /**
+     * Installs native Rust fast-paths into `shared` utilities (`DesktopRtfUtils`,
+     * `DesktopFileUtils`, `HtmlUtils`) when the native core library is loaded.
+     * Safe to invoke multiple times.
+     */
+    fun installSharedAccelerators() {
+        if (!isAvailable) return
+        DesktopRtfUtils.nativeTextExtractor = { bytes ->
+            analyzeRtf(bytes).getOrNull()?.plainText
+        }
+        DesktopFileUtils.nativeFileHasher = { path ->
+            hashFile(path, emptyReturnsEmpty = false).getOrNull()?.hash
+        }
+        DesktopFileUtils.nativeFileInfoTreeBuilder = { path ->
+            buildFileInfoTree(
+                path = path,
+                emptyDirHashName = true,
+                emptyFileEmptyHash = false,
+                followSymlinks = true,
+            ).getOrNull()
+        }
+        DesktopFileUtils.nativeTotalSizeWithLimit = { paths, limit ->
+            calculateTotalSizeWithLimit(paths, limit).getOrNull()
+        }
+        HtmlUtils.nativePlainTextForPasteExtractor = { html ->
+            analyzeHtml(html).getOrNull()?.plainText
+        }
+        HtmlUtils.nativeRichTextSanitizer = { html ->
+            sanitizeHtmlRichText(html).getOrNull()
+        }
+    }
 
     private fun readAndFree(
         api: NemessixCoreApi,
@@ -463,7 +613,27 @@ object NemessixCoreBridge {
         }
 
     fun extractFlatRtfd(rtfdBytes: ByteArray): Result<RtfdExtractResult> =
-        extractFlatRtfdBase64(Base64.getEncoder().encodeToString(rtfdBytes))
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<RtfdExtractResult>(
+                readAndFree(api, api.nemessix_core_extract_flat_rtfd_bytes(rtfdBytes, rtfdBytes.size.toLong())),
+            ).getOrThrow()
+        }
+
+    fun analyzeFlatRtfd(
+        rtfdBytes: ByteArray,
+        options: RtfAnalyzeOptions = RtfAnalyzeOptions(),
+    ): Result<FlatRtfdAnalyzeResult> =
+        runCatching {
+            val api = requireApi()
+            val optsJson = json.encodeToString(options)
+            decodeEnvelope<FlatRtfdAnalyzeResult>(
+                readAndFree(
+                    api,
+                    api.nemessix_core_analyze_flat_rtfd_bytes(rtfdBytes, rtfdBytes.size.toLong(), optsJson),
+                ),
+            ).getOrThrow()
+        }
 
     fun extractFlatRtfdBase64(rtfdBase64: String): Result<RtfdExtractResult> =
         runCatching {
@@ -476,9 +646,20 @@ object NemessixCoreBridge {
     fun extractRtfPictures(rtfBytes: ByteArray): Result<List<RtfExtractedPicture>> =
         runCatching {
             val api = requireApi()
-            val b64 = Base64.getEncoder().encodeToString(rtfBytes)
             decodeEnvelope<List<RtfExtractedPicture>>(
-                readAndFree(api, api.nemessix_core_extract_rtf_picts_base64(b64)),
+                readAndFree(api, api.nemessix_core_extract_rtf_picts_bytes(rtfBytes, rtfBytes.size.toLong())),
+            ).getOrThrow()
+        }
+
+    fun analyzeRtf(
+        rtfBytes: ByteArray,
+        options: RtfAnalyzeOptions = RtfAnalyzeOptions(),
+    ): Result<RtfAnalyzeResult> =
+        runCatching {
+            val api = requireApi()
+            val optsJson = json.encodeToString(options)
+            decodeEnvelope<RtfAnalyzeResult>(
+                readAndFree(api, api.nemessix_core_analyze_rtf_bytes(rtfBytes, rtfBytes.size.toLong(), optsJson)),
             ).getOrThrow()
         }
 
@@ -487,6 +668,124 @@ object NemessixCoreBridge {
             val api = requireApi()
             decodeEnvelope<List<HtmlExtractedAsset>>(
                 readAndFree(api, api.nemessix_core_extract_html_assets(html)),
+            ).getOrThrow()
+        }
+
+    fun decodeHtmlBytes(
+        bytes: ByteArray,
+        knownCharset: String? = null,
+    ): Result<DecodedHtmlResult> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<DecodedHtmlResult>(
+                readAndFree(api, api.nemessix_core_decode_html_bytes(bytes, bytes.size.toLong(), knownCharset)),
+            ).getOrThrow()
+        }
+
+    fun analyzeHtml(
+        html: String,
+        options: HtmlAnalyzeOptions = HtmlAnalyzeOptions(),
+    ): Result<HtmlAnalyzeResult> =
+        runCatching {
+            val api = requireApi()
+            val bytes = html.encodeToByteArray()
+            val optsJson = json.encodeToString(options)
+            decodeEnvelope<HtmlAnalyzeResult>(
+                readAndFree(api, api.nemessix_core_analyze_html_bytes(bytes, bytes.size.toLong(), optsJson)),
+            ).getOrThrow()
+        }
+
+    fun sanitizeHtmlRichText(html: String): Result<String> =
+        runCatching {
+            val api = requireApi()
+            val bytes = html.encodeToByteArray()
+            decodeEnvelope<String>(
+                readAndFree(api, api.nemessix_core_sanitize_html_rich_text(bytes, bytes.size.toLong())),
+            ).getOrThrow()
+        }
+
+    fun hashFile(
+        path: String,
+        emptyReturnsEmpty: Boolean = false,
+    ): Result<FileHashResult> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<FileHashResult>(
+                readAndFree(api, api.nemessix_core_hash_file(path, if (emptyReturnsEmpty) 1 else 0)),
+            ).getOrThrow()
+        }
+
+    fun buildFileInfoTree(
+        path: String,
+        emptyDirHashName: Boolean = true,
+        emptyFileEmptyHash: Boolean = false,
+        unreadableFallbackNameSize: Boolean = false,
+        followSymlinks: Boolean = false,
+    ): Result<FileInfoTree> =
+        runCatching {
+            val api = requireApi()
+            val req =
+                json.encodeToString(
+                    FileInfoTreeRequestPayload(
+                        path = path,
+                        emptyDirHashName = emptyDirHashName,
+                        emptyFileEmptyHash = emptyFileEmptyHash,
+                        unreadableFallbackNameSize = unreadableFallbackNameSize,
+                        followSymlinks = followSymlinks,
+                    ),
+                )
+            decodeEnvelope<FileInfoTree>(
+                readAndFree(api, api.nemessix_core_build_file_info_tree(req)),
+            ).getOrThrow()
+        }
+
+    fun calculateTotalSizeWithLimit(
+        paths: List<String>,
+        limit: Long,
+    ): Result<Long> =
+        runCatching {
+            val api = requireApi()
+            val req = json.encodeToString(TotalSizeRequestPayload(paths = paths, limit = limit))
+            decodeEnvelope<Long>(
+                readAndFree(api, api.nemessix_core_calculate_total_size_with_limit(req)),
+            ).getOrThrow()
+        }
+
+    fun probeImageFile(path: String): Result<ImageProbeResult> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<ImageProbeResult>(
+                readAndFree(api, api.nemessix_core_probe_image_file(path)),
+            ).getOrThrow()
+        }
+
+    fun probeImageBytes(bytes: ByteArray): Result<ImageProbeResult> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<ImageProbeResult>(
+                readAndFree(api, api.nemessix_core_probe_image_bytes(bytes, bytes.size.toLong())),
+            ).getOrThrow()
+        }
+
+    fun generateThumbnail(
+        sourcePath: String,
+        destPath: String,
+        metaPath: String? = null,
+        targetShortSide: Int = 200,
+    ): Result<ThumbnailResult> =
+        runCatching {
+            val api = requireApi()
+            val req =
+                json.encodeToString(
+                    ThumbnailRequestPayload(
+                        sourcePath = sourcePath,
+                        destPath = destPath,
+                        metaPath = metaPath,
+                        targetShortSide = targetShortSide,
+                    ),
+                )
+            decodeEnvelope<ThumbnailResult>(
+                readAndFree(api, api.nemessix_core_generate_thumbnail(req)),
             ).getOrThrow()
         }
 
@@ -504,8 +803,7 @@ object NemessixCoreBridge {
     fun parseImRichEdit(rawBytes: ByteArray): Result<ImRichDocument> =
         runCatching {
             val api = requireApi()
-            val b64 = Base64.getEncoder().encodeToString(rawBytes)
-            val raw = readAndFree(api, api.nemessix_core_parse_im_richedit_base64(b64))
+            val raw = readAndFree(api, api.nemessix_core_parse_im_richedit_bytes(rawBytes, rawBytes.size.toLong()))
             decodeEnvelope<ImRichDocument>(raw).getOrThrow()
         }
 

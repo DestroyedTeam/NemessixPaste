@@ -1,7 +1,7 @@
 package com.destroyedteam.nemessixpaste.paste
 
 import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
-import com.ibm.icu.text.BreakIterator
+import java.text.BreakIterator
 import java.util.Locale
 
 class DesktopSearchContentService : SearchContentService {

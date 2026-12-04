@@ -7,12 +7,23 @@ import com.fleeksoft.ksoup.nodes.Node
 import com.fleeksoft.ksoup.nodes.TextNode
 import com.fleeksoft.ksoup.safety.Safelist
 import com.fleeksoft.ksoup.select.NodeVisitor
+import kotlin.concurrent.Volatile
 
 fun getHtmlUtils(): HtmlUtils = HtmlUtils
 
 object HtmlUtils {
 
     private val codecsUtils = getCodecsUtils()
+
+    /**
+     * Optional native streaming HTML accelerators registered by desktop `app` (`nemessix-core`).
+     * Falls back seamlessly to Ksoup on JS/Native targets or when the native library is absent.
+     */
+    @Volatile
+    var nativePlainTextForPasteExtractor: ((String) -> String?)? = null
+
+    @Volatile
+    var nativeRichTextSanitizer: ((String) -> String?)? = null
 
     private const val PREVIEW_MAX_LINES = 20
     private const val PREVIEW_CHARS_PER_LINE = 80
@@ -80,6 +91,7 @@ object HtmlUtils {
      * HTML, executes scripts or fetches linked resources. Kept separate from search/preview text.
      */
     fun getPlainTextForPaste(html: String): String {
+        nativePlainTextForPasteExtractor?.invoke(html)?.let { return it }
         val body = Ksoup.parse(html).body()
         body.select("script, style, noscript, template, [hidden]").remove()
         return buildString {
@@ -149,6 +161,7 @@ object HtmlUtils {
      */
     fun sanitizeForRichText(html: String): String {
         if (!html.contains("text-indent", ignoreCase = true)) return html
+        nativeRichTextSanitizer?.invoke(html)?.let { return it }
         return runCatching {
             val doc = Ksoup.parse(html)
             doc.select("[style]").forEach { el ->

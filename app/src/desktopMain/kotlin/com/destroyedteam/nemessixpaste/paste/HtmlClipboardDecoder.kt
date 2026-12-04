@@ -1,8 +1,10 @@
 package com.destroyedteam.nemessixpaste.paste
 
-import com.ibm.icu.text.CharsetDetector
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.IllegalCharsetNameException
 import java.nio.charset.UnsupportedCharsetException
 
@@ -14,7 +16,7 @@ import java.nio.charset.UnsupportedCharsetException
  *  1. A leading byte-order mark (UTF-8 / UTF-16 / UTF-32).
  *  2. An in-document declaration: `<meta charset>`, the `charset=` of a
  *     `<meta http-equiv="Content-Type">`, or an XML `encoding="…"` prolog.
- *  3. ICU4J's statistical [CharsetDetector].
+ *  3. Rust `nemessix-core` statistical charset detection (when native library is loaded).
  *  4. UTF-8 as a last resort (modern desktop Linux is UTF-8 throughout).
  *
  * This is the counterpart to reading the X11 selection bytes directly: it makes
@@ -47,7 +49,7 @@ object HtmlClipboardDecoder {
      *  3. [knownCharset], when supplied — the charset named by the X11 target we
      *     requested (e.g. `text/html;charset=UTF-16`) — unless the label is
      *     implausible for the bytes (see [isPlausibleLabel]).
-     *  4. ICU4J's statistical detection.
+     *  4. Rust `nemessix-core` statistical detection (when native library is loaded).
      *  5. UTF-8 as a last resort.
      *
      * The in-document declaration deliberately outranks [knownCharset]: AWT / JBR
@@ -67,6 +69,18 @@ object HtmlClipboardDecoder {
             )}"
         }
 
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge
+                .decodeHtmlBytes(bytes = bytes, knownCharset = knownCharset?.name())
+                .getOrNull()
+                ?.let { decoded ->
+                    logger.info {
+                        "Decoding clipboard html via nemessix-core (${decoded.source}) as ${decoded.detectedCharset}"
+                    }
+                    return decoded.text
+                }
+        }
+
         detectByBom(bytes)?.let { (charset, bomLength) ->
             logger.info { "Decoding clipboard html via BOM as ${charset.name()}" }
             return String(bytes, bomLength, bytes.size - bomLength, charset)
@@ -83,17 +97,44 @@ object HtmlClipboardDecoder {
                 return String(bytes, knownCharset)
             }
             logger.info {
-                "Known charset ${knownCharset.name()} is implausible for these bytes; falling back to detection"
+                "Known charset ${knownCharset.name()} is implausible for these bytes; falling back to heuristic decode"
             }
         }
 
-        detectByContent(bytes)?.let { charset ->
-            logger.info { "Decoding clipboard html as detected charset ${charset.name()}" }
-            return String(bytes, charset)
+        decodeBestEffortFallback(bytes)?.let { (charset, decoded) ->
+            logger.info { "Decoding clipboard html via JVM fallback as ${charset.name()}" }
+            return decoded
         }
 
         logger.info { "Decoding clipboard html via UTF-8 fallback" }
         return String(bytes, Charsets.UTF_8)
+    }
+
+    private fun decodeBestEffortFallback(bytes: ByteArray): Pair<Charset, String>? {
+        val candidates =
+            listOfNotNull(
+                Charsets.UTF_8,
+                toCharsetOrNull("GB18030"),
+                toCharsetOrNull("Big5"),
+                toCharsetOrNull("Shift_JIS"),
+                toCharsetOrNull("EUC-KR"),
+                toCharsetOrNull("windows-1252"),
+            )
+        for (charset in candidates) {
+            val decoded =
+                runCatching {
+                    charset
+                        .newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT)
+                        .decode(ByteBuffer.wrap(bytes))
+                        .toString()
+                }.getOrNull()
+            if (decoded != null) {
+                return charset to decoded
+            }
+        }
+        return null
     }
 
     // Hex of the first bytes, for diagnosing the real encoding (BOM, UTF-16
@@ -151,13 +192,6 @@ object HtmlClipboardDecoder {
                 ?: META_CHARSET.find(head)?.groupValues?.get(1)
         return name?.let { toCharsetOrNull(it) }
     }
-
-    private fun detectByContent(bytes: ByteArray): Charset? =
-        runCatching {
-            val detector = CharsetDetector()
-            detector.setText(bytes)
-            detector.detect()?.name?.let { toCharsetOrNull(it) }
-        }.getOrNull()
 
     private fun toCharsetOrNull(name: String): Charset? =
         try {

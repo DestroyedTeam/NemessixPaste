@@ -11,8 +11,11 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::catch_unwind;
 
+use std::path::Path;
+
 use crate::bigbang::{
-    build_search_tokens, rejoin_tokens, tokenize_big_bang, BigBangToken, RejoinMode, TokenizeOptions,
+    build_search_tokens, rejoin_tokens, tokenize_big_bang, BigBangResult, BigBangToken, RejoinMode,
+    TokenizeOptions,
 };
 use crate::composite::im_xml::{emit_im_richedit_xml, parse_im_richedit_bytes, ImRichDocument};
 use crate::composite::paste_profile::{plan_paste, PastePlanRequest};
@@ -20,10 +23,22 @@ use crate::composite::{
     project_flat_rtfd, project_html_inline, project_markdown, project_plain_text,
     project_rtf_with_pict, CompositeDocument,
 };
-use crate::extract::flat_rtfd::parse_flat_rtfd;
+use crate::extract::charset::decode_html_bytes;
+use crate::extract::flat_rtfd::{parse_flat_rtfd, RtfdAttachment};
 use crate::extract::html_assets::{extract_html_assets, rewrite_html_for_web_inline};
+use crate::extract::html_stream::{
+    analyze_html, sanitize_html_for_rich_text, HtmlAnalyzeOptions,
+};
 use crate::extract::rtf_pict::extract_rtf_pictures;
+use crate::extract::rtf_stream::{analyze_rtf, RtfAnalyzeOptions};
+use crate::fs_hash::{
+    build_file_info_tree, calculate_total_size_with_limit, hash_file_streaming,
+    FileInfoTreeRequest, TotalSizeRequest,
+};
+use crate::media::{generate_thumbnail, probe_image_bytes, probe_image_file, ThumbnailRequest};
 use crate::CORE_VERSION;
+
+const MAX_FFI_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct FfiEnvelope<T: Serialize> {
@@ -76,6 +91,31 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
         .to_str()
         .map(str::to_string)
         .map_err(|e| format!("invalid UTF-8 input: {e}"))
+}
+
+unsafe fn read_optional_c_str(ptr: *const c_char) -> Result<Option<String>, String> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    let s = read_c_str(ptr)?;
+    if s.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(s))
+    }
+}
+
+unsafe fn read_byte_slice<'a>(ptr: *const u8, len: u64) -> Result<&'a [u8], String> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err("null byte buffer pointer".into());
+    }
+    if len > MAX_FFI_INPUT_BYTES {
+        return Err(format!("byte buffer exceeds safety cap: {len}"));
+    }
+    Ok(std::slice::from_raw_parts(ptr, len as usize))
 }
 
 fn ffi_guard<F: FnOnce() -> *mut c_char + std::panic::UnwindSafe>(f: F) -> *mut c_char {
@@ -381,5 +421,313 @@ pub unsafe extern "C" fn nemessix_core_project_composite(req_json: *const c_char
             rtf_pict,
             flat_rtfd_base64,
         })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Raw-byte pointer FFI & P0/P1 fused analysis / hash / media exports
+// ---------------------------------------------------------------------------
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_extract_flat_rtfd_bytes(
+    ptr: *const u8,
+    len: u64,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        match parse_flat_rtfd(bytes) {
+            Ok(res) => json_ok(res),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FlatRtfdAnalyzeResult {
+    rtf_text: Option<String>,
+    plain_text: String,
+    total_plain_chars: usize,
+    truncated: bool,
+    background_argb: Option<i32>,
+    attachments: Vec<RtfdAttachment>,
+    skipped_symlinks: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    big_bang: Option<BigBangResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    big_bang_analyzed_text: Option<String>,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_analyze_flat_rtfd_bytes(
+    ptr: *const u8,
+    len: u64,
+    opts_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        let opts: RtfAnalyzeOptions = match read_optional_c_str(opts_json) {
+            Ok(Some(raw)) => match serde_json::from_str(&raw) {
+                Ok(o) => o,
+                Err(e) => return json_err(format!("invalid flat-rtfd analyze options JSON: {e}")),
+            },
+            Ok(None) => RtfAnalyzeOptions::default(),
+            Err(e) => return json_err(e),
+        };
+
+        let extracted = match parse_flat_rtfd(bytes) {
+            Ok(res) => res,
+            Err(e) => return json_err(e),
+        };
+
+        if let Some(ref rtf_text) = extracted.rtf_text {
+            let mut rtf_opts = opts;
+            rtf_opts.include_pictures = false;
+            let analyzed = analyze_rtf(rtf_text.as_bytes(), &rtf_opts);
+            json_ok(FlatRtfdAnalyzeResult {
+                rtf_text: extracted.rtf_text,
+                plain_text: analyzed.plain_text,
+                total_plain_chars: analyzed.total_plain_chars,
+                truncated: analyzed.truncated,
+                background_argb: analyzed.background_argb,
+                attachments: extracted.attachments,
+                skipped_symlinks: extracted.skipped_symlinks,
+                big_bang: analyzed.big_bang,
+                big_bang_analyzed_text: analyzed.big_bang_analyzed_text,
+            })
+        } else {
+            json_ok(FlatRtfdAnalyzeResult {
+                rtf_text: None,
+                plain_text: String::new(),
+                total_plain_chars: 0,
+                truncated: false,
+                background_argb: None,
+                attachments: extracted.attachments,
+                skipped_symlinks: extracted.skipped_symlinks,
+                big_bang: None,
+                big_bang_analyzed_text: None,
+            })
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_extract_rtf_picts_bytes(
+    ptr: *const u8,
+    len: u64,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        json_ok(extract_rtf_pictures(bytes))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_analyze_rtf_bytes(
+    ptr: *const u8,
+    len: u64,
+    opts_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        let opts: RtfAnalyzeOptions = match read_optional_c_str(opts_json) {
+            Ok(Some(raw)) => match serde_json::from_str(&raw) {
+                Ok(o) => o,
+                Err(e) => return json_err(format!("invalid rtf analyze options JSON: {e}")),
+            },
+            Ok(None) => RtfAnalyzeOptions::default(),
+            Err(e) => return json_err(e),
+        };
+        json_ok(analyze_rtf(bytes, &opts))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_parse_im_richedit_bytes(
+    ptr: *const u8,
+    len: u64,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        match parse_im_richedit_bytes(bytes) {
+            Ok(doc) => json_ok(doc),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_decode_html_bytes(
+    ptr: *const u8,
+    len: u64,
+    known_charset: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        let known = match read_optional_c_str(known_charset) {
+            Ok(k) => k,
+            Err(e) => return json_err(e),
+        };
+        json_ok(decode_html_bytes(bytes, known.as_deref()))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_analyze_html_bytes(
+    ptr: *const u8,
+    len: u64,
+    opts_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        let opts: HtmlAnalyzeOptions = match read_optional_c_str(opts_json) {
+            Ok(Some(raw)) => match serde_json::from_str(&raw) {
+                Ok(o) => o,
+                Err(e) => return json_err(format!("invalid html analyze options JSON: {e}")),
+            },
+            Ok(None) => HtmlAnalyzeOptions::default(),
+            Err(e) => return json_err(e),
+        };
+        let html = String::from_utf8_lossy(bytes);
+        json_ok(analyze_html(&html, &opts))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_sanitize_html_rich_text(
+    ptr: *const u8,
+    len: u64,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        let html = String::from_utf8_lossy(bytes);
+        json_ok(sanitize_html_for_rich_text(&html))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_hash_file(
+    path_ptr: *const c_char,
+    empty_returns_empty: u8,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let path_str = match read_c_str(path_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        match hash_file_streaming(Path::new(&path_str), empty_returns_empty != 0) {
+            Ok(res) => json_ok(res),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_build_file_info_tree(
+    req_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let raw = match read_c_str(req_json) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let req: FileInfoTreeRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(format!("invalid file info tree request JSON: {e}")),
+        };
+        match build_file_info_tree(&req) {
+            Ok(tree) => json_ok(tree),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_calculate_total_size_with_limit(
+    req_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let raw = match read_c_str(req_json) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let req: TotalSizeRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(format!("invalid total size request JSON: {e}")),
+        };
+        json_ok(calculate_total_size_with_limit(&req))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_probe_image_file(path_ptr: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        let path_str = match read_c_str(path_ptr) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        match probe_image_file(Path::new(&path_str)) {
+            Ok(res) => json_ok(res),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_probe_image_bytes(
+    ptr: *const u8,
+    len: u64,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let bytes = match read_byte_slice(ptr, len) {
+            Ok(b) => b,
+            Err(e) => return json_err(e),
+        };
+        match probe_image_bytes(bytes) {
+            Ok(res) => json_ok(res),
+            Err(e) => json_err(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_generate_thumbnail(req_json: *const c_char) -> *mut c_char {
+    ffi_guard(|| {
+        let raw = match read_c_str(req_json) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let req: ThumbnailRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => return json_err(format!("invalid thumbnail request JSON: {e}")),
+        };
+        match generate_thumbnail(&req) {
+            Ok(res) => json_ok(res),
+            Err(e) => json_err(e),
+        }
     })
 }

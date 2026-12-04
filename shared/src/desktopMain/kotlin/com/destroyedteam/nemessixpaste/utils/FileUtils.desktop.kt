@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.utils
 
+import com.destroyedteam.nemessixpaste.presist.FileInfoTree
 import com.destroyedteam.nemessixpaste.presist.FilesChunk
 import io.ktor.utils.io.*
 import kotlinx.coroutines.currentCoroutineContext
@@ -16,6 +17,39 @@ object DesktopFileUtils : FileUtils {
     override val fileSystem: FileSystem = FileSystem.SYSTEM
 
     override val fileBufferSize: Int = 8192 * 10
+
+    /**
+     * Optional native Rust accelerators registered by `app` (`nemessix-core`).
+     * Keeping these hooks behind `@Volatile` keeps `shared` free of JNA dependencies
+     * while letting desktop hashing and directory traversal run with zero JVM heap churn.
+     */
+    @Volatile
+    var nativeFileHasher: ((String) -> String?)? = null
+
+    @Volatile
+    var nativeFileInfoTreeBuilder: ((String) -> FileInfoTree?)? = null
+
+    @Volatile
+    var nativeTotalSizeWithLimit: ((List<String>, Long) -> Long?)? = null
+
+    override fun getFileHash(path: Path): String {
+        nativeFileHasher?.invoke(path.toString())?.let { return it }
+        return super.getFileHash(path)
+    }
+
+    override fun getFileInfoTree(path: Path): FileInfoTree {
+        nativeFileInfoTreeBuilder?.invoke(path.toString())?.let { return it }
+        return super.getFileInfoTree(path)
+    }
+
+    override fun calculateTotalSizeWithLimit(
+        paths: List<Path>,
+        limit: Long,
+    ): Long {
+        if (paths.isEmpty()) return 0L
+        nativeTotalSizeWithLimit?.invoke(paths.map { it.toString() }, limit)?.let { return it }
+        return super.calculateTotalSizeWithLimit(paths, limit)
+    }
 
     override fun createEmptyPasteFile(
         path: Path,

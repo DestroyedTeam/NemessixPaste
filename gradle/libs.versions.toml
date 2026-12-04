@@ -15,7 +15,6 @@ foojay-resolver = "1.0.0"
 hikaricp = "7.1.0"
 hot-reload = "1.2.0"
 icons-material-symbols = "2.2.1"
-icu4j = "78.3"
 imageio = "3.14.0"
 jmdns = "3.6.3"
 jna = "5.19.1"
@@ -78,7 +77,6 @@ filekit = { module = "io.github.vinceglb:filekit-dialogs", version.ref = "fileki
 hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
 icons-material-symbols-rounded = { module = "com.composables:icons-material-symbols-rounded-cmp", version.ref = "icons-material-symbols" }
 icons-material-symbols-rounded-filled = { module = "com.composables:icons-material-symbols-rounded-filled-cmp", version.ref = "icons-material-symbols" }
-icu4j = { module = "com.ibm.icu:icu4j", version.ref = "icu4j" }
 imageio-core = { module = "com.twelvemonkeys.imageio:imageio-core", version.ref = "imageio" }
 imageio-jpeg = { module = "com.twelvemonkeys.imageio:imageio-jpeg", version.ref = "imageio" }
 jmdns = { module = "org.jmdns:jmdns", version.ref = "jmdns" }

@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.image
 
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.info.PasteInfos.DIMENSIONS
 import com.destroyedteam.nemessixpaste.info.PasteInfos.SIZE
 import com.destroyedteam.nemessixpaste.info.createPasteInfoWithoutConverter
@@ -73,6 +74,23 @@ class DesktopThumbnailLoader(
         value: PasteFileCoordinate,
         result: Path,
     ) {
+        if (NemessixCoreBridge.isAvailable) {
+            val metaPath = getOriginMetaPath(value)
+            val rustResult =
+                NemessixCoreBridge.generateThumbnail(
+                    sourcePath = value.filePath.toString(),
+                    destPath = result.toString(),
+                    metaPath = metaPath.toString(),
+                    targetShortSide = thumbnailSize,
+                )
+            if (rustResult.isSuccess) {
+                return
+            }
+            logger.debug(rustResult.exceptionOrNull()) {
+                "Rust thumbnailer fell back to Skia for ${value.filePath}"
+            }
+        }
+
         // Decode the image from the file path
         val bytes = value.filePath.toNioPath().readBytes()
         val fileSize = bytes.size

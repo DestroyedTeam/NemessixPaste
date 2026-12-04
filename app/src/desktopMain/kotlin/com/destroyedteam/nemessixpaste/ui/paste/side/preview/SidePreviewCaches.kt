@@ -1,12 +1,18 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side.preview
 
 import androidx.compose.ui.unit.IntSize
+import com.destroyedteam.nemessixpaste.core.nativecore.HtmlAnalyzeOptions
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
+import com.destroyedteam.nemessixpaste.core.nativecore.RtfAnalyzeOptions
 import com.destroyedteam.nemessixpaste.image.ImageHandler
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteType
+import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.HtmlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
+import com.destroyedteam.nemessixpaste.paste.item.RtfPasteItem
+import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.destroyedteam.nemessixpaste.utils.FileUtils
 import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
@@ -167,6 +173,55 @@ internal object SidePreviewCaches {
                     // The search reader returns sanitized HTML, with entities still encoded.
                     // BasicText needs actual text nodes instead. Keep this conversion inside
                     // the bounded IO preview cache; never replace the stored HTML payload.
+                    if (NemessixCoreBridge.isAvailable) {
+                        when (pasteItem) {
+                            is HtmlPasteItem -> {
+                                NemessixCoreBridge
+                                    .analyzeHtml(
+                                        html = pasteItem.html,
+                                        options = HtmlAnalyzeOptions(maxPlainChars = RICH_PREVIEW_TEXT_LIMIT),
+                                    ).getOrNull()
+                                    ?.let { analyzed ->
+                                        return@get RichTextPreview(
+                                            charCount = analyzed.totalPlainChars,
+                                            previewText = analyzed.plainText,
+                                        )
+                                    }
+                            }
+                            is RtfPasteItem -> {
+                                if (pasteItemReader is DefaultPasteItemReader) {
+                                    val options = RtfAnalyzeOptions(maxPlainChars = RICH_PREVIEW_TEXT_LIMIT)
+                                    val rtfdBytes = DesktopRtfTypePlugin.resolveRtfdBytes(pasteItem)
+                                    if (rtfdBytes != null) {
+                                        NemessixCoreBridge
+                                            .analyzeFlatRtfd(
+                                                rtfdBytes = rtfdBytes,
+                                                options = options,
+                                            ).getOrNull()
+                                            ?.let { analyzed ->
+                                                return@get RichTextPreview(
+                                                    charCount = analyzed.totalPlainChars,
+                                                    previewText = analyzed.plainText,
+                                                )
+                                            }
+                                    } else {
+                                        NemessixCoreBridge
+                                            .analyzeRtf(
+                                                rtfBytes = DesktopRtfTypePlugin.resolveTransportBytes(pasteItem),
+                                                options = options,
+                                            ).getOrNull()
+                                            ?.let { analyzed ->
+                                                return@get RichTextPreview(
+                                                    charCount = analyzed.totalPlainChars,
+                                                    previewText = analyzed.plainText,
+                                                )
+                                            }
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
                     val text =
                         if (pasteItem is HtmlPasteItem) {
                             getHtmlUtils().getPlainTextForPaste(pasteItem.html)

@@ -4,6 +4,7 @@ import com.destroyedteam.nemessixpaste.app.AppEnv
 import com.destroyedteam.nemessixpaste.config.AppMetadataRepository
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.config.DevConfig
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.db.DesktopDriverFactory
 import com.destroyedteam.nemessixpaste.db.DriverFactory
 import com.destroyedteam.nemessixpaste.db.createDatabase
@@ -210,8 +211,10 @@ class DesktopModule(
             )
         }
 
-    fun initKoinApplication(): KoinApplication =
-        GlobalContext.startKoin {
+    fun initKoinApplication(): KoinApplication {
+        NemessixCoreBridge.installSharedAccelerators()
+        return GlobalContext.startKoin {
             modules(this@DesktopModule.modules())
         }
+    }
 }

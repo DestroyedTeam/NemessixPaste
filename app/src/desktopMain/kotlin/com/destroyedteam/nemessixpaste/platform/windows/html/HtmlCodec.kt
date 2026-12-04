@@ -6,7 +6,6 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.util.Locale
 
 internal enum class EHTMLReadMode {
     HTML_READ_ALL,
@@ -327,15 +326,14 @@ internal class HTMLCodec(
             // caller's HTML bytes entirely opaque: line-ending conversion, pretty-printing, or
             // trimming here changes code blocks and other whitespace-sensitive rich content.
             val htmlBytes = html.encodeToByteArray()
-            val upperHtml = html.uppercase(Locale.ROOT)
             var htmlPrefix = ""
             var htmlSuffix = ""
 
             // Extend a fragment to a full document without changing the fragment itself.
-            if (!upperHtml.contains("<HTML")) {
+            if (!html.contains("<HTML", ignoreCase = true)) {
                 htmlPrefix = "<HTML>"
                 htmlSuffix = "</HTML>"
-                if (!upperHtml.contains("<BODY")) {
+                if (!html.contains("<BODY", ignoreCase = true)) {
                     htmlPrefix += "<BODY>"
                     htmlSuffix = "</BODY>$htmlSuffix"
                 }
