@@ -26,6 +26,8 @@ jobs:
         run: python3 scripts/check-product-identity.py
       - name: Verify release isolation
         run: bash .github/scripts/check-fork-release-isolation.sh
+      - name: Verify Release PR automation contracts
+        run: python3 -m unittest discover -s scripts/tests -p 'test_release_pr.py' -v
 
   changes:
     runs-on: ubuntu-latest

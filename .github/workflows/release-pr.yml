@@ -1,0 +1,151 @@
+name: Release PR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump strategy (auto = patch in 0.x / minor on breaking)
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      target_version:
+        description: Optional explicit X.Y.Z target version (overrides bump)
+        required: false
+        default: ''
+
+# Maintains a single rolling Release PR (`release/next` -> `main`) summarizing
+# commits since the current stable `vX.Y.Z` tag. Day-to-day merges to `main`
+# continue publishing immutable `vX.Y.Z-preview.N` pre-releases via
+# `build-preview.yml`. Merging the Release PR into `main` bumps
+# `nemessixpaste-version.properties` with an empty `prerelease` so
+# `build-preview.yml` automatically builds, smoke-tests, tags `vX.Y.Z`, and
+# publishes the official `Latest` GitHub Release.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr-main
+  cancel-in-progress: true
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      PYTHONUTF8: "1"
+      GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Fetch remote tags and plan Release PR
+        id: plan
+        run: |
+          git fetch --tags origin
+          python scripts/release-pr.py plan \
+            --bump "${{ inputs.bump || 'auto' }}" \
+            --target-version "${{ inputs.target_version || '' }}"
+
+      - name: Report skip when release is pending or no releasable commits exist
+        if: steps.plan.outputs.should_open != 'true'
+        run: |
+          echo "Skipping Release PR update (reason=${{ steps.plan.outputs.reason }}, current_version=${{ steps.plan.outputs.current_version }})."
+
+      - name: Prepare rolling release branch and verify contracts
+        if: steps.plan.outputs.should_open == 'true'
+        id: prepare
+        env:
+          COMMIT_MESSAGE: ${{ steps.plan.outputs.commit_message }}
+        run: |
+          git checkout -B release/next origin/main
+          python scripts/release-pr.py prepare \
+            --bump "${{ inputs.bump || 'auto' }}" \
+            --target-version "${{ inputs.target_version || '' }}" \
+            --pr-body-file /tmp/release-pr-body.md
+
+          python scripts/check-product-identity.py
+          bash .github/scripts/check-fork-release-isolation.sh
+          python -m unittest discover -s scripts/tests -p 'test_release_pr.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_preview_release.py' -v
+
+          git fetch origin release/next >/dev/null 2>&1 || true
+          needs_push="true"
+          if git rev-parse --verify refs/remotes/origin/release/next >/dev/null 2>&1; then
+            remote_parent="$(git rev-parse refs/remotes/origin/release/next^ 2>/dev/null || echo '')"
+            main_sha="$(git rev-parse refs/remotes/origin/main)"
+            if [ "$remote_parent" = "$main_sha" ] && git diff --quiet refs/remotes/origin/release/next --; then
+              needs_push="false"
+            fi
+          fi
+
+          if [ "$needs_push" = "true" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "$COMMIT_MESSAGE"
+            if git show-ref --verify --quiet refs/remotes/origin/release/next; then
+              git push --force-with-lease=refs/heads/release/next origin release/next
+            else
+              git push -u origin release/next
+            fi
+          else
+            echo "origin/release/next already matches the prepared release tree on origin/main; skipping push."
+          fi
+
+      - name: Create or update Release PR
+        if: steps.plan.outputs.should_open == 'true'
+        env:
+          PR_TITLE: ${{ steps.plan.outputs.pr_title }}
+        run: |
+          has_release_label="false"
+          if gh label list --search release --json name --jq '.[].name' | grep -qx 'release'; then
+            has_release_label="true"
+          fi
+
+          existing_pr="$(gh pr list --base main --head release/next --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            if [ "$has_release_label" = "true" ]; then
+              gh pr edit "$existing_pr" \
+                --title "$PR_TITLE" \
+                --body-file /tmp/release-pr-body.md \
+                --add-label release
+            else
+              gh pr edit "$existing_pr" \
+                --title "$PR_TITLE" \
+                --body-file /tmp/release-pr-body.md
+            fi
+            echo "Updated Release PR #${existing_pr}: ${PR_TITLE}"
+          else
+            if [ "$has_release_label" = "true" ]; then
+              gh pr create \
+                --base main \
+                --head release/next \
+                --title "$PR_TITLE" \
+                --body-file /tmp/release-pr-body.md \
+                --label release
+            else
+              gh pr create \
+                --base main \
+                --head release/next \
+                --title "$PR_TITLE" \
+                --body-file /tmp/release-pr-body.md
+            fi
+          fi
