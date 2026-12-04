@@ -6,7 +6,9 @@ cd "$ROOT"
 
 release_files=(
     .github/workflows/build-preview.yml
+    .github/workflows/release-pr.yml
     scripts/preview-package.py
+    scripts/release-pr.py
     .github/workflows/build-release.yml
     .github/workflows/publish-release.yml
     .github/workflows/msstore-publish.yml

@@ -18,8 +18,10 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-preview.yml'
+      - '.github/workflows/release-pr.yml'
       - 'scripts/preview-package.py'
       - 'scripts/preview-release.py'
+      - 'scripts/release-pr.py'
       - 'scripts/packaged-runtime-guard.py'
       - 'scripts/tests/test_packaged_runtime_guard.py'
       - 'scripts/macos-bundle-version.py'
@@ -29,6 +31,7 @@ on:
       - 'scripts/tests/test_linux_deb_finalize.py'
       - 'scripts/tests/test_preview_package.py'
       - 'scripts/tests/test_preview_release.py'
+      - 'scripts/tests/test_release_pr.py'
       - 'app/build.gradle.kts'
       - 'crates/**'
       - 'app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/path/**'
@@ -124,6 +127,7 @@ jobs:
           bash .github/scripts/check-fork-release-isolation.sh
           python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
           python -m unittest discover -s scripts/tests -p 'test_preview_release.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_release_pr.py' -v
           python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
           python -m unittest discover -s scripts/tests -p 'test_linux_deb_finalize.py' -v
           python -m unittest discover -s scripts/tests -p 'test_packaged_runtime_guard.py' -v
