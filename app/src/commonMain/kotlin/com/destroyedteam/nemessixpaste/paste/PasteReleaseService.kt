@@ -10,6 +10,8 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemProperties
 import com.destroyedteam.nemessixpaste.paste.item.PasteItemReader
+import com.destroyedteam.nemessixpaste.paste.item.PasteText
+import com.destroyedteam.nemessixpaste.paste.item.PasteUrl
 import com.destroyedteam.nemessixpaste.paste.item.bindItem
 import com.destroyedteam.nemessixpaste.paste.plugin.process.DiscardOversizedNonFilePlugin
 import com.destroyedteam.nemessixpaste.paste.plugin.process.PasteProcessPlugin
@@ -78,6 +80,56 @@ class PasteReleaseService(
         val LOCAL_ONLY_ECHO_WINDOW = 5.seconds
         private const val MAX_RECENT_SELF_WRITES = 16
         private const val MAX_RECENT_REMOTE_ARRIVALS = 64
+
+        // Matches a single-line file:// URI pointing into NemessixPaste's internal managed
+        // media/file store on Linux (.nemessixpaste), macOS (Application Support/NemessixPaste),
+        // or Windows (AppData/Local/NemessixPaste). Leaked when an older peer or clipboard
+        // manager strips LocalOnlyFlavor and turns text/uri-list into UTF8_STRING/URL text.
+        private val INTERNAL_MANAGED_MEDIA_URI_REGEX =
+            Regex(
+                pattern =
+                    """^file://.*/\.?nemessixpaste[^/]*/(?:images|files|videos)/[^/]+/\d{4}-\d{2}-\d{2}/\d+/[^/]+$""",
+                option = RegexOption.IGNORE_CASE,
+            )
+
+        internal fun isInternalManagedMediaFileUri(
+            raw: String,
+            localUserDataRoot: String? = null,
+        ): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) {
+                return false
+            }
+            if (!trimmed.startsWith("file://", ignoreCase = true)) {
+                return false
+            }
+            val normalized = trimmed.replace('\\', '/').replace("%20", " ")
+            if (INTERNAL_MANAGED_MEDIA_URI_REGEX.matches(normalized)) {
+                return true
+            }
+            val root =
+                localUserDataRoot
+                    ?.trim()
+                    ?.replace('\\', '/')
+                    ?.trimEnd('/')
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return false
+            val afterScheme = normalized.substringAfter("://")
+            val uriPath =
+                if (afterScheme.startsWith("localhost/", ignoreCase = true)) {
+                    afterScheme.substring("localhost".length)
+                } else {
+                    afterScheme
+                }
+            val rootNorm = if (root.startsWith("/")) root else "/$root"
+            if (!uriPath.startsWith("$rootNorm/", ignoreCase = true)) {
+                return false
+            }
+            val relative = uriPath.substring(rootNorm.length + 1)
+            return relative.startsWith("images/", ignoreCase = true) ||
+                relative.startsWith("files/", ignoreCase = true) ||
+                relative.startsWith("videos/", ignoreCase = true)
+        }
     }
 
     private data class RecentLocalOnlySelfWrite(
@@ -136,8 +188,49 @@ class PasteReleaseService(
         return matched
     }
 
+    private fun hasActiveRecentLocalOnlySelfWrite(): Boolean {
+        val now = nowMillis()
+        var activeAny = false
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            activeAny = active.isNotEmpty()
+            active
+        }
+        return activeAny
+    }
+
     private fun clearRecentLocalOnlySelfWrites() {
         recentSelfWrites.value = emptyList()
+    }
+
+    private fun isInternalManagedMediaUriItem(
+        item: PasteItem?,
+        localUserDataRoot: String? = null,
+    ): Boolean =
+        when (item) {
+            is PasteUrl -> isInternalManagedMediaFileUri(item.url, localUserDataRoot)
+            is PasteText -> isInternalManagedMediaFileUri(item.text, localUserDataRoot)
+            else -> false
+        }
+
+    private fun isLocalInternalManagedRefFile(
+        item: PasteItem,
+        localUserDataRoot: String?,
+    ): Boolean {
+        if (item !is PasteFiles || !item.isRefFiles()) return false
+        val basePath = item.basePath?.replace('\\', '/') ?: return false
+        val root =
+            localUserDataRoot
+                ?.trim()
+                ?.replace('\\', '/')
+                ?.trimEnd('/')
+                ?.takeIf { it.isNotEmpty() }
+                ?: return false
+        if (!basePath.startsWith("$root/", ignoreCase = true)) return false
+        val relative = basePath.substring(root.length + 1)
+        return relative.startsWith("images/", ignoreCase = true) ||
+            relative.startsWith("files/", ignoreCase = true) ||
+            relative.startsWith("videos/", ignoreCase = true)
     }
 
     private fun recordRecentRemoteArrival(pasteId: Long) {
@@ -231,7 +324,17 @@ class PasteReleaseService(
             val pasteType = firstItem.getPasteType()
 
             if (!pasteData.remote && hash.isNotEmpty()) {
-                if (isRecentLocalOnlySelfWrite(pasteType.type, hash)) {
+                val localUserDataRoot = runCatching { userDataPathProvider.getUserDataPath().toString() }.getOrNull()
+                val isSelfWriteEcho =
+                    isRecentLocalOnlySelfWrite(pasteType.type, hash) ||
+                        (
+                            hasActiveRecentLocalOnlySelfWrite() &&
+                                (
+                                    isInternalManagedMediaUriItem(firstItem, localUserDataRoot) ||
+                                        isLocalInternalManagedRefFile(firstItem, localUserDataRoot)
+                                )
+                        )
+                if (isSelfWriteEcho) {
                     logger.info {
                         "Suppressing clipboard echo matching recent local-only self-write " +
                             "(type=${pasteType.type}, hash=${hash.take(12)}); discarding capture id=$id"
@@ -542,6 +645,30 @@ class PasteReleaseService(
     }
 
     /**
+     * Discards a remote URL/Text payload whose entire content is a `file://` URI
+     * pointing into another device's internal NemessixPaste managed storage
+     * (e.g. `file:///home/.../.nemessixpaste/images/...png`). Such URIs can never
+     * resolve across machines and are leaked when an unpatched peer or X11/Wayland
+     * clipboard bridge flattens `text/uri-list` into plain text — overwriting the
+     * user's live image clipboard with a broken path string.
+     */
+    private suspend fun discardInternalManagedMediaUriEcho(pasteData: PasteData): Boolean {
+        val primaryItem = pasteData.pasteAppearItem ?: pasteData.getPasteAppearItems().firstOrNull()
+        if (!isInternalManagedMediaUriItem(primaryItem)) {
+            return false
+        }
+        logger.warn {
+            "Discarding leaked internal NemessixPaste file URI from ${pasteData.appInstanceId} " +
+                "(type=${pasteData.pasteType}, source=${pasteData.source})"
+        }
+        pastePullCursorManager.persistDiscardedMaxCreateTime(
+            appInstanceId = pasteData.appInstanceId,
+            createTime = pasteData.createTime,
+        )
+        return true
+    }
+
+    /**
      * Suppresses a remote echo of a payload we already captured locally (or
      * received from another peer) moments earlier — for example when an older
      * peer or a VM shared-clipboard bridge bounces a copy right back with a
@@ -597,6 +724,9 @@ class PasteReleaseService(
     ): Result<Unit> {
         return runCatching {
             if (discardOversizedRemoteNonFilePaste(pasteData)) {
+                return@runCatching
+            }
+            if (discardInternalManagedMediaUriEcho(pasteData)) {
                 return@runCatching
             }
             if (discardRecentCrossDeviceEcho(pasteData)) {

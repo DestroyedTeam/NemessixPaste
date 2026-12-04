@@ -7,6 +7,7 @@ import com.destroyedteam.nemessixpaste.db.TestDriverFactory
 import com.destroyedteam.nemessixpaste.db.createDatabase
 import com.destroyedteam.nemessixpaste.db.paste.SqlPasteDao
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.sync.PastePullCursorManager
@@ -382,5 +383,91 @@ class PasteReleaseServiceEchoSuppressionTest {
             h.service.releaseLocalPasteData(localAId, listOf(itemA), targetAppInstanceIds = null)
             assertNotNull(h.pasteDao.getLoadedPasteDataBlock(localAId))
             assertEquals(1, h.tasks.syncTaskCount.get())
+        }
+
+    @Test
+    fun `leaked internal managed file URI echoes are discarded remotely and locally`() =
+        runTest {
+            val h = Harness()
+            val leakedLinuxUri =
+                "file:///home/npqa/.local/share/.nemessixpaste/images/" +
+                    "B95D47BF-F9D6-5CFB-A746-DA3B419C3C63/2026-12-04/201/" +
+                    "3d3929e2-aac9-4668-8319-8907343d1bf0.png"
+            val leakedMacUri =
+                "file:///Users/alice/Library/Application%20Support/NemessixPaste/images/" +
+                    "75d337eefe1b/2026-12-04/99/shot%201.png"
+            val leakedWinUri =
+                "file:///C:/Users/alice/AppData/Local/NemessixPaste/files/" +
+                    "B95D47BF-F9D6-5CFB-A746-DA3B419C3C63/2026-12-04/12/doc.pdf"
+
+            assertTrue(PasteReleaseService.isInternalManagedMediaFileUri(leakedLinuxUri))
+            assertTrue(PasteReleaseService.isInternalManagedMediaFileUri("$leakedLinuxUri\r\n"))
+            assertTrue(PasteReleaseService.isInternalManagedMediaFileUri(leakedMacUri))
+            assertTrue(PasteReleaseService.isInternalManagedMediaFileUri(leakedWinUri))
+            // Normal user file:// URIs and https URLs must never be rejected.
+            assertFalse(PasteReleaseService.isInternalManagedMediaFileUri("file:///Users/alice/Desktop/screenshot.png"))
+            assertFalse(
+                PasteReleaseService.isInternalManagedMediaFileUri(
+                    "file:///Users/alice/Projects/NemessixPaste/README.md",
+                ),
+            )
+            assertFalse(
+                PasteReleaseService.isInternalManagedMediaFileUri(
+                    "https://example.com/NemessixPaste/images/a/2026-12-04/1/x.png",
+                ),
+            )
+
+            // 1. Remote leaked URL from an unpatched Linux peer must be discarded and NEVER touch clipboard.
+            val urlItem = createUrlPasteItem(url = leakedLinuxUri)
+            val leakedRemote =
+                PasteData(
+                    appInstanceId = "unpatched-linux-v020",
+                    pasteAppearItem = urlItem,
+                    pasteCollection = PasteCollection(listOf(createTextPasteItem(text = "$leakedLinuxUri\r\n"))),
+                    pasteType = PasteType.URL_TYPE.type,
+                    source = "NemessixPaste",
+                    size = urlItem.size,
+                    hash = urlItem.hash,
+                    createTime = h.nowMs,
+                    remote = true,
+                )
+            var wroteToClipboard = false
+            h.service.releaseRemotePasteData(leakedRemote) { wroteToClipboard = true }.getOrThrow()
+            assertFalse(wroteToClipboard, "leaked remote internal URI must never overwrite user's live image clipboard")
+            assertTrue(
+                h.pasteDao.getSameHashPasteDataIds(urlItem.hash, PasteType.URL_TYPE.type, -1L).isEmpty(),
+                "leaked remote internal URI must not be saved to history",
+            )
+            coVerify(exactly = 1) {
+                h.pastePullCursorManager.persistDiscardedMaxCreateTime(
+                    appInstanceId = "unpatched-linux-v020",
+                    createTime = h.nowMs,
+                )
+            }
+
+            // 2. Local stripped-flavor capture turning a recent local-only image write into a file:// URL must be suppressed.
+            h.service.recordLocalOnlySelfWrite(PasteType.IMAGE_TYPE.type, "image-content-hash-123")
+            h.nowMs += 30L
+            val localEchoId =
+                h.pasteDao.createPasteData(
+                    PasteData(
+                        appInstanceId = appInfo.appInstanceId,
+                        pasteAppearItem = null,
+                        pasteCollection = PasteCollection(emptyList()),
+                        pasteType = PasteType.URL_TYPE.type,
+                        source = "NemessixPaste",
+                        size = 0L,
+                        hash = "",
+                        createTime = h.nowMs,
+                        remote = false,
+                    ),
+                    PasteState.LOADING,
+                )
+            h.service.releaseLocalPasteData(localEchoId, listOf(urlItem), targetAppInstanceIds = null)
+            assertNull(
+                h.pasteDao.getLoadedPasteDataBlock(localEchoId),
+                "local leaked internal URI echo must be discarded",
+            )
+            assertEquals(0, h.tasks.syncTaskCount.get())
         }
 }
