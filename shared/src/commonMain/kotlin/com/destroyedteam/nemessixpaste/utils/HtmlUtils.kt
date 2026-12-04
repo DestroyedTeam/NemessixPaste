@@ -1,11 +1,9 @@
 package com.destroyedteam.nemessixpaste.utils
 
 import com.fleeksoft.ksoup.Ksoup
-import com.fleeksoft.ksoup.nodes.Document
 import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.nodes.Node
 import com.fleeksoft.ksoup.nodes.TextNode
-import com.fleeksoft.ksoup.safety.Safelist
 import com.fleeksoft.ksoup.select.NodeVisitor
 import kotlin.concurrent.Volatile
 
@@ -75,14 +73,7 @@ object HtmlUtils {
 
     fun getHtmlText(html: String): String? =
         runCatching {
-            val ksoupDoc: Document = Ksoup.parse(html)
-            val outputSettings = Document.OutputSettings()
-            outputSettings.prettyPrint(false)
-            ksoupDoc.outputSettings(outputSettings)
-            ksoupDoc.select("br").before("\\n")
-            ksoupDoc.select("p").before("\\n")
-            val str = ksoupDoc.html().replace("\\\\n".toRegex(), "\n")
-            Ksoup.clean(str, Safelist.none(), "", outputSettings)
+            getPlainTextForPaste(html)
         }.getOrNull()
 
     /**
