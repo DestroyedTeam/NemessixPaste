@@ -675,7 +675,10 @@ class PasteReleaseService(
      * different `appInstanceId` / `source`.
      */
     private suspend fun discardRecentCrossDeviceEcho(pasteData: PasteData): Boolean {
-        if (pasteData.isFileType() || pasteData.hash.isBlank()) {
+        // Skip only generic FILE_TYPE; IMAGE_TYPE echoes (e.g. from VM shared clipboard
+        // or unpatched peers) carry their content hash before file pull and must be
+        // discarded here before scheduling redundant file transfer or clobbering clipboard.
+        if (pasteData.getType().isFile() || pasteData.hash.isBlank()) {
             return false
         }
         val windowMs = IMAGE_DEDUP_WINDOW.inWholeMilliseconds
@@ -808,6 +811,7 @@ class PasteReleaseService(
                                 null
                             }
                         }?.let {
+                            recordRecentRemoteArrival(id)
                             markDeleteSameHash(id, it.pasteType, it.hash)
                             addRelaySyncTask(id, it.appInstanceId)
                             tryWritePasteboard(it)

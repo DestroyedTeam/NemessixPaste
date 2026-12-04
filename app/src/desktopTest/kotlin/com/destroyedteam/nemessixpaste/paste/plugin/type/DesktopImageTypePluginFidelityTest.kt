@@ -7,9 +7,15 @@ import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.image.DesktopImageHandler
 import com.destroyedteam.nemessixpaste.paste.DesktopReadTransferable
 import com.destroyedteam.nemessixpaste.paste.DesktopTransferableConsumer
+import com.destroyedteam.nemessixpaste.paste.DesktopTransferableProducer
+import com.destroyedteam.nemessixpaste.paste.PasteCollection
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteDataFlavor
+import com.destroyedteam.nemessixpaste.paste.PasteDataFlavors
 import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
 import com.destroyedteam.nemessixpaste.paste.PasteSourceContext
+import com.destroyedteam.nemessixpaste.paste.PasteState
+import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.paste.item.ImagesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteCoordinate
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
@@ -35,6 +41,7 @@ import java.nio.file.Files
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -104,6 +111,56 @@ class DesktopImageTypePluginFidelityTest {
                 val (_, items) = capture(paths, testImage(0xff1278dd.toInt()), null)
                 val image = items.filterIsInstance<ImagesPasteItem>().single()
                 assertEquals("image.png", image.getFilePaths(paths).single().name)
+            }
+        }
+
+    @Test
+    fun `single synced image and P2 bitmap profile strip internal file URL and filename string flavors`() =
+        runTest {
+            withStorage { paths ->
+                val (plugin, items) = capture(paths, testImage(0xff1278dd.toInt()), null)
+                val image = items.filterIsInstance<ImagesPasteItem>().single()
+                val pasteData =
+                    PasteData(
+                        id = 10L,
+                        appInstanceId = appInfo.appInstanceId,
+                        pasteAppearItem = image,
+                        pasteCollection = PasteCollection(emptyList()),
+                        pasteType = PasteType.IMAGE_TYPE.type,
+                        size = image.size,
+                        hash = image.hash,
+                        pasteState = PasteState.LOADED,
+                    )
+                val producer = DesktopTransferableProducer(listOf(plugin))
+
+                // 1. Background remote sync (localOnly=true, targetAppName=null) strips URL_FLAVOR & stringFlavor.
+                val synced =
+                    producer.produce(pasteData = pasteData, localOnly = true, primary = false)!!
+                val syncedFlavors = synced.transferDataFlavors.toList()
+                assertTrue(DataFlavor.imageFlavor in syncedFlavors)
+                assertFalse(
+                    PasteDataFlavors.URL_FLAVOR in syncedFlavors,
+                    "Synced single image must not leak internal file:// URL_FLAVOR",
+                )
+                assertFalse(
+                    DataFlavor.stringFlavor in syncedFlavors,
+                    "Synced single image must not leak filename stringFlavor",
+                )
+
+                // 2. Targeted chat/web paste (P2_SINGLE_IMAGE_BITMAP) strips all path/URL/text flavors.
+                val targeted =
+                    producer.produceForTarget(
+                        pasteData = pasteData,
+                        localOnly = false,
+                        primary = false,
+                        targetAppName = "Discord",
+                    )!!
+                val targetedFlavors = targeted.transferDataFlavors.toList()
+                assertTrue(DataFlavor.imageFlavor in targetedFlavors)
+                assertFalse(PasteDataFlavors.URL_FLAVOR in targetedFlavors)
+                assertFalse(DataFlavor.stringFlavor in targetedFlavors)
+                assertFalse(DataFlavor.javaFileListFlavor in targetedFlavors)
+                assertFalse(PasteDataFlavors.URI_LIST_STRING_FLAVOR in targetedFlavors)
             }
         }
 

@@ -122,10 +122,17 @@ abstract class AbstractPasteboardService :
         updateCreateTime: Boolean,
         commit: PasteboardCommit?,
     ): Result<Unit?> {
+        // Background remote sync writes (localOnly=true) are not targeted at the
+        // previously focused SearchWindow app — using a stale prevAppName (e.g. Finder)
+        // would strip bitmap flavors from synced screenshots.
         val targetAppName =
-            runCatching {
-                (appWindowManager as? DesktopAppWindowManager)?.getPrevAppName()?.firstOrNull()
-            }.getOrNull()
+            if (localOnly) {
+                null
+            } else {
+                runCatching {
+                    (appWindowManager as? DesktopAppWindowManager)?.getPrevAppName()?.firstOrNull()
+                }.getOrNull()
+            }
         val produced =
             runCatching {
                 val transferable =

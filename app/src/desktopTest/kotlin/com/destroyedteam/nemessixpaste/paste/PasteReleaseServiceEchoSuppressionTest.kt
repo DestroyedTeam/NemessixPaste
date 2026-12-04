@@ -6,10 +6,12 @@ import com.destroyedteam.nemessixpaste.config.TestAppConfig
 import com.destroyedteam.nemessixpaste.db.TestDriverFactory
 import com.destroyedteam.nemessixpaste.db.createDatabase
 import com.destroyedteam.nemessixpaste.db.paste.SqlPasteDao
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createImagesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
 import com.destroyedteam.nemessixpaste.sync.PastePullCursorManager
 import com.destroyedteam.nemessixpaste.task.TaskBuilder
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
@@ -469,5 +471,61 @@ class PasteReleaseServiceEchoSuppressionTest {
                 "local leaked internal URI echo must be discarded",
             )
             assertEquals(0, h.tasks.syncTaskCount.get())
+        }
+
+    @Test
+    fun `remote IMAGE_TYPE echo matching recent local screenshot is discarded even under clock skew`() =
+        runTest {
+            val h = Harness()
+            val imgItem =
+                createImagesPasteItem(
+                    identifiers = listOf("image/png"),
+                    relativePathList = listOf("linux-node/2026-12-04/1/shot.png"),
+                    fileInfoTreeMap = mapOf("shot.png" to SingleFileInfoTree(4096L, "img-sha-1")),
+                )
+            val localId =
+                h.pasteDao.createPasteData(
+                    PasteData(
+                        appInstanceId = appInfo.appInstanceId,
+                        pasteAppearItem = null,
+                        pasteCollection = PasteCollection(emptyList()),
+                        pasteType = PasteType.IMAGE_TYPE.type,
+                        source = "iShot",
+                        size = 0L,
+                        hash = "",
+                        createTime = h.nowMs,
+                        remote = false,
+                    ),
+                    PasteState.LOADING,
+                )
+            h.service.releaseLocalPasteData(localId, listOf(imgItem), targetAppInstanceIds = null)
+            assertNotNull(h.pasteDao.getLoadedPasteDataBlock(localId))
+
+            h.nowMs += 200L
+            val skewedRemoteImage =
+                PasteData(
+                    appInstanceId = "vm-peer",
+                    pasteAppearItem = imgItem,
+                    pasteCollection = PasteCollection(emptyList()),
+                    pasteType = PasteType.IMAGE_TYPE.type,
+                    source = "Parallels Control Center",
+                    size = imgItem.size,
+                    hash = imgItem.hash,
+                    createTime = h.nowMs - 120_000L,
+                    remote = true,
+                )
+            var wroteToClipboard = false
+            h.service.releaseRemotePasteData(skewedRemoteImage) { wroteToClipboard = true }.getOrThrow()
+            assertFalse(wroteToClipboard, "echoed remote image must be discarded before pull or clipboard write")
+            assertEquals(
+                listOf(localId),
+                h.pasteDao.getSameHashPasteDataIds(imgItem.hash, PasteType.IMAGE_TYPE.type, -1L),
+            )
+            coVerify(exactly = 1) {
+                h.pastePullCursorManager.persistDiscardedMaxCreateTime(
+                    appInstanceId = "vm-peer",
+                    createTime = h.nowMs - 120_000L,
+                )
+            }
         }
 }

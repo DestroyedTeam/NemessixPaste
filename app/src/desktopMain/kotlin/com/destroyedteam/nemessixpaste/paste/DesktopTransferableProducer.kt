@@ -108,6 +108,18 @@ class DesktopTransferableProducer(
                 windowTitle = windowTitle,
                 builder = builder,
             )
+        } else if (localOnly && pasteData.getType().isImage() && pasteAppearItems.size == 1) {
+            val imageCount = (pasteAppearItem as? PasteImages)?.relativePathList?.size ?: 1
+            val hasBitmap =
+                builder.containsFlavor(MacosNativeTransferable.PNG_FLAVOR.toPasteDataFlavor()) ||
+                    builder.containsFlavor(DataFlavor.imageFlavor.toPasteDataFlavor())
+            if (imageCount == 1 && hasBitmap) {
+                // Background synced screenshots must never publish internal file:/... URL or
+                // random UUID filename text flavors onto the live OS clipboard (which causes
+                // browsers/editors/bridges to paste or echo a broken path instead of the image).
+                builder.remove(PasteDataFlavors.URL_FLAVOR.toPasteDataFlavor())
+                builder.remove(DataFlavor.stringFlavor.toPasteDataFlavor())
+            }
         }
 
         return if (builder.isEmpty()) {
@@ -182,6 +194,7 @@ class DesktopTransferableProducer(
                     builder.remove(PasteDataFlavors.URI_LIST_FLAVOR.toPasteDataFlavor())
                     builder.remove(PasteDataFlavors.URI_LIST_STRING_FLAVOR.toPasteDataFlavor())
                     builder.remove(PasteDataFlavors.GNOME_COPIED_FILES_FLAVOR.toPasteDataFlavor())
+                    builder.remove(PasteDataFlavors.URL_FLAVOR.toPasteDataFlavor())
                     builder.remove(DataFlavor.stringFlavor.toPasteDataFlavor())
                 }
             }
