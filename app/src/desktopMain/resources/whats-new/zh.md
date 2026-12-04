@@ -1,3 +1,13 @@
+# [0.2.1] - 2026-12-04
+
+## NemessixPaste 0.2.1 更新内容
+
+自 `v0.2.0` 以来合入正式版 `0.2.1` 的变更汇总：
+
+- **新功能（macos）：** add macOS 27.3+ System & App Protection Override and Input Monitoring guided permission flow (#27)
+- **问题修复（sync,inspector）：** eliminate cross-OS clipboard echo loop and move long-text inspector to shared background cache (#30)
+- **维护与构建（release）：** add automated rolling Release PR workflow for stable releases (#28)
+
 # [0.2.0] - 2026-12-03
 
 ## vNext：共享 Rust 内核、智能拆词、拆解提取与图文混排复合粘贴

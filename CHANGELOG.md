@@ -4,6 +4,17 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.2.1] - 2026-12-04
+
+### Features
+- **macos**: add macOS 27.3+ System & App Protection Override and Input Monitoring guided permission flow (#27)
+
+### Bug Fixes
+- **sync,inspector**: eliminate cross-OS clipboard echo loop and move long-text inspector to shared background cache (#30)
+
+### Maintenance & Tooling
+- **release**: add automated rolling Release PR workflow for stable releases (#28)
+
 ## [0.2.0] - 2026-12-03
 
 ### vNext Shared Rust Core, Granular Extraction, Big Bang UI & Composite Merge
