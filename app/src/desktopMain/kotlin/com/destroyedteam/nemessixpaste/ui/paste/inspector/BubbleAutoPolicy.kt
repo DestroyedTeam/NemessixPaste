@@ -23,14 +23,35 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
  */
 object BubbleAutoPolicy {
 
-    fun resolveAutoBubbleTab(
+    /**
+     * Single-pass card analysis shared by [InspectorAnalysisCache], `SidePasteboardContentView`,
+     * `BubbleWindow`, and `SubItemInspectorView` so heavy HTML/RTF/RTFD/disk extraction runs at
+     * most once per `(pasteId, hash)` and never blocks the AWT EDT.
+     */
+    fun analyzeForBubble(
         pasteData: PasteData,
         extractor: SubItemExtractorService,
-    ): BubbleWindowTab? {
-        if (pasteData.pasteState == PasteState.LOADING) return null
+    ): InspectorCardSnapshot {
+        if (pasteData.pasteState == PasteState.LOADING) {
+            return InspectorCardSnapshot(
+                pasteId = pasteData.id,
+                hash = pasteData.hash,
+                bigBangText = null,
+                subItems = emptyList(),
+                autoBubbleTab = null,
+            )
+        }
 
         val type = pasteData.getType()
-        if (type == PasteType.COLOR_TYPE) return null
+        if (type == PasteType.COLOR_TYPE) {
+            return InspectorCardSnapshot(
+                pasteId = pasteData.id,
+                hash = pasteData.hash,
+                bigBangText = null,
+                subItems = emptyList(),
+                autoBubbleTab = null,
+            )
+        }
 
         val isComposite =
             pasteData
@@ -41,25 +62,47 @@ object BubbleAutoPolicy {
 
         if (!isComposite) {
             when (type) {
+                PasteType.TEXT_TYPE, PasteType.URL_TYPE -> {
+                    val text = extractor.extractTextForBigBang(pasteData)
+                    val subItems = extractor.extractAll(pasteData)
+                    val tab = if (!text.isNullOrBlank()) BubbleWindowTab.BIG_BANG else null
+                    return InspectorCardSnapshot(
+                        pasteId = pasteData.id,
+                        hash = pasteData.hash,
+                        bigBangText = text,
+                        subItems = subItems,
+                        autoBubbleTab = tab,
+                    )
+                }
                 PasteType.FILE_TYPE -> {
                     val isMultiOrDir =
                         pasteFiles != null &&
                             (pasteFiles.count > 1 || pasteFiles.getDirectChildrenCount() > 1)
-                    return if (isMultiOrDir) BubbleWindowTab.SUB_ITEMS else null
+                    val subItems = if (isMultiOrDir) extractor.extractAll(pasteData) else emptyList()
+                    return InspectorCardSnapshot(
+                        pasteId = pasteData.id,
+                        hash = pasteData.hash,
+                        bigBangText = null,
+                        subItems = subItems,
+                        autoBubbleTab = if (isMultiOrDir) BubbleWindowTab.SUB_ITEMS else null,
+                    )
                 }
                 PasteType.IMAGE_TYPE -> {
                     val isStackedImages = pasteFiles != null && pasteFiles.count > 1
-                    return if (isStackedImages) BubbleWindowTab.SUB_ITEMS else null
-                }
-                PasteType.TEXT_TYPE, PasteType.URL_TYPE -> {
-                    val text = extractor.extractTextForBigBang(pasteData)
-                    return if (!text.isNullOrBlank()) BubbleWindowTab.BIG_BANG else null
+                    val subItems = if (isStackedImages) extractor.extractAll(pasteData) else emptyList()
+                    return InspectorCardSnapshot(
+                        pasteId = pasteData.id,
+                        hash = pasteData.hash,
+                        bigBangText = null,
+                        subItems = subItems,
+                        autoBubbleTab = if (isStackedImages) BubbleWindowTab.SUB_ITEMS else null,
+                    )
                 }
                 else -> Unit
             }
         }
 
-        // Composite, HTML, RTF, or RTFD: inspect whether structured sub-items (images/files/links) exist.
+        // Composite, HTML, RTF, or RTFD: extract sub-items once and derive text/tab from the same pass.
         val subItems = extractor.extractAll(pasteData)
         val hasMediaOrFiles =
             subItems.any {
@@ -67,18 +110,26 @@ object BubbleAutoPolicy {
                     it.kind == SubItemKind.FILE ||
                     it.kind == SubItemKind.DIRECTORY
             }
-        if (isComposite && subItems.isNotEmpty()) {
-            return BubbleWindowTab.SUB_ITEMS
-        }
-        if (hasMediaOrFiles) {
-            return BubbleWindowTab.SUB_ITEMS
-        }
-
         val text = extractor.extractTextForBigBang(pasteData)
-        if (!text.isNullOrBlank()) {
-            return BubbleWindowTab.BIG_BANG
-        }
-
-        return if (subItems.isNotEmpty()) BubbleWindowTab.SUB_ITEMS else null
+        val autoTab =
+            when {
+                isComposite && subItems.isNotEmpty() -> BubbleWindowTab.SUB_ITEMS
+                hasMediaOrFiles -> BubbleWindowTab.SUB_ITEMS
+                !text.isNullOrBlank() -> BubbleWindowTab.BIG_BANG
+                subItems.isNotEmpty() -> BubbleWindowTab.SUB_ITEMS
+                else -> null
+            }
+        return InspectorCardSnapshot(
+            pasteId = pasteData.id,
+            hash = pasteData.hash,
+            bigBangText = text,
+            subItems = subItems,
+            autoBubbleTab = autoTab,
+        )
     }
+
+    fun resolveAutoBubbleTab(
+        pasteData: PasteData,
+        extractor: SubItemExtractorService,
+    ): BubbleWindowTab? = analyzeForBubble(pasteData, extractor).autoBubbleTab
 }

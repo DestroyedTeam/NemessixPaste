@@ -84,7 +84,7 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowT
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.PasteData
-import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
+import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.BubbleWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -96,6 +96,7 @@ import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteTextEditContentView
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangContentView
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangOptionsMenu
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.BigBangOptionsState
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.InspectorAnalysisCache
 import com.destroyedteam.nemessixpaste.ui.paste.inspector.SubItemInspectorView
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
@@ -268,7 +269,7 @@ fun BubbleWindow(windowIcon: Painter?) {
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
     val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val reducedMotionDetector = koinInject<DesktopReducedMotionDetector>()
-    val subItemExtractor = koinInject<SubItemExtractorService>()
+    val inspectorCache = koinInject<InspectorAnalysisCache>()
     val platform = getPlatformUtils().platform
     val appSizeValue = LocalDesktopAppSizeValueState.current
     val density = LocalDensity.current
@@ -292,8 +293,16 @@ fun BubbleWindow(windowIcon: Painter?) {
         mutableStateOf(bubbleWindowInfo.initialTab)
     }
 
-    var pasteData by remember(bubbleWindowInfo.pasteId) { mutableStateOf<PasteData?>(null) }
-    var loading by remember(bubbleWindowInfo.pasteId) { mutableStateOf(true) }
+    var pasteData by remember(bubbleWindowInfo.pasteId) {
+        mutableStateOf(
+            bubbleWindowInfo.pasteId.takeIf { it > 0L }?.let { pid ->
+                searchResults.firstOrNull { it.id == pid }
+            },
+        )
+    }
+    var loading by remember(bubbleWindowInfo.pasteId) {
+        mutableStateOf(bubbleWindowInfo.pasteId > 0L && pasteData == null)
+    }
     var dynamicBigBangText by remember(bubbleWindowInfo.pasteId, bubbleWindowInfo.overrideText) {
         mutableStateOf(bubbleWindowInfo.overrideText)
     }
@@ -317,15 +326,39 @@ fun BubbleWindow(windowIcon: Painter?) {
         }
     }
 
+    var cardSnapshot by remember(pasteData?.id, pasteData?.hash) {
+        mutableStateOf(pasteData?.let { inspectorCache.peekCard(it.id, it.hash) })
+    }
+    var analyzingCard by remember(pasteData?.id, pasteData?.hash) {
+        mutableStateOf(pasteData != null && cardSnapshot == null)
+    }
+
+    LaunchedEffect(pasteData?.id, pasteData?.hash, bubbleWindowInfo.show) {
+        if (!bubbleWindowInfo.show) return@LaunchedEffect
+        val data = pasteData
+        if (data == null) {
+            cardSnapshot = null
+            analyzingCard = false
+            return@LaunchedEffect
+        }
+        val hit = inspectorCache.peekCard(data.id, data.hash)
+        if (hit != null) {
+            cardSnapshot = hit
+            analyzingCard = false
+        } else {
+            analyzingCard = true
+            cardSnapshot = inspectorCache.getOrAnalyzeCard(data)
+            analyzingCard = false
+        }
+    }
+
     val bigBangText =
-        remember(pasteData?.id, pasteData?.hash, dynamicBigBangText) {
-            dynamicBigBangText?.takeIf(String::isNotBlank)
-                ?: pasteData?.let { subItemExtractor.extractTextForBigBang(it) }
-        }
-    val subItemCount =
-        remember(pasteData?.id, pasteData?.hash) {
-            pasteData?.let { subItemExtractor.extractAll(it).size } ?: 0
-        }
+        dynamicBigBangText?.takeIf(String::isNotBlank)
+            ?: cardSnapshot?.bigBangText
+    val subItemCount = cardSnapshot?.subItems?.size ?: 0
+    val estimatedBigBangLength =
+        bigBangText?.length ?: (pasteData?.pasteAppearItem as? PasteText)?.text?.length ?: 0
+    val effectiveLoading = loading || (analyzingCard && dynamicBigBangText.isNullOrBlank())
     val activeCardPositionIndex =
         remember(searchResults, bubbleWindowInfo.pasteId) {
             searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
@@ -334,9 +367,9 @@ fun BubbleWindow(windowIcon: Painter?) {
     val windowSize =
         computeAdaptiveBubbleSize(
             activeTab = activeTab,
-            bigBangTextLength = bigBangText?.length ?: 0,
+            bigBangTextLength = estimatedBigBangLength,
             subItemCount = subItemCount,
-            hasEntities = !bigBangText.isNullOrBlank() && bigBangText.length >= 16,
+            hasEntities = estimatedBigBangLength >= 16,
         )
 
     val logger = remember { KotlinLogging.logger("BubbleWindow") }
@@ -547,7 +580,7 @@ fun BubbleWindow(windowIcon: Painter?) {
                     visible = bubbleWindowInfo.show,
                     pasteId = bubbleWindowInfo.pasteId,
                     pasteData = pasteData,
-                    loading = loading,
+                    loading = effectiveLoading,
                     cardPositionNumber = if (activeCardPositionIndex >= 0) activeCardPositionIndex + 1 else null,
                     activeTab = activeTab,
                     onActiveTabChange = { activeTab = it },

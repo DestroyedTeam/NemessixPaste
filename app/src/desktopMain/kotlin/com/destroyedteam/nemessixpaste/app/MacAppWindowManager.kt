@@ -469,7 +469,10 @@ class MacAppWindowManager(
     }
 
     override suspend fun focusBubbleWindow() {
-        MacAppUtils.bringToFront(bubbleWindowTitle, showDockIcon(getCurrentMainWindowInfo().show))
+        val showDock = showDockIcon(getCurrentMainWindowInfo().show)
+        withContext(ioDispatcher) {
+            MacAppUtils.bringToFront(bubbleWindowTitle, showDock)
+        }
     }
 
     override suspend fun hideSearchWindowAndRestoreFocus() {

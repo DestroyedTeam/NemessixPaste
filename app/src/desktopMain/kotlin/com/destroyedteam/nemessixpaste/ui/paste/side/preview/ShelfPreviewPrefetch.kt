@@ -2,6 +2,7 @@ package com.destroyedteam.nemessixpaste.ui.paste.side.preview
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Size
@@ -26,6 +27,7 @@ import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.base.SmartImageDisplayStrategy
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.InspectorAnalysisCache
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import kotlinx.coroutines.CancellationException
@@ -66,9 +68,14 @@ internal fun ShelfPreviewPrefetch(
     val imageHandler = koinInject<ImageHandler<BufferedImage>>()
     val imageLoader = koinInject<ImageLoader>(qualifier = ImageLoaderQualifiers.USER_IMAGE)
     val context = koinInject<PlatformContext>()
+    val inspectorCache = koinInject<InspectorAnalysisCache>()
     val uiSize = LocalDesktopAppSizeValueState.current.sidePasteContentSize
     val density = LocalDensity.current
     val target = with(density) { Size(uiSize.width.toPx(), uiSize.height.toPx()) }
+
+    DisposableEffect(inspectorCache) {
+        onDispose { inspectorCache.cancelPrefetch() }
+    }
 
     LaunchedEffect(searchResult, listState, target) {
         combine(
@@ -77,6 +84,11 @@ internal fun ShelfPreviewPrefetch(
         ) { visible, shown -> if (shown) shelfPreviewPrefetchIndices(visible, searchResult.size) else emptyList() }
             .distinctUntilChanged()
             .collectLatest { indices ->
+                if (indices.isEmpty()) {
+                    inspectorCache.cancelPrefetch()
+                } else {
+                    inspectorCache.schedulePrefetch(indices.mapNotNull { searchResult.getOrNull(it) })
+                }
                 for (index in indices) {
                     val item = searchResult[index]
                     if (item.pasteState != PasteState.LOADED) continue

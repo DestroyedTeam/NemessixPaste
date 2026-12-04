@@ -80,6 +80,7 @@ import com.destroyedteam.nemessixpaste.task.TaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
+import com.destroyedteam.nemessixpaste.ui.paste.inspector.InspectorAnalysisCache
 import okio.Path
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
@@ -156,6 +157,9 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
         // region Paste menu
         single<SubItemExtractorService> {
             SubItemExtractorService(get())
+        }
+        single<InspectorAnalysisCache> {
+            InspectorAnalysisCache(subItemExtractor = get())
         }
         single<CompositeClipboardService> {
             CompositeClipboardService(get(), get())

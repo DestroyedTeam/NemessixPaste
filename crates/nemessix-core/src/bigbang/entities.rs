@@ -169,6 +169,21 @@ static RE_CODE_IDENT: Lazy<Regex> = Lazy::new(|| {
 
 /// Trim unbalanced trailing punctuation from URLs while preserving balanced Wikipedia-style `(...)`.
 fn trim_url_end(text: &str, start: usize, mut end: usize) -> usize {
+    let slice = &text[start..end];
+    let mut paren_delta: isize = 0;
+    let mut bracket_delta: isize = 0;
+    let mut brace_delta: isize = 0;
+    for c in slice.chars() {
+        match c {
+            '(' => paren_delta += 1,
+            ')' => paren_delta -= 1,
+            '[' => bracket_delta += 1,
+            ']' => bracket_delta -= 1,
+            '{' => brace_delta += 1,
+            '}' => brace_delta -= 1,
+            _ => {}
+        }
+    }
     while end > start {
         let s = &text[start..end];
         let Some(last) = s.chars().last() else {
@@ -176,20 +191,17 @@ fn trim_url_end(text: &str, start: usize, mut end: usize) -> usize {
         };
         let strip = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => true,
-            ')' => {
-                let opens = s.chars().filter(|&c| c == '(').count();
-                let closes = s.chars().filter(|&c| c == ')').count();
-                closes > opens
+            ')' if paren_delta < 0 => {
+                paren_delta += 1;
+                true
             }
-            ']' => {
-                let opens = s.chars().filter(|&c| c == '[').count();
-                let closes = s.chars().filter(|&c| c == ']').count();
-                closes > opens
+            ']' if bracket_delta < 0 => {
+                bracket_delta += 1;
+                true
             }
-            '}' => {
-                let opens = s.chars().filter(|&c| c == '{').count();
-                let closes = s.chars().filter(|&c| c == '}').count();
-                closes > opens
+            '}' if brace_delta < 0 => {
+                brace_delta += 1;
+                true
             }
             _ => false,
         };
@@ -404,14 +416,28 @@ pub fn extract_protected_spans(text: &str) -> Vec<ProtectedSpan> {
             .then_with(|| a.start.cmp(&b.start))
     });
 
+    // Resolve overlaps in O(K log K) using a BTreeMap of disjoint chosen intervals:
+    // highest priority wins, then longest span, then earliest start.
+    let mut chosen_intervals: std::collections::BTreeMap<usize, usize> =
+        std::collections::BTreeMap::new();
     let mut chosen: Vec<ProtectedSpan> = Vec::new();
     for cand in candidates {
-        let overlaps = chosen
-            .iter()
-            .any(|existing| cand.start < existing.end && existing.start < cand.end);
-        if !overlaps {
-            chosen.push(cand);
+        let overlaps_prev = chosen_intervals
+            .range(..=cand.start)
+            .next_back()
+            .is_some_and(|(_, &prev_end)| prev_end > cand.start);
+        if overlaps_prev {
+            continue;
         }
+        let overlaps_next = chosen_intervals
+            .range(cand.start..)
+            .next()
+            .is_some_and(|(&next_start, _)| next_start < cand.end);
+        if overlaps_next {
+            continue;
+        }
+        chosen_intervals.insert(cand.start, cand.end);
+        chosen.push(cand);
     }
 
     chosen.sort_by_key(|s| s.start);
