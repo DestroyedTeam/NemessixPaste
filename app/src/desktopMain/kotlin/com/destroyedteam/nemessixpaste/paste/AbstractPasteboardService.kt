@@ -25,6 +25,9 @@ abstract class AbstractPasteboardService :
 
     abstract var ownerTransferable: Transferable?
 
+    @Volatile
+    protected var lastPublishedTransferable: Transferable? = null
+
     abstract val systemClipboard: Clipboard
 
     abstract val appWindowManager: AppWindowManager
@@ -45,6 +48,21 @@ abstract class AbstractPasteboardService :
 
     override val serviceScope = namedScope(ioDispatcher, "AbstractPasteboardService")
 
+    protected fun isSelfPublishedTransferable(contents: Transferable?): Boolean =
+        contents != null && (contents === ownerTransferable || contents === lastPublishedTransferable)
+
+    override fun lostOwnership(
+        clipboard: Clipboard?,
+        contents: Transferable?,
+    ) {
+        // AWT delivers lostOwnership asynchronously on the EDT when a newer
+        // setContents() replaces our own previous transferable. Never clear
+        // ownership of the current self-write because of a stale callback.
+        if (contents == null || contents === ownerTransferable) {
+            owner = false
+        }
+    }
+
     fun isValidContents(contents: Transferable?): Boolean =
         contents != null && contents.transferDataFlavors.isNotEmpty()
 
@@ -64,10 +82,27 @@ abstract class AbstractPasteboardService :
         runCatching {
             pasteProducer.produce(pasteItem, localOnly)?.let {
                 it as DesktopWriteTransferable
+                if (localOnly && pasteItem.hash.isNotEmpty()) {
+                    pasteReleaseService.recordLocalOnlySelfWrite(
+                        pasteType = pasteItem.getPasteType().type,
+                        hash = pasteItem.hash,
+                    )
+                }
                 publishClipboard(null) {
-                    writePasteboard(pasteItem, it)
+                    val previousOwner = ownerTransferable
+                    val wasOwner = owner
                     ownerTransferable = it
+                    lastPublishedTransferable = it
                     owner = true
+                    try {
+                        writePasteboard(pasteItem, it)
+                    } catch (error: Throwable) {
+                        if (ownerTransferable === it) {
+                            ownerTransferable = previousOwner
+                            owner = wasOwner
+                        }
+                        throw error
+                    }
                     id?.let(currentPaste::publishPasteId)
                 }
                 maintainCommittedPasteboard(
@@ -107,9 +142,32 @@ abstract class AbstractPasteboardService :
                 ?: return Result.success(null)
 
         val publish = {
-            writePasteboard(pasteData, produced)
+            val previousOwner = ownerTransferable
+            val previousPublished = lastPublishedTransferable
+            val wasOwner = owner
             ownerTransferable = produced
+            lastPublishedTransferable = produced
             owner = true
+            val selfWriteToken =
+                if (localOnly && pasteData.hash.isNotEmpty()) {
+                    pasteReleaseService.recordLocalOnlySelfWrite(
+                        pasteType = pasteData.pasteType,
+                        hash = pasteData.hash,
+                    )
+                } else {
+                    0L
+                }
+            try {
+                writePasteboard(pasteData, produced)
+            } catch (error: Throwable) {
+                pasteReleaseService.removeLocalOnlySelfWrite(selfWriteToken)
+                if (ownerTransferable === produced || ownerTransferable === lastPublishedTransferable) {
+                    ownerTransferable = previousOwner
+                    lastPublishedTransferable = previousPublished
+                    owner = wasOwner
+                }
+                throw error
+            }
             currentPaste.publishPasteId(pasteData.id)
         }
         val published =

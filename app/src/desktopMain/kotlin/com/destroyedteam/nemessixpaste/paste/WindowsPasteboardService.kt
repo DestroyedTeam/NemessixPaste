@@ -70,9 +70,6 @@ class WindowsPasteboardService(
     @Volatile
     override var ownerTransferable: Transferable? = null
 
-    @Volatile
-    private var lastPublishedTransferable: Transferable? = null
-
     private val inFlightTargetApps = ConcurrentHashMap<Long, String>()
 
     override val systemClipboard: Clipboard = Toolkit.getDefaultToolkit().systemClipboard
@@ -113,7 +110,6 @@ class WindowsPasteboardService(
             },
             consume = { contents, event ->
                 if (!isSelfPublishedTransferable(contents)) {
-                    ownerTransferable = contents
                     val pasteTransferable = DesktopReadTransferable(contents)
                     // in windows, we don't know if the pasteboard is local or remote
                     pasteConsumer.consume(
@@ -207,13 +203,6 @@ class WindowsPasteboardService(
                 User32.INSTANCE.DispatchMessage(msg)
             }
         }
-    }
-
-    override fun lostOwnership(
-        clipboard: Clipboard?,
-        contents: Transferable?,
-    ) {
-        owner = false
     }
 
     override fun start() {
@@ -376,6 +365,7 @@ class WindowsPasteboardService(
             }
         val expectedOwnershipNonce = prepareWindowsWrite(effectiveTransferable)
 
+        ownerTransferable = effectiveTransferable
         lastPublishedTransferable = effectiveTransferable
         super.writePasteboard(pasteData, effectiveTransferable)
         WindowsPastePublication.shared.recordWrite(expectedOwnershipNonce)
@@ -391,9 +381,6 @@ class WindowsPasteboardService(
             imRichEdit = overlay.imRichEdit,
         )
     }
-
-    private fun isSelfPublishedTransferable(contents: Transferable): Boolean =
-        contents == ownerTransferable || contents == lastPublishedTransferable
 
     private fun resolveSinglePngBytes(pasteItem: PasteItem?): ByteArray? {
         val imagesItem = pasteItem as? ImagesPasteItem ?: return null

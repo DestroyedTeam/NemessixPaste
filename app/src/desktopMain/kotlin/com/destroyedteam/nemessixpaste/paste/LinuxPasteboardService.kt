@@ -89,6 +89,9 @@ class LinuxPasteboardService(
     @Volatile
     override var ownerTransferable: Transferable? = null
 
+    @Volatile
+    private var lastObservedTransferable: Transferable? = null
+
     override val systemClipboard: Clipboard = Toolkit.getDefaultToolkit().systemClipboard
 
     private var job: Job? = null
@@ -182,7 +185,8 @@ class LinuxPasteboardService(
 
         // If this process currently owns the AWT clipboard, check in-memory
         // identity first without triggering any X11 selection transfer.
-        if (owner && getPasteboardContentsBySafe() === ownerTransferable) {
+        if (owner && isSelfPublishedTransferable(getPasteboardContentsBySafe())) {
+            logger.debug { "Ignoring clipboard change owned by NemessixPaste" }
             return
         }
 
@@ -220,7 +224,7 @@ class LinuxPasteboardService(
             val snapshot = X11ClipboardReader.captureAllowlistedClipboard(allowedTargets)
             if (snapshot != null && !snapshot.isEmpty()) {
                 val direct = LinuxDirectSnapshotTransferable(snapshot)
-                ownerTransferable = direct
+                lastObservedTransferable = direct
                 val capturedSource = source
                 captureConsumer.submit {
                     pasteConsumer.consume(
@@ -236,7 +240,7 @@ class LinuxPasteboardService(
         if (preloadedImages.isNotEmpty() && isPureImageSelection(allowedTargets)) {
             val (mimeType, bytes) = preloadedImages.entries.first()
             val direct = LinuxDirectBytesTransferable(mimeType, bytes)
-            ownerTransferable = direct
+            lastObservedTransferable = direct
             val capturedSource = source
             captureConsumer.submit {
                 pasteConsumer.consume(
@@ -258,9 +262,9 @@ class LinuxPasteboardService(
         if (!isValidContents(contents)) {
             logger.warn { "Clipboard contents still invalid after backoff; this change may be lost" }
         }
-        if (contents != ownerTransferable) {
+        if (!isSelfPublishedTransferable(contents) && contents != lastObservedTransferable) {
             contents?.let {
-                ownerTransferable = it
+                lastObservedTransferable = it
                 val capturedSource = source
                 captureConsumer.submit {
                     val pasteTransferable =
@@ -344,12 +348,5 @@ class LinuxPasteboardService(
         stop()
         captureConsumer.close()
         super.shutdown()
-    }
-
-    override fun lostOwnership(
-        clipboard: Clipboard?,
-        contents: Transferable?,
-    ) {
-        owner = false
     }
 }

@@ -21,15 +21,19 @@ import com.destroyedteam.nemessixpaste.sync.FilePullService
 import com.destroyedteam.nemessixpaste.sync.PastePullCursorManager
 import com.destroyedteam.nemessixpaste.task.TaskBuilder
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.StripedMutex
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.update
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -56,6 +60,7 @@ class PasteReleaseService(
     private val syncRuntimeInfoDao: SyncRuntimeInfoDao,
     private val taskSubmitter: TaskSubmitter,
     private val userDataPathProvider: UserDataPathProvider,
+    private val nowMillis: () -> Long = { DateUtils.nowEpochMilliseconds() },
 ) {
 
     companion object {
@@ -66,11 +71,86 @@ class PasteReleaseService(
         // Burst events need no second sync; a later intentional re-copy still
         // reuses its history id but syncs again. This is NOT a dedup age cutoff.
         val IMAGE_DEDUP_WINDOW = 5.seconds
+
+        // Short window to suppress clipboard echoes when a Wayland/XWayland
+        // bridge or external clipboard manager strips LocalOnlyFlavor after we
+        // write a local-only (e.g. synced remote) payload to the OS clipboard.
+        val LOCAL_ONLY_ECHO_WINDOW = 5.seconds
+        private const val MAX_RECENT_SELF_WRITES = 16
+        private const val MAX_RECENT_REMOTE_ARRIVALS = 64
     }
+
+    private data class RecentLocalOnlySelfWrite(
+        val token: Long,
+        val pasteType: Int,
+        val hash: String,
+        val expiresAtMs: Long,
+    )
+
+    private data class RecentRemoteArrival(
+        val pasteId: Long,
+        val arrivedAtMs: Long,
+    )
 
     private val logger = KotlinLogging.logger {}
 
     private val localContentDedupMutex = StripedMutex()
+
+    private val nextSelfWriteToken = atomic(0L)
+    private val recentSelfWrites = atomic<List<RecentLocalOnlySelfWrite>>(emptyList())
+    private val recentRemoteArrivals = atomic<List<RecentRemoteArrival>>(emptyList())
+
+    fun recordLocalOnlySelfWrite(
+        pasteType: Int,
+        hash: String,
+    ): Long {
+        if (hash.isBlank()) return 0L
+        val now = nowMillis()
+        val token = nextSelfWriteToken.incrementAndGet()
+        val expiresAtMs = now + LOCAL_ONLY_ECHO_WINDOW.inWholeMilliseconds
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            (active + RecentLocalOnlySelfWrite(token, pasteType, hash, expiresAtMs))
+                .takeLast(MAX_RECENT_SELF_WRITES)
+        }
+        return token
+    }
+
+    fun removeLocalOnlySelfWrite(token: Long) {
+        if (token <= 0L) return
+        recentSelfWrites.update { current -> current.filterNot { it.token == token } }
+    }
+
+    private fun isRecentLocalOnlySelfWrite(
+        pasteType: Int,
+        hash: String,
+    ): Boolean {
+        if (hash.isBlank()) return false
+        val now = nowMillis()
+        var matched = false
+        recentSelfWrites.update { current ->
+            val active = current.filter { it.expiresAtMs > now }
+            matched = active.any { it.pasteType == pasteType && it.hash == hash }
+            active
+        }
+        return matched
+    }
+
+    private fun clearRecentLocalOnlySelfWrites() {
+        recentSelfWrites.value = emptyList()
+    }
+
+    private fun recordRecentRemoteArrival(pasteId: Long) {
+        val now = nowMillis()
+        val minKeepMs = now - IMAGE_DEDUP_WINDOW.inWholeMilliseconds * 2
+        recentRemoteArrivals.update { current ->
+            (current.filter { it.arrivedAtMs >= minKeepMs } + RecentRemoteArrival(pasteId, now))
+                .takeLast(MAX_RECENT_REMOTE_ARRIVALS)
+        }
+    }
+
+    private fun recentRemoteArrivalTime(pasteId: Long): Long? =
+        recentRemoteArrivals.value.lastOrNull { it.pasteId == pasteId }?.arrivedAtMs
 
     @OptIn(ExperimentalTime::class)
     private fun TaskBuilder.markDeleteSameHash(
@@ -149,6 +229,26 @@ class PasteReleaseService(
 
             val hash = firstItem.hash
             val pasteType = firstItem.getPasteType()
+
+            if (!pasteData.remote && hash.isNotEmpty()) {
+                if (isRecentLocalOnlySelfWrite(pasteType.type, hash)) {
+                    logger.info {
+                        "Suppressing clipboard echo matching recent local-only self-write " +
+                            "(type=${pasteType.type}, hash=${hash.take(12)}); discarding capture id=$id"
+                    }
+                    taskSubmitter.submit {
+                        database.transaction {
+                            writeLoadedRow(firstItem, remainingItems, size, hash, pasteType, id, null)
+                            if (database.pasteDatabaseQueries.change().executeAsOne() > 0) {
+                                database.pasteDatabaseQueries.markDeletePasteData(listOf(id))
+                                addDeletePasteTasks(listOf(id))
+                            }
+                        }
+                    }
+                    return@let
+                }
+                clearRecentLocalOnlySelfWrites()
+            }
 
             val change =
                 if (!pasteData.remote && hash.isNotEmpty()) {
@@ -441,12 +541,65 @@ class PasteReleaseService(
         )
     }
 
+    /**
+     * Suppresses a remote echo of a payload we already captured locally (or
+     * received from another peer) moments earlier — for example when an older
+     * peer or a VM shared-clipboard bridge bounces a copy right back with a
+     * different `appInstanceId` / `source`.
+     */
+    private suspend fun discardRecentCrossDeviceEcho(pasteData: PasteData): Boolean {
+        if (pasteData.isFileType() || pasteData.hash.isBlank()) {
+            return false
+        }
+        val windowMs = IMAGE_DEDUP_WINDOW.inWholeMilliseconds
+        val now = nowMillis()
+        val matched =
+            pasteDao
+                .getSameHashPasteDataIds(pasteData.hash, pasteData.pasteType, -1L)
+                .any { existingId ->
+                    val existing = pasteDao.getLoadedPasteDataBlock(existingId) ?: return@any false
+                    if (existing.appInstanceId == pasteData.appInstanceId) return@any false
+                    if (existing.hash != pasteData.hash || existing.pasteType != pasteData.pasteType) return@any false
+                    val withinWindow =
+                        if (!existing.remote) {
+                            // Use local wall clock against our own local capture so
+                            // cross-machine clock skew cannot defeat echo suppression.
+                            abs(now - existing.createTime) <= windowMs
+                        } else {
+                            // Prefer local reception timestamp so clock skew between two
+                            // remote peers (Peer B -> Peer A -> Peer C echo) cannot slip through.
+                            val arrivedAt = recentRemoteArrivalTime(existing.id)
+                            if (arrivedAt != null) {
+                                abs(now - arrivedAt) <= windowMs
+                            } else {
+                                abs(pasteData.createTime - existing.createTime) <= windowMs
+                            }
+                        }
+                    withinWindow
+                }
+        if (!matched) {
+            return false
+        }
+        logger.info {
+            "Discarding cross-device clipboard echo from ${pasteData.appInstanceId} " +
+                "(type=${pasteData.pasteType}, hash=${pasteData.hash.take(12)}, source=${pasteData.source})"
+        }
+        pastePullCursorManager.persistDiscardedMaxCreateTime(
+            appInstanceId = pasteData.appInstanceId,
+            createTime = pasteData.createTime,
+        )
+        return true
+    }
+
     suspend fun releaseRemotePasteData(
         pasteData: PasteData,
         tryWritePasteboard: (PasteData) -> Unit,
     ): Result<Unit> {
         return runCatching {
             if (discardOversizedRemoteNonFilePaste(pasteData)) {
+                return@runCatching
+            }
+            if (discardRecentCrossDeviceEcho(pasteData)) {
                 return@runCatching
             }
             val remotePasteDataId = pasteData.id
@@ -468,6 +621,7 @@ class PasteReleaseService(
                 val id: Long =
                     if (!isFileType) {
                         val newId = pasteDao.createPasteData(pasteData, PasteState.LOADED)
+                        recordRecentRemoteArrival(newId)
                         markDeleteSameHash(newId, pasteData.pasteType, pasteData.hash)
                         addRenderingTask(newId, pasteData.getType())
                         tryWritePasteboard(pasteData)

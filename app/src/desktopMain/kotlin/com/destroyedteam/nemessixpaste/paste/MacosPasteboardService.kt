@@ -47,6 +47,9 @@ class MacosPasteboardService(
     @Volatile
     override var ownerTransferable: Transferable? = null
 
+    @Volatile
+    private var lastObservedTransferable: Transferable? = null
+
     override val systemClipboard: Clipboard = Toolkit.getDefaultToolkit().systemClipboard
 
     private var job: Job? = null
@@ -119,9 +122,11 @@ class MacosPasteboardService(
                                         ) {
                                             getPasteboardContentsBySafe()
                                         }
-                                    if (contents != ownerTransferable) {
+                                    if (!isSelfPublishedTransferable(contents) &&
+                                        contents != lastObservedTransferable
+                                    ) {
                                         contents?.let {
-                                            ownerTransferable = it
+                                            lastObservedTransferable = it
                                             // Capture before launching the asynchronous consumer. The native
                                             // method rejects a clipboard generation changed during AWT loading.
                                             val nativeUrlPointer = MacosApi.INSTANCE.copyPasteboardUrl(changeCount)
@@ -173,13 +178,6 @@ class MacosPasteboardService(
                 delay(280L.milliseconds)
             }
         }
-    }
-
-    override fun lostOwnership(
-        clipboard: Clipboard?,
-        contents: Transferable?,
-    ) {
-        owner = false
     }
 
     @Synchronized
