@@ -1,3 +1,13 @@
+# [0.2.1] - 2026-12-04
+
+## NemessixPaste 0.2.1 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.2.1` since `v0.2.0`:
+
+- **Feature (macos):** Add macOS 27.3+ System & App Protection Override and Input Monitoring guided permission flow (#27)
+- **Fix (sync,inspector):** Eliminate cross-OS clipboard echo loop and move long-text inspector to shared background cache (#30)
+- **Maintenance (release):** Add automated rolling Release PR workflow for stable releases (#28)
+
 # [0.2.0] - 2026-12-03
 
 ## vNext: Shared Rust Core, Big Bang Split Words, Granular Extraction & Composite Paste
