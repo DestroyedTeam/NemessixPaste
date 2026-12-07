@@ -456,8 +456,7 @@ fun PasteDataScope.SidePasteItemView(
                 }
             }
 
-            // Synchronized top-edge focus beacon pill aligning vertically with the floating
-            // inspector bubble's bottom tracking indicator (Anchor Option A).
+            // Top-edge focus beacon pill highlighting the active card on the recall shelf.
             val reducedMotion = LocalSearchShelfReducedMotion.current
             val beaconProgress by animateFloatAsState(
                 targetValue = if (selected) 1f else 0f,

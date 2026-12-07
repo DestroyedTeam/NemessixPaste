@@ -107,10 +107,10 @@ fun ApplicationScope.NemessixPasteWindows(
 
     SearchWindow(windowIcon)
 
-    val bubbleWindowInfo by appWindowManager.bubbleWindowInfo.collectAsState()
-    if (bubbleWindowInfo.show) {
-        BubbleWindow(windowIcon)
-    }
+    // Keep BubbleWindow mounted alongside MainWindow/SearchWindow and toggle visibility via
+    // Window(visible = ...) so stepping across non-bubble cards (e.g. single images) never
+    // destroys and recreates the native AWT/NSWindow/HWND handle.
+    BubbleWindow(windowIcon)
 
     if (isMacos) {
         val permissionGuideHudInfo by appWindowManager.permissionGuideHudInfo.collectAsState()

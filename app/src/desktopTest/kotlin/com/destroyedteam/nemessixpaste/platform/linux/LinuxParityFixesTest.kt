@@ -468,20 +468,26 @@ class LinuxParityFixesTest {
         }
 
     @Test
-    fun `computeBubbleWindowY places BubbleWindow cleanly above SearchWindow across platforms`() {
+    fun `computeBubbleWindowY places BubbleWindow cleanly above SearchWindow and respects monitorTopY`() {
         val searchY = 782.dp
-        val bubbleHeight = 372.dp
+        val bubbleHeight = 368.dp
         val gap = 10.dp
-        val topBar = 72.dp
 
-        val linuxY = computeBubbleWindowY(searchY, bubbleHeight, gap, topBar, isLinux = true)
-        assertEquals(400.dp, linuxY)
-        assertTrue(linuxY + bubbleHeight <= searchY - gap)
+        val primaryY = computeBubbleWindowY(searchY, bubbleHeight, gap, monitorTopY = 0.dp)
+        assertEquals(404.dp, primaryY)
+        assertTrue(primaryY + bubbleHeight <= searchY - gap)
 
-        // Anchor Option A keeps the top search toolbar 100% unobstructed on macOS and Windows too.
-        val macY = computeBubbleWindowY(searchY, bubbleHeight, gap, topBar, isLinux = false)
-        assertEquals(400.dp, macY)
-        assertTrue(macY + bubbleHeight <= searchY - gap)
+        // Stacked upper monitor with negative coordinates must remain on that monitor instead of clamping to 0dp.
+        val upperMonitorY =
+            computeBubbleWindowY(
+                searchWindowY = (-332).dp,
+                bubbleWindowHeight = bubbleHeight,
+                gap = gap,
+                monitorTopY = (-1080).dp,
+            )
+        assertEquals((-710).dp, upperMonitorY)
+        assertTrue(upperMonitorY >= (-1080).dp)
+        assertTrue(upperMonitorY + bubbleHeight <= (-332).dp - gap)
     }
 
     @Test

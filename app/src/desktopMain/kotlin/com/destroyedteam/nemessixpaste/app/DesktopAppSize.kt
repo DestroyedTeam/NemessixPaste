@@ -338,6 +338,10 @@ class DesktopAppSize(
             )
         }.getOrNull()
 
+    @Volatile
+    var lastSearchUsableTopY: Dp = 0.dp
+        private set
+
     override fun getSearchWindowState(init: Boolean): WindowState {
         val graphicsDevice = getGraphicsDevice()
         val configuration = graphicsDevice.defaultConfiguration
@@ -348,12 +352,14 @@ class DesktopAppSize(
             }.getOrDefault(
                 Insets(0, 0, 0, 0),
             )
+        val usableBounds = usableScreenBounds(screenBounds, insets)
+        lastSearchUsableTopY = usableBounds.y.dp
         val sideSearchWindowHeight =
             _appSizeValue.value.sideSearchWindowHeight.value
                 .toInt()
         val bounds =
             searchShelfBounds(
-                usableScreenBounds(screenBounds, insets),
+                usableBounds,
                 sideSearchWindowHeight,
                 init,
             )

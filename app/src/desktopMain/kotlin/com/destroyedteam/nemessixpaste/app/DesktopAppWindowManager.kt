@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.app
 
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
@@ -81,6 +83,7 @@ data class WindowInfo(
     val state: WindowState,
     val trigger: WindowTrigger,
     val presentationId: Long = 0L,
+    val monitorTopY: Dp = 0.dp,
 )
 
 abstract class DesktopAppWindowManager(
@@ -136,6 +139,7 @@ abstract class DesktopAppWindowManager(
                 show = false,
                 state = appSize.getSearchWindowState(true),
                 trigger = WindowTrigger.INIT,
+                monitorTopY = appSize.lastSearchUsableTopY,
             ),
         )
     var searchWindowInfo: StateFlow<WindowInfo> = _searchWindowInfo
@@ -381,12 +385,15 @@ abstract class DesktopAppWindowManager(
             dismissSearchWindow()
         } else {
             saveCurrentActiveAppInfo()
+            val state = appSize.getSearchWindowState(false)
+            val monitorTopY = appSize.lastSearchUsableTopY
             _searchWindowInfo.update { current ->
                 current.copy(
                     show = true,
-                    state = appSize.getSearchWindowState(false),
+                    state = state,
                     trigger = windowTrigger,
                     presentationId = current.presentationId + 1L,
+                    monitorTopY = monitorTopY,
                 )
             }
         }
@@ -395,6 +402,7 @@ abstract class DesktopAppWindowManager(
     fun showSearchWindow(windowTrigger: WindowTrigger) {
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
+        val monitorTopY = appSize.lastSearchUsableTopY
         _searchWindowInfo.update { current ->
             current.copy(
                 show = true,
@@ -405,6 +413,7 @@ abstract class DesktopAppWindowManager(
                 // presentation its own identity so focus/session effects cannot reuse a retired
                 // native generation merely because the final show/trigger values are unchanged.
                 presentationId = current.presentationId + 1L,
+                monitorTopY = monitorTopY,
             )
         }
     }
@@ -412,6 +421,7 @@ abstract class DesktopAppWindowManager(
     fun showSearchWindowPreview() {
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
+        val monitorTopY = appSize.lastSearchUsableTopY
         _searchWindowInfo.update { current ->
             current.copy(
                 show = true,
@@ -425,13 +435,15 @@ abstract class DesktopAppWindowManager(
                     } else {
                         current.presentationId + 1L
                     },
+                monitorTopY = monitorTopY,
             )
         }
     }
 
     fun refreshSearchWindowState() {
         val state = appSize.getSearchWindowState(false)
-        _searchWindowInfo.update { current -> current.copy(state = state) }
+        val monitorTopY = appSize.lastSearchUsableTopY
+        _searchWindowInfo.update { current -> current.copy(state = state, monitorTopY = monitorTopY) }
     }
 
     /**

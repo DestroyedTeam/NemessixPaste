@@ -681,8 +681,11 @@ private fun applyTopRoundedWindowShape(
 
 /** Bubble-window compatibility: it needs popup level only and never installs the shelf material. */
 @Composable
-fun MacAcrylicEffect(window: ComposeWindow) {
-    LaunchedEffect(window) {
+fun MacAcrylicEffect(
+    window: ComposeWindow,
+    refreshKey: Any = Unit,
+) {
+    LaunchedEffect(window, refreshKey) {
         snapshotFlow { window.isDisplayable }
             .first { it }
         val windowHandle = window.windowHandle
