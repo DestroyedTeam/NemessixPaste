@@ -83,14 +83,10 @@ pub fn rejoin_tokens(
                         (Some(p), Some(c)) => {
                             if is_pure_punctuation(prev) || is_pure_punctuation(cur) {
                                 false
-                            } else if is_latin_or_digit(p) && is_latin_or_digit(c) {
-                                true
-                            } else if (is_cjk(p) && is_latin_or_digit(c))
-                                || (is_latin_or_digit(p) && is_cjk(c))
-                            {
-                                true
                             } else {
-                                false
+                                (is_latin_or_digit(p) && is_latin_or_digit(c))
+                                    || (is_cjk(p) && is_latin_or_digit(c))
+                                    || (is_latin_or_digit(p) && is_cjk(c))
                             }
                         }
                         _ => false,

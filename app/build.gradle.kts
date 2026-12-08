@@ -573,10 +573,30 @@ compose.desktop {
                 os.isWindows -> "nemessix_core.dll"
                 else -> "libnemessix_core.so"
             }
+        val rustCorePrebuiltDir =
+            providers
+                .gradleProperty("rustCorePrebuiltDir")
+                .orNull
+                ?.takeIf { it.isNotBlank() }
+                ?.let { rootProject.file(it) }
+                ?: layout.projectDirectory.dir("rust-core").asFile
+        val requireAllRustCoreTargets =
+            providers
+                .gradleProperty("requireAllRustCoreTargets")
+                .map { it.equals("true", ignoreCase = true) }
+                .getOrElse(false)
+        val prebuiltHostRustLib = File(rustCorePrebuiltDir, "$rustJnaArchDir/$rustLibFileName")
+        val hasPrebuiltHostRustLib = prebuiltHostRustLib.isFile && prebuiltHostRustLib.length() > 0L
+        val hostBuiltRustLibDir =
+            layout.buildDirectory
+                .dir("generated/rust-host/$rustJnaArchDir")
+                .get()
+                .asFile
+        val hostBuiltRustLibFile = File(hostBuiltRustLibDir, rustLibFileName)
         val buildNemessixCoreTask =
             tasks.register<Exec>("buildNemessixCore") {
                 group = "build"
-                description = "Compile crates/nemessix-core shared library and stage it for JNA loading"
+                description = "Compile crates/nemessix-core shared library for the host platform"
                 workingDir = rustCrateDir
                 val cargoExe =
                     listOf(
@@ -586,24 +606,98 @@ compose.desktop {
                 inputs.file(File(rustCrateDir, "Cargo.toml"))
                 inputs.file(File(rustCrateDir, "Cargo.lock"))
                 inputs.dir(File(rustCrateDir, "src"))
-                val stagedDir =
-                    layout.buildDirectory
-                        .dir("generated/rust/$rustJnaArchDir")
-                        .get()
-                        .asFile
-                val stagedFile = File(stagedDir, rustLibFileName)
-                outputs.file(stagedFile)
+                outputs.file(hostBuiltRustLibFile)
                 doLast {
                     val built = File(rustCrateDir, "target/release/$rustLibFileName")
                     check(built.isFile) { "Rust build succeeded but $built was not found" }
-                    stagedDir.mkdirs()
-                    built.copyTo(stagedFile, overwrite = true)
+                    hostBuiltRustLibDir.mkdirs()
+                    built.copyTo(hostBuiltRustLibFile, overwrite = true)
+                }
+            }
+        val stagedRustRootDir =
+            layout.buildDirectory
+                .dir("generated/rust")
+                .get()
+                .asFile
+        val allowedRustLibNames =
+            listOf(
+                "libnemessix_core.dylib",
+                "nemessix_core.dll",
+                "libnemessix_core.so",
+            )
+        val requiredReleaseRustCoreTargets =
+            listOf(
+                "darwin-aarch64/libnemessix_core.dylib",
+                "darwin-x86-64/libnemessix_core.dylib",
+                "win32-x86-64/nemessix_core.dll",
+                "linux-x86-64/libnemessix_core.so",
+                "linux-aarch64/libnemessix_core.so",
+            )
+        val stageNemessixCoreTask =
+            tasks.register("stageNemessixCore") {
+                group = "build"
+                description = "Stage prebuilt and/or host-compiled nemessix-core libraries for JNA loading"
+                if (!hasPrebuiltHostRustLib) {
+                    dependsOn(buildNemessixCoreTask)
+                    inputs.file(hostBuiltRustLibFile)
+                }
+                inputs.property("requireAllRustCoreTargets", requireAllRustCoreTargets)
+                inputs.property("rustJnaArchDir", rustJnaArchDir)
+                inputs.property("rustLibFileName", rustLibFileName)
+                inputs.property("hasPrebuiltHostRustLib", hasPrebuiltHostRustLib)
+                inputs.files(
+                    fileTree(rustCorePrebuiltDir) {
+                        include(
+                            "*/libnemessix_core.dylib",
+                            "*/nemessix_core.dll",
+                            "*/libnemessix_core.so",
+                        )
+                    },
+                )
+                outputs.dir(stagedRustRootDir)
+                doLast {
+                    stagedRustRootDir.deleteRecursively()
+                    stagedRustRootDir.mkdirs()
+                    if (rustCorePrebuiltDir.isDirectory) {
+                        rustCorePrebuiltDir
+                            .listFiles()
+                            ?.filter { it.isDirectory }
+                            ?.forEach { archDir ->
+                                allowedRustLibNames.forEach { libName ->
+                                    val candidate = File(archDir, libName)
+                                    if (candidate.isFile && candidate.length() > 0L) {
+                                        val destDir = File(stagedRustRootDir, archDir.name)
+                                        destDir.mkdirs()
+                                        candidate.copyTo(File(destDir, libName), overwrite = true)
+                                    }
+                                }
+                            }
+                    }
+                    val stagedHostLib = File(stagedRustRootDir, "$rustJnaArchDir/$rustLibFileName")
+                    if (!stagedHostLib.isFile || stagedHostLib.length() == 0L) {
+                        check(hostBuiltRustLibFile.isFile && hostBuiltRustLibFile.length() > 0L) {
+                            "Host Rust library was not staged or built: $hostBuiltRustLibFile"
+                        }
+                        stagedHostLib.parentFile.mkdirs()
+                        hostBuiltRustLibFile.copyTo(stagedHostLib, overwrite = true)
+                    }
+                    if (requireAllRustCoreTargets) {
+                        val missingTargets =
+                            requiredReleaseRustCoreTargets.filter { relPath ->
+                                val targetFile = File(stagedRustRootDir, relPath)
+                                !targetFile.isFile || targetFile.length() == 0L
+                            }
+                        check(missingTargets.isEmpty()) {
+                            "Missing required release nemessix-core libraries in $stagedRustRootDir: " +
+                                missingTargets.joinToString(", ")
+                        }
+                    }
                 }
             }
         tasks.named<ProcessResources>("desktopProcessResources") {
-            dependsOn(buildNemessixCoreTask)
+            dependsOn(stageNemessixCoreTask)
             from(
-                buildNemessixCoreTask.map {
+                stageNemessixCoreTask.map {
                     layout.buildDirectory.dir("generated/rust").get()
                 },
             ) {
