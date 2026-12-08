@@ -126,3 +126,56 @@ interface PairingV4Coordinator {
         winnerGroupId: String,
     ): Result<Unit>
 }
+
+/**
+ * Cryptographically authenticated, SPAKE2-derived merge session stored exclusively in memory
+ * after `confirmB` verification detects independent multi-member SyncGroups (`R2-P0-01`).
+ */
+data class AuthenticatedPairingMergeSession(
+    val sessionId: String,
+    val aeadKeyBytes: ByteArray,
+    val localGroupId: String,
+    val remoteGroupId: String,
+    val peerDeviceId: String,
+    val peerSignPubB64: String,
+    val peerEndpoints: List<String>,
+    val expiresAtMs: Long,
+    val approvedWinnerGroupId: String? = null,
+) {
+    fun copyWithApproval(winnerGroupId: String): AuthenticatedPairingMergeSession =
+        copy(
+            aeadKeyBytes = aeadKeyBytes.copyOf(),
+            approvedWinnerGroupId = winnerGroupId,
+        )
+
+    fun zeroize() {
+        aeadKeyBytes.fill(0)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AuthenticatedPairingMergeSession) return false
+        return sessionId == other.sessionId &&
+            aeadKeyBytes.contentEquals(other.aeadKeyBytes) &&
+            localGroupId == other.localGroupId &&
+            remoteGroupId == other.remoteGroupId &&
+            peerDeviceId == other.peerDeviceId &&
+            peerSignPubB64 == other.peerSignPubB64 &&
+            peerEndpoints == other.peerEndpoints &&
+            expiresAtMs == other.expiresAtMs &&
+            approvedWinnerGroupId == other.approvedWinnerGroupId
+    }
+
+    override fun hashCode(): Int {
+        var result = sessionId.hashCode()
+        result = 31 * result + aeadKeyBytes.contentHashCode()
+        result = 31 * result + localGroupId.hashCode()
+        result = 31 * result + remoteGroupId.hashCode()
+        result = 31 * result + peerDeviceId.hashCode()
+        result = 31 * result + peerSignPubB64.hashCode()
+        result = 31 * result + peerEndpoints.hashCode()
+        result = 31 * result + expiresAtMs.hashCode()
+        result = 31 * result + (approvedWinnerGroupId?.hashCode() ?: 0)
+        return result
+    }
+}

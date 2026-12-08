@@ -79,61 +79,29 @@ data class GroupMergeHttpResponse(
 @Serializable
 data class LegacyUpgradeHttpRequest(
     val legacyAppInstanceId: String,
-    val peerDeviceId: String,
-    val groupId: String? = null,
-    val verificationCode: String? = null,
-    val joinIntentJson: String? = null,
-    val inviterEndpoints: List<String> = emptyList(),
-    val inviterSignPubB64: String? = null,
-    val groupName: String? = null,
-    val eventsJson: List<String> = emptyList(),
-    val wrappedGskJson: String? = null,
-    val groupHintKeyB64: String? = null,
+    val phase: Int,
+    val ciphertextB64: String,
 )
 
 @Serializable
 data class LegacyUpgradeHttpResponse(
     val ok: Boolean,
-    val deviceId: String? = null,
-    val legacyAppInstanceId: String? = null,
-    val groupId: String? = null,
-    val groupName: String? = null,
-    val joinIntentJson: String? = null,
-    val eventsJson: List<String> = emptyList(),
-    val wrappedGskJson: String? = null,
-    val groupHintKeyB64: String? = null,
+    val ciphertextB64: String? = null,
     val errorCode: String? = null,
     val message: String? = null,
 )
 
 @Serializable
 data class PairingMergeExchangeRequest(
-    val action: String, // "PROPOSE" | "COMMIT"
-    val sessionId: String? = null,
-    val remoteGroupId: String,
-    val remoteEventsJson: List<String>,
-    val winnerGroupId: String? = null,
-    val remoteCoSignerDeviceId: String? = null,
-    val remoteCoSignerSignPubB64: String? = null,
-    val remoteCoSignatureB64: String? = null,
-    val groupHintKeyB64: String? = null,
-    val remoteEndpoints: List<String> = emptyList(),
+    val sessionId: String,
+    val senderDeviceId: String,
+    val ciphertextB64: String,
 )
 
 @Serializable
 data class PairingMergeExchangeResponse(
     val ok: Boolean,
-    val winnerGroupId: String? = null,
-    val loserGroupId: String? = null,
-    val localGroupId: String? = null,
-    val localEventsJson: List<String> = emptyList(),
-    val coSignerDeviceId: String? = null,
-    val coSignerSignPubB64: String? = null,
-    val coSignatureB64: String? = null,
-    val mergedGroupId: String? = null,
-    val mergedEventsJson: List<String> = emptyList(),
-    val groupHintKeyB64: String? = null,
-    val activeKeyEpoch: Long? = null,
+    val ciphertextB64: String? = null,
     val errorCode: String? = null,
     val message: String? = null,
 )
@@ -281,18 +249,18 @@ fun Routing.syncV4Routing(
     post("/sync/v4/pairing/merge") {
         val raw = runCatching { call.receiveText() }.getOrNull()
         val req = raw?.let { runCatching { json.decodeFromString<PairingMergeExchangeRequest>(it) }.getOrNull() }
-        if (req == null || req.remoteGroupId.isBlank() || req.remoteEventsJson.isEmpty()) {
+        if (req == null || req.sessionId.isBlank() || req.senderDeviceId.isBlank() || req.ciphertextB64.isBlank()) {
             call.respondText(
                 text =
                     json.encodeToString(
                         PairingMergeExchangeResponse(
                             ok = false,
-                            errorCode = "PAIRING_MERGE_BAD_REQUEST",
-                            message = "Invalid /sync/v4/pairing/merge JSON",
+                            errorCode = "PAIRING_MERGE_UNAUTHORIZED",
+                            message = "Authenticated encrypted /sync/v4/pairing/merge envelope required",
                         ),
                     ),
                 contentType = ContentType.Application.Json,
-                status = HttpStatusCode.BadRequest,
+                status = HttpStatusCode.Unauthorized,
             )
             return@post
         }
@@ -326,7 +294,9 @@ fun Routing.syncV4Routing(
             when {
                 resp.ok -> HttpStatusCode.OK
                 resp.errorCode == "PAIRING_MERGE_UNAUTHORIZED" -> HttpStatusCode.Unauthorized
-                resp.errorCode == "PAIRING_MERGE_FORBIDDEN" -> HttpStatusCode.Forbidden
+                resp.errorCode == "PAIRING_MERGE_FORBIDDEN" ||
+                    resp.errorCode == DefaultPairingV4Coordinator.CODE_MERGE_AWAITING_PEER_APPROVAL ->
+                    HttpStatusCode.Forbidden
                 resp.errorCode == "PAIRING_MERGE_INTERNAL_ERROR" -> HttpStatusCode.InternalServerError
                 else -> HttpStatusCode.BadRequest
             }
@@ -338,24 +308,24 @@ fun Routing.syncV4Routing(
     }
 
     // -------------------------------------------------------------------------
-    // 1b. Legacy v2/v3 -> SyncGroup v4 signed JoinIntent exchange (M1B-G-06)
+    // 1b. Legacy v2/v3 -> SyncGroup v4 signed JoinIntent exchange (M1B-G-06, R2-P0-02)
     // -------------------------------------------------------------------------
 
     post("/sync/v4/legacy/upgrade") {
         val raw = runCatching { call.receiveText() }.getOrNull()
         val req = raw?.let { runCatching { json.decodeFromString<LegacyUpgradeHttpRequest>(it) }.getOrNull() }
-        if (req == null || req.legacyAppInstanceId.isBlank() || req.peerDeviceId.isBlank()) {
+        if (req == null || req.legacyAppInstanceId.isBlank() || req.ciphertextB64.isBlank() || req.phase !in 1..2) {
             call.respondText(
                 text =
                     json.encodeToString(
                         LegacyUpgradeHttpResponse(
                             ok = false,
-                            errorCode = "LEGACY_UPGRADE_BAD_REQUEST",
-                            message = "Invalid /sync/v4/legacy/upgrade JSON",
+                            errorCode = "LEGACY_UPGRADE_UNAUTHORIZED",
+                            message = "Authenticated encrypted /sync/v4/legacy/upgrade envelope required",
                         ),
                     ),
                 contentType = ContentType.Application.Json,
-                status = HttpStatusCode.BadRequest,
+                status = HttpStatusCode.Unauthorized,
             )
             return@post
         }
@@ -388,8 +358,10 @@ fun Routing.syncV4Routing(
         val status =
             when {
                 resp.ok -> HttpStatusCode.OK
+                resp.errorCode == "UPGRADE_REQUIRED" -> HttpStatusCode.UpgradeRequired
                 resp.errorCode == "LEGACY_UPGRADE_UNAUTHORIZED" -> HttpStatusCode.Unauthorized
-                resp.errorCode == "LEGACY_UPGRADE_FORBIDDEN" -> HttpStatusCode.Forbidden
+                resp.errorCode == "LEGACY_UPGRADE_FORBIDDEN" ||
+                    resp.errorCode == "LEGACY_UPGRADE_APPROVAL_REQUIRED" -> HttpStatusCode.Forbidden
                 resp.errorCode == "LEGACY_UPGRADE_NOT_FOUND" -> HttpStatusCode.NotFound
                 resp.errorCode == "LEGACY_UPGRADE_CONFLICT" -> HttpStatusCode.Conflict
                 resp.errorCode == "LEGACY_UPGRADE_RATE_LIMITED" -> HttpStatusCode.TooManyRequests

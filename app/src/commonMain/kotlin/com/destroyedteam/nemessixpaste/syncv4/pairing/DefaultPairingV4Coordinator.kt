@@ -8,6 +8,9 @@ import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1HttpCryptoHelper
 import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.HMAC
+import dev.whyoleg.cryptography.algorithms.SHA256
 import dev.whyoleg.cryptography.random.CryptographyRandom
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.*
@@ -242,6 +245,7 @@ class DefaultPairingV4Coordinator(
 
     private var activeWindow: ActiveWindowSecrets? = null
     private val acceptorAttempts = LinkedHashMap<String, AcceptorAttempt>()
+    private val authenticatedMergeSessions = LinkedHashMap<String, AuthenticatedPairingMergeSession>()
     private var pendingApprovalDeferred: CompletableDeferred<ApprovalResolution>? = null
     private var pendingApprovalSessionId: String? = null
     private var windowExpiryJob: Job? = null
@@ -428,12 +432,60 @@ class DefaultPairingV4Coordinator(
         winnerGroupId: String,
     ): Result<Unit> =
         runCatching {
+            val trimmedWinner = winnerGroupId.trim()
+            require(trimmedWinner.isNotEmpty()) { "winnerGroupId must not be blank" }
+            val hasAuthenticatedSession =
+                mutex.withLock {
+                    pruneExpiredMergeSessionsLocked(nowMs())
+                    val existing = authenticatedMergeSessions[sessionId]
+                    if (existing != null) {
+                        require(trimmedWinner == existing.localGroupId || trimmedWinner == existing.remoteGroupId) {
+                            "winnerGroupId=$trimmedWinner does not match either merging group"
+                        }
+                        authenticatedMergeSessions[sessionId] = existing.copyWithApproval(trimmedWinner)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            val hasReachablePeerEndpoint =
+                _state.value.pendingMerge
+                    ?.takeIf { it.sessionId == sessionId }
+                    ?.peerEndpoints
+                    ?.any { it.isNotBlank() } == true
             val callback = onMergeApproved
-            if (callback != null) {
-                callback(sessionId, winnerGroupId).getOrThrow()
+            if (callback != null && (!hasAuthenticatedSession || hasReachablePeerEndpoint)) {
+                val outcome = callback(sessionId, trimmedWinner)
+                if (outcome.isFailure) {
+                    val errMsg = outcome.exceptionOrNull()?.message.orEmpty()
+                    if (hasAuthenticatedSession && errMsg.contains(CODE_MERGE_AWAITING_PEER_APPROVAL)) {
+                        // Local admin explicitly approved; keep authenticated session active until peer approves.
+                        return@runCatching
+                    }
+                    throw outcome.exceptionOrNull()!!
+                }
             }
-            _state.update { it.copy(pendingMerge = null) }
+            if (!hasAuthenticatedSession) {
+                _state.update { it.copy(pendingMerge = null) }
+            }
         }
+
+    suspend fun getAuthenticatedMergeSession(sessionId: String): AuthenticatedPairingMergeSession? =
+        mutex.withLock {
+            pruneExpiredMergeSessionsLocked(nowMs())
+            authenticatedMergeSessions[sessionId]?.let { s ->
+                s.copy(aeadKeyBytes = s.aeadKeyBytes.copyOf())
+            }
+        }
+
+    suspend fun consumeAuthenticatedMergeSession(sessionId: String) {
+        mutex.withLock {
+            authenticatedMergeSessions.remove(sessionId)?.zeroize()
+            if (_state.value.pendingMerge?.sessionId == sessionId) {
+                _state.update { it.copy(pendingMerge = null) }
+            }
+        }
+    }
 
     // =========================================================================
     // Server-side `/sync/v4/pairing/{info,hello,verify,ack}` handlers
@@ -728,19 +780,60 @@ class DefaultPairingV4Coordinator(
             rateLimiter.recordVerifySuccess(sourceIp, request.bDeviceId)
 
             // Extract decrypted deviceContext — compute machineHint immediately & NEVER log/persist raw osHardwareUuid!
-            val decryptedCtxB64 = verifyResult.getOrThrow()["deviceContextPlaintextB64"]!!.jsonPrimitive.content
+            val verifyObj = verifyResult.getOrThrow()
+            val decryptedCtxB64 = verifyObj["deviceContextPlaintextB64"]!!.jsonPrimitive.content
+            val spakeTranscriptHashB64 = verifyObj["spakeTranscriptHashB64"]!!.jsonPrimitive.content
             val deviceCtx =
                 runCatching {
                     json.decodeFromString<PairingV4DeviceContext>(codecs.base64Decode(decryptedCtxB64).decodeToString())
                 }.getOrDefault(PairingV4DeviceContext())
 
             val activeMembers = syncGroupService.getActiveMembers()
-            // M1B-G-02: Never overwrite an independent multi-device group; require explicit dual-admin GROUP_MERGE!
+            // M1B-G-02 & R2-P0-01: Never overwrite an independent multi-device group; bind authenticated
+            // SPAKE2-derived AEAD merge session and require explicit dual-admin confirmation!
             if (!deviceCtx.existingGroupId.isNullOrBlank() &&
                 deviceCtx.existingGroupId != group.groupId &&
                 deviceCtx.existingMemberCount > 1 &&
                 activeMembers.size > 1
             ) {
+                val peerSignPubBytes =
+                    request.joinIntent.jsonObject["targetSignPub"]
+                        ?.jsonArray
+                        ?.map { it.jsonPrimitive.intOrNull?.toByte() ?: 0 }
+                        ?.toByteArray()
+                        ?: ByteArray(0)
+                val peerSignPubB64 = codecs.base64Encode(peerSignPubBytes)
+                val transcriptBytes = codecs.base64Decode(spakeTranscriptHashB64)
+                val aeadKeyBytes =
+                    try {
+                        derivePairingMergeAeadKey(
+                            spakeTranscriptHashBytes = transcriptBytes,
+                            sessionId = request.sessionIdB64,
+                            deviceIdA = identity.deviceId,
+                            deviceIdB = request.bDeviceId,
+                            groupIdA = group.groupId,
+                            groupIdB = deviceCtx.existingGroupId,
+                        )
+                    } finally {
+                        transcriptBytes.fill(0)
+                    }
+                val now = nowMs()
+                mutex.withLock {
+                    pruneExpiredMergeSessionsLocked(now)
+                    authenticatedMergeSessions.remove(request.sessionIdB64)?.zeroize()
+                    authenticatedMergeSessions[request.sessionIdB64] =
+                        AuthenticatedPairingMergeSession(
+                            sessionId = request.sessionIdB64,
+                            aeadKeyBytes = aeadKeyBytes,
+                            localGroupId = group.groupId,
+                            remoteGroupId = deviceCtx.existingGroupId,
+                            peerDeviceId = request.bDeviceId,
+                            peerSignPubB64 = peerSignPubB64,
+                            peerEndpoints = deviceCtx.endpoints,
+                            expiresAtMs = now + MERGE_SESSION_TTL_MS,
+                            approvedWinnerGroupId = null,
+                        )
+                }
                 _state.update {
                     it.copy(
                         pendingMerge =
@@ -1250,11 +1343,45 @@ class DefaultPairingV4Coordinator(
         val pAB64 = started["pAB64"]!!.jsonPrimitive.content
         val nonceBB64 = started["nonceBB64"]!!.jsonPrimitive.content
 
-        fun buildMergeRequiredOutcome(
+        suspend fun buildMergeRequiredOutcome(
             localGroupId: String,
             localGroupName: String,
             localMemberCount: Int,
+            spakeTranscriptHashB64: String? = null,
         ): PairingV4JoinOutcome {
+            if (!spakeTranscriptHashB64.isNullOrBlank() && localGroupId.isNotBlank()) {
+                val transcriptBytes = codecs.base64Decode(spakeTranscriptHashB64)
+                val aeadKeyBytes =
+                    try {
+                        derivePairingMergeAeadKey(
+                            spakeTranscriptHashBytes = transcriptBytes,
+                            sessionId = info.sessionIdB64,
+                            deviceIdA = localIdentity.deviceId,
+                            deviceIdB = info.aDeviceId,
+                            groupIdA = localGroupId,
+                            groupIdB = info.aGroupId,
+                        )
+                    } finally {
+                        transcriptBytes.fill(0)
+                    }
+                val now = nowMs()
+                mutex.withLock {
+                    pruneExpiredMergeSessionsLocked(now)
+                    authenticatedMergeSessions.remove(info.sessionIdB64)?.zeroize()
+                    authenticatedMergeSessions[info.sessionIdB64] =
+                        AuthenticatedPairingMergeSession(
+                            sessionId = info.sessionIdB64,
+                            aeadKeyBytes = aeadKeyBytes,
+                            localGroupId = localGroupId,
+                            remoteGroupId = info.aGroupId,
+                            peerDeviceId = info.aDeviceId,
+                            peerSignPubB64 = info.aSignPubB64,
+                            peerEndpoints = listOf(endpoint),
+                            expiresAtMs = now + MERGE_SESSION_TTL_MS,
+                            approvedWinnerGroupId = null,
+                        )
+                }
+            }
             _state.update {
                 it.copy(
                     pendingMerge =
@@ -1391,6 +1518,7 @@ class DefaultPairingV4Coordinator(
                         )
                     }
 
+            val initiatorTranscriptHashB64 = verifyCrypto["spakeTranscriptHashB64"]!!.jsonPrimitive.content
             val verifyReq =
                 PairingV4VerifyRequest(
                     attemptId = hello.attemptId,
@@ -1421,6 +1549,7 @@ class DefaultPairingV4Coordinator(
                         localGroupId = localGroup?.groupId.orEmpty(),
                         localGroupName = localGroup?.groupName.orEmpty(),
                         localMemberCount = localMemberCount,
+                        spakeTranscriptHashB64 = initiatorTranscriptHashB64,
                     )
                 }
                 return PairingV4JoinOutcome(
@@ -1441,6 +1570,7 @@ class DefaultPairingV4Coordinator(
                     localGroupId = localGroup.groupId,
                     localGroupName = localGroup.groupName,
                     localMemberCount = localMemberCount,
+                    spakeTranscriptHashB64 = initiatorTranscriptHashB64,
                 )
             }
 
@@ -1484,6 +1614,7 @@ class DefaultPairingV4Coordinator(
                                 localGroupId = localGroup.groupId,
                                 localGroupName = localGroup.groupName,
                                 localMemberCount = localMemberCount,
+                                spakeTranscriptHashB64 = initiatorTranscriptHashB64,
                             )
                         }
                         return PairingV4JoinOutcome(
@@ -1707,6 +1838,40 @@ class DefaultPairingV4Coordinator(
         }
     }
 
+    private fun pruneExpiredMergeSessionsLocked(now: Long) {
+        val iter = authenticatedMergeSessions.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (now > entry.value.expiresAtMs) {
+                entry.value.zeroize()
+                iter.remove()
+            }
+        }
+        while (authenticatedMergeSessions.size > MAX_AUTHENTICATED_MERGE_SESSIONS) {
+            val oldestKey = authenticatedMergeSessions.keys.firstOrNull() ?: break
+            authenticatedMergeSessions.remove(oldestKey)?.zeroize()
+        }
+    }
+
+    private suspend fun derivePairingMergeAeadKey(
+        spakeTranscriptHashBytes: ByteArray,
+        sessionId: String,
+        deviceIdA: String,
+        deviceIdB: String,
+        groupIdA: String,
+        groupIdB: String,
+    ): ByteArray {
+        val sortedDevices = listOf(deviceIdA, deviceIdB).sorted().joinToString("|")
+        val sortedGroups = listOf(groupIdA, groupIdB).sorted().joinToString("|")
+        val info = "np-v4-pairing-merge-aead-v1|$sessionId|$sortedDevices|$sortedGroups".encodeToByteArray()
+        return CryptographyProvider.Default
+            .get(HMAC)
+            .keyDecoder(SHA256)
+            .decodeFromByteArray(HMAC.Key.Format.RAW, spakeTranscriptHashBytes)
+            .signatureGenerator()
+            .generateSignature(info)
+    }
+
     private fun extractLatestWrappedGskForDevice(
         compiledRosterJson: String,
         deviceId: String,
@@ -1770,6 +1935,8 @@ class DefaultPairingV4Coordinator(
         activeWindow?.let { crypto.handleClose(it.tokenMachineHandle) }
         acceptorAttempts.values.forEach { crypto.handleClose(it.handle) }
         acceptorAttempts.clear()
+        authenticatedMergeSessions.values.forEach { it.zeroize() }
+        authenticatedMergeSessions.clear()
         bonjourService?.setPairingV4Beacon(null)
         if (ownsHttpClient) {
             client.close()
@@ -1782,8 +1949,11 @@ class DefaultPairingV4Coordinator(
         const val APPROVAL_TIMEOUT_MS: Long = 60_000L
         const val MAX_ACTIVE_ATTEMPTS: Int = 16
         private const val ATTEMPT_TTL_MS: Long = 120_000L
+        private const val MERGE_SESSION_TTL_MS: Long = 300_000L
+        private const val MAX_AUTHENTICATED_MERGE_SESSIONS: Int = 16
         const val CODE_COOKIE_REQUIRED: String = "PAIRING_COOKIE_REQUIRED"
         const val CODE_GROUP_MERGE_REQUIRED: String = "GROUP_MERGE_REQUIRED"
+        const val CODE_MERGE_AWAITING_PEER_APPROVAL: String = "PAIRING_MERGE_AWAITING_PEER_APPROVAL"
         const val CODE_ATTEMPTS_EXHAUSTED: String = "PAIRING_ATTEMPTS_EXHAUSTED"
 
         private val INVITE_URI_FALLBACK_REGEX = Regex("npp4://v4/\\S+")

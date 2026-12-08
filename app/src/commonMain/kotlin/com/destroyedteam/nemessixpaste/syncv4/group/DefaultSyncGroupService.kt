@@ -307,6 +307,14 @@ class DefaultSyncGroupService(
     private val gskVault = GskGraceVault()
     private val activeChannelsMap = LinkedHashMap<String, ActivePeerChannel>()
 
+    private data class LegacyUpgradeApproval(
+        val verificationCode: String,
+        val expiresAtMs: Long,
+    )
+
+    private val approvedLegacyUpgrades = LinkedHashMap<String, LegacyUpgradeApproval>()
+    private val pendingLegacyUpgradePrompts = LinkedHashSet<String>()
+
     private val _status = MutableStateFlow<SyncGroupStatusSnapshot?>(null)
     override val status: StateFlow<SyncGroupStatusSnapshot?> = _status.asStateFlow()
 
@@ -1877,11 +1885,122 @@ class DefaultSyncGroupService(
             val legacyPeer =
                 snapshot?.legacyPeers?.firstOrNull { it.appInstanceId == legacyAppInstanceId }
                     ?: error("Legacy peer $legacyAppInstanceId not found")
+            val code =
+                legacyPeer.upgradeVerificationCode?.takeIf { it.length == 6 && it.all(Char::isDigit) }
+                    ?: error("Missing 6-digit upgrade verification code for $legacyAppInstanceId")
+            // Explicitly record local user's 1-click confirmation so bidirectional upgrade is mutually authorized.
+            approveLegacyV2ToV4Upgrade(legacyAppInstanceId, code).getOrThrow()
             val handler =
                 onRequestLegacyUpgrade
                     ?: error("Legacy v2->v4 upgrade transport is not configured for $legacyAppInstanceId")
             handler(legacyPeer).getOrThrow()
         }
+
+    override suspend fun approveLegacyV2ToV4Upgrade(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Result<Unit> =
+        runCatching {
+            val trimmedId = legacyAppInstanceId.trim()
+            val trimmedCode = verificationCode.trim()
+            require(trimmedId.isNotBlank()) { "legacyAppInstanceId must not be blank" }
+            require(trimmedCode.length == 6 && trimmedCode.all(Char::isDigit)) {
+                "verificationCode must be a 6-digit numeric code"
+            }
+            val group = ensureInitialized()
+            require(!syncGroupDao.isLegacyAppInstanceMigratedToV4(trimmedId)) {
+                "Legacy peer $trimmedId is already migrated to SyncGroup v4"
+            }
+            val expected =
+                expectedLegacyUpgradeVerificationCode(trimmedId)
+                    ?: error("Legacy peer $trimmedId is not a paired legacy bridge peer")
+            require(constantTimeStringEquals(trimmedCode, expected)) {
+                "Verification code mismatch for legacy peer $trimmedId"
+            }
+            val now = nowMs()
+            mutex.withLock {
+                pruneExpiredLegacyApprovalsLocked(now)
+                approvedLegacyUpgrades[trimmedId] =
+                    LegacyUpgradeApproval(
+                        verificationCode = expected,
+                        expiresAtMs = now + LEGACY_UPGRADE_APPROVAL_TTL_MS,
+                    )
+                pendingLegacyUpgradePrompts.remove(trimmedId)
+                publishSnapshotLocked(group)
+            }
+        }
+
+    override suspend fun isLegacyV2ToV4UpgradeApproved(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Boolean =
+        mutex.withLock {
+            val now = nowMs()
+            pruneExpiredLegacyApprovalsLocked(now)
+            val approval = approvedLegacyUpgrades[legacyAppInstanceId] ?: return@withLock false
+            approval.expiresAtMs >= now && constantTimeStringEquals(approval.verificationCode, verificationCode)
+        }
+
+    override suspend fun consumeApprovedLegacyV2ToV4Upgrade(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Boolean =
+        mutex.withLock {
+            val now = nowMs()
+            pruneExpiredLegacyApprovalsLocked(now)
+            val approval = approvedLegacyUpgrades[legacyAppInstanceId] ?: return@withLock false
+            if (approval.expiresAtMs < now || !constantTimeStringEquals(approval.verificationCode, verificationCode)) {
+                return@withLock false
+            }
+            approvedLegacyUpgrades.remove(legacyAppInstanceId)
+            pendingLegacyUpgradePrompts.remove(legacyAppInstanceId)
+            true
+        }
+
+    override suspend fun expectedLegacyUpgradeVerificationCode(legacyAppInstanceId: String): String? {
+        val trimmed = legacyAppInstanceId.trim()
+        if (trimmed.isBlank()) return null
+        if (!isLegacyBridgePeer(trimmed)) return null
+        val group = syncGroupDao.getActiveSyncGroup() ?: ensureInitialized()
+        val localLegacyId = localLegacyAppInstanceIdProvider().ifBlank { group.localDeviceId }
+        return computeUpgradeVerificationCode(localLegacyId, trimmed)
+    }
+
+    override suspend fun recordIncomingLegacyUpgradePrompt(
+        legacyAppInstanceId: String,
+        peerDeviceId: String,
+    ) {
+        mutex.withLock {
+            pendingLegacyUpgradePrompts.add(legacyAppInstanceId)
+            syncGroupDao.getActiveSyncGroup()?.let { publishSnapshotLocked(it) }
+        }
+        logger.info {
+            "Recorded pending 1-click legacy upgrade prompt for legacyAppInstanceId=$legacyAppInstanceId peer=$peerDeviceId"
+        }
+    }
+
+    private fun pruneExpiredLegacyApprovalsLocked(now: Long) {
+        val iter = approvedLegacyUpgrades.entries.iterator()
+        while (iter.hasNext()) {
+            if (now > iter.next().value.expiresAtMs) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun constantTimeStringEquals(
+        a: String,
+        b: String,
+    ): Boolean {
+        val ba = a.encodeToByteArray()
+        val bb = b.encodeToByteArray()
+        var diff = ba.size xor bb.size
+        val len = minOf(ba.size, bb.size)
+        for (i in 0 until len) {
+            diff = diff or (ba[i].toInt() xor bb[i].toInt())
+        }
+        return diff == 0
+    }
 
     override suspend fun getLegacyAppInstanceIdForPeer(deviceId: String): String? {
         val group = syncGroupDao.getActiveSyncGroup() ?: return null
@@ -2337,9 +2456,19 @@ class DefaultSyncGroupService(
                                 null
                             },
                         endpoint =
-                            legacy.connectHostAddress?.takeIf { it.isNotBlank() && legacy.port > 0 }?.let {
-                                "$it:${legacy.port}"
+                            legacy.connectHostAddress?.takeIf { it.isNotBlank() && legacy.port > 0 }?.let { host ->
+                                val trimmedHost = host.trim()
+                                val formattedHost =
+                                    if (trimmedHost.contains(':') &&
+                                        !(trimmedHost.startsWith('[') && trimmedHost.endsWith(']'))
+                                    ) {
+                                        "[$trimmedHost]"
+                                    } else {
+                                        trimmedHost
+                                    }
+                                "$formattedHost:${legacy.port}"
                             },
+                        awaitingLocalConfirmation = !migrated && legacy.appInstanceId in pendingLegacyUpgradePrompts,
                     )
                 }.orEmpty()
 
@@ -2704,6 +2833,7 @@ class DefaultSyncGroupService(
         private const val LOCAL_V4_IDENTITY_STORAGE_KEY = "__syncgroup_v4_local_identity__"
         private const val JOIN_INTENT_DOMAIN = "NemessixPaste-JoinIntent-v4"
         private const val UPGRADE_JOIN_INTENT_TTL_MS = 300_000L
+        private const val LEGACY_UPGRADE_APPROVAL_TTL_MS = 300_000L
 
         internal fun ByteArray.toUnsignedJsonArray(): JsonArray =
             buildJsonArray {

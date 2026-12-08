@@ -51,6 +51,7 @@ data class LegacyBridgePeerView(
     val supportsV4Upgrade: Boolean,
     val upgradeVerificationCode: String? = null,
     val endpoint: String? = null,
+    val awaitingLocalConfirmation: Boolean = false,
 )
 
 data class SyncGroupStatusSnapshot(
@@ -181,6 +182,29 @@ interface SyncGroupService {
 
     suspend fun initiateLegacyV2ToV4Upgrade(legacyAppInstanceId: String): Result<SyncGroupRecord> =
         Result.failure(UnsupportedOperationException("Legacy v2->v4 upgrade initiator not implemented"))
+
+    /** Records explicit one-time local user confirmation for a legacy peer's 6-digit upgrade code (`R2-P0-02`). */
+    suspend fun approveLegacyV2ToV4Upgrade(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Legacy v2->v4 upgrade approval not implemented"))
+
+    suspend fun isLegacyV2ToV4UpgradeApproved(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Boolean = false
+
+    suspend fun consumeApprovedLegacyV2ToV4Upgrade(
+        legacyAppInstanceId: String,
+        verificationCode: String,
+    ): Boolean = false
+
+    suspend fun expectedLegacyUpgradeVerificationCode(legacyAppInstanceId: String): String? = null
+
+    suspend fun recordIncomingLegacyUpgradePrompt(
+        legacyAppInstanceId: String,
+        peerDeviceId: String,
+    ) {}
 
     suspend fun getLegacyAppInstanceIdForPeer(deviceId: String): String? = null
 

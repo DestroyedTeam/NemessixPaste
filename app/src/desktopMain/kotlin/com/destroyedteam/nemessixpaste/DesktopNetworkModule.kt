@@ -287,7 +287,7 @@ fun desktopNetworkModule(
                         emptyList()
                     } else {
                         networkInterfaceService.networkInterfaces.value
-                            .map { info -> "${info.hostAddress}:$port" }
+                            .map { info -> formatHostPort(info.hostAddress, port) }
                             .distinct()
                     }
                 },
@@ -545,7 +545,7 @@ fun desktopNetworkModule(
                         emptyList()
                     } else {
                         networkInterfaceService.networkInterfaces.value
-                            .map { info -> "${info.hostAddress}:$port" }
+                            .map { info -> formatHostPort(info.hostAddress, port) }
                             .distinct()
                     }
                 },
@@ -569,13 +569,14 @@ fun desktopNetworkModule(
                         emptyList()
                     } else {
                         networkInterfaceService.networkInterfaces.value
-                            .map { info -> "${info.hostAddress}:$port" }
+                            .map { info -> formatHostPort(info.hostAddress, port) }
                             .distinct()
                     }
                 },
                 onPeerPaired = { peerDeviceId, peerEndpoints ->
                     get<SyncV4RuntimeService>().onPeerPaired(peerDeviceId, peerEndpoints)
                 },
+                secureStoreProvider = { getOrNull() },
             )
         }
         single<PairingV4RateLimiter> { PairingV4RateLimiter() }
@@ -597,7 +598,7 @@ fun desktopNetworkModule(
                         emptyList()
                     } else {
                         networkInterfaceService.networkInterfaces.value
-                            .map { info -> "${info.hostAddress}:$port" }
+                            .map { info -> formatHostPort(info.hostAddress, port) }
                             .distinct()
                     }
                 },
@@ -790,4 +791,23 @@ internal fun desktopLibcryptoResolution(
             .resolve(libName)
             .toString(),
     )
+}
+
+/**
+ * Formats a host address and port into a valid `host:port` endpoint string,
+ * bracketing bare IPv6 literals (`[2001:db8::1]:9999`) so URL parsers never
+ * misinterpret colons in IPv6 addresses as port separators.
+ */
+internal fun formatHostPort(
+    host: String,
+    port: Int,
+): String {
+    val trimmed = host.trim()
+    val formattedHost =
+        if (trimmed.contains(':') && !trimmed.startsWith('[')) {
+            "[$trimmed]"
+        } else {
+            trimmed
+        }
+    return "$formattedHost:$port"
 }
