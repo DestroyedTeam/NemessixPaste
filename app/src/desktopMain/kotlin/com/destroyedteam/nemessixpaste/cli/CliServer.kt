@@ -75,6 +75,7 @@ class CliServer(
     private val taskSubmitter: TaskSubmitter,
     private val userDataPathProvider: UserDataPathProvider,
     private val socketBaseDir: Path = Paths.get(System.getProperty("java.io.tmpdir")),
+    private val cliSyncGroupV4Service: CliSyncGroupV4Service? = null,
 ) {
 
     companion object {
@@ -239,6 +240,7 @@ class CliServer(
                 pasteContentEditor = pasteContentEditor,
                 taskSubmitter = taskSubmitter,
                 userDataPathProvider = userDataPathProvider,
+                cliSyncGroupV4Service = cliSyncGroupV4Service,
             )
         }
     }

@@ -20,8 +20,9 @@ import okio.FileSystem
  * on the app side; a mismatch produces a warning, not a failure.
  * 2: GET /cli/paste/{id}/image raw-RGBA transcode endpoint (sixel support).
  * 3: GET /cli/pair/token acceptor-side pairing code endpoint.
+ * 4: Native CLI pairing and group-management endpoints.
  */
-const val CLI_API_VERSION = 3
+const val CLI_API_VERSION = 4
 
 /** Response headers carrying the exact dimensions of a transcoded image. */
 internal const val CLI_IMAGE_WIDTH_HEADER = "X-Image-Width"
