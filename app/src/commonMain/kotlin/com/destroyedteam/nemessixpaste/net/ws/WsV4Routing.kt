@@ -160,6 +160,51 @@ class WsV4ActiveConnections {
         mutex.withLock {
             sessionsByPeer[peerDeviceId]?.maxByOrNull { it.channelGeneration }
         }
+
+    suspend fun getConnection(
+        peerDeviceId: String,
+        sessionIdB64: String,
+        channelGeneration: Long? = null,
+    ): LiveWsV4Connection? =
+        mutex.withLock {
+            sessionsByPeer[peerDeviceId]
+                ?.firstOrNull { conn ->
+                    conn.sessionIdB64 == sessionIdB64 &&
+                        (channelGeneration == null || conn.channelGeneration == channelGeneration)
+                }
+        }
+
+    suspend fun closePeerGeneration(
+        peerDeviceId: String,
+        channelGeneration: Long,
+        reason: String = "WS v4 channel drained",
+    ) {
+        val conns =
+            mutex.withLock {
+                sessionsByPeer[peerDeviceId]
+                    ?.filter { it.channelGeneration == channelGeneration }
+                    .orEmpty()
+            }
+        conns.forEach { conn ->
+            runCatching {
+                conn.wsSession.close(CloseReason(CloseReason.Codes.NORMAL, reason))
+            }
+        }
+    }
+
+    suspend fun closeAll(reason: String = "WS v4 runtime stopped") {
+        val conns =
+            mutex.withLock {
+                val all = sessionsByPeer.values.flatMap { it.toList() }
+                sessionsByPeer.clear()
+                all
+            }
+        conns.forEach { conn ->
+            runCatching {
+                conn.wsSession.close(CloseReason(CloseReason.Codes.NORMAL, reason))
+            }
+        }
+    }
 }
 
 /**
@@ -472,8 +517,13 @@ fun Routing.wsV4Routing(
                             runCatching {
                                 json.decodeFromString<WsV4EndpointAnnouncePayload>(plaintext.decodeToString())
                             }.getOrNull()
-                        if (payload != null && payload.deviceId == sessionEntry.peerDeviceId) {
-                            gossipEndpointProvider?.recordAnnouncedEndpoints(payload.deviceId, payload.endpoints)
+                        if (payload != null && payload.deviceId != identity.deviceId) {
+                            val allowed =
+                                payload.deviceId == sessionEntry.peerDeviceId ||
+                                    syncGroupService.getActiveMembers().any { it.deviceId == payload.deviceId }
+                            if (allowed) {
+                                gossipEndpointProvider?.recordAnnouncedEndpoints(payload.deviceId, payload.endpoints)
+                            }
                         }
                     }
 
@@ -595,13 +645,34 @@ fun Routing.wsV4Routing(
                                             }
                                         if (res.isSuccess) {
                                             val out = res.getOrThrow()
-                                            dedupGate.commitProcessed(
-                                                envelope = envelope,
-                                                pasteDataId = out.pasteDataId,
-                                                transferState = out.transferState,
-                                                manifestJson = out.manifestJson,
-                                            )
-                                            V4PasteAckResponse(status = "ACCEPTED", eventId = envelope.eventId)
+                                            val commitDecision =
+                                                dedupGate.commitProcessed(
+                                                    envelope = envelope,
+                                                    pasteDataId = out.pasteDataId,
+                                                    transferState = out.transferState,
+                                                    manifestJson = out.manifestJson,
+                                                )
+                                            when (commitDecision) {
+                                                DedupDecision.ACCEPTED ->
+                                                    V4PasteAckResponse(status = "ACCEPTED", eventId = envelope.eventId)
+                                                DedupDecision.DUPLICATE_ACK ->
+                                                    V4PasteAckResponse(
+                                                        status = "DUPLICATE_ACK",
+                                                        eventId = envelope.eventId,
+                                                    )
+                                                DedupDecision.EXPIRED_REPLAY ->
+                                                    V4PasteAckResponse(
+                                                        status = "EXPIRED_REPLAY",
+                                                        eventId = envelope.eventId,
+                                                        errorCode = "EXPIRED_REPLAY",
+                                                    )
+                                                DedupDecision.INVALID_SEQ ->
+                                                    V4PasteAckResponse(
+                                                        status = "ERROR",
+                                                        eventId = envelope.eventId,
+                                                        errorCode = "PASTE_COMMIT_FAILED",
+                                                    )
+                                            }
                                         } else {
                                             dedupGate.releaseInFlight(envelope)
                                             V4PasteAckResponse(
@@ -634,6 +705,15 @@ fun Routing.wsV4Routing(
                         )
                     }
 
+                    WsV4FrameType.PASTE_ACK,
+                    WsV4FrameType.PONG,
+                    WsV4FrameType.CHANNEL_PROMOTE_ACK,
+                    -> {
+                        logger.debug {
+                            "Received WS v4 ack/pong frameType=${parsed.frameType} from ${sessionEntry.peerDeviceId}"
+                        }
+                    }
+
                     else -> {
                         logger.debug {
                             "Ignoring unknown WS v4 frameType=${parsed.frameType} from ${sessionEntry.peerDeviceId}"
@@ -660,6 +740,7 @@ class WsV4ClientConnector(
     private val sessionRegistry: L1SessionRegistry,
     private val httpClient: HttpClient,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    private val activeConnections: WsV4ActiveConnections? = null,
 ) {
     private val codecs = getCodecsUtils()
     private val json =
@@ -673,6 +754,280 @@ class WsV4ClientConnector(
         port: Int,
         channelGeneration: Long = 1L,
         onConnected: suspend (session: L1SessionEntry, wsSession: DefaultClientWebSocketSession) -> Unit,
+    ): Result<L1SessionEntry> =
+        connectAndRunInternal(host, port, channelGeneration, activeConnections) { entry, wsSession, _ ->
+            onConnected(entry, wsSession)
+        }
+
+    /**
+     * Establishes and owns a complete client-side WS v4 session. Unlike the legacy
+     * [connectAndRun] callback, this method does not return until the encrypted socket closes.
+     */
+    suspend fun runManagedSession(
+        endpoint: String,
+        channelGeneration: Long,
+        activeConnections: WsV4ActiveConnections,
+        dedupGate: SyncEventDedupGate,
+        channelArbiter: PeerChannelArbiterService?,
+        gossipEndpointProvider: GossipEndpointProvider?,
+        localEndpointsProvider: suspend () -> List<String>,
+        onReceivePasteEnvelope: suspend (String, SyncEventEnvelope) -> SyncV4PasteReceiveOutcome,
+        onPeerEndpointsDiscovered: suspend (String, List<String>) -> Unit = { _, _ -> },
+        onHandshakeComplete: suspend (L1SessionEntry) -> Unit = {},
+    ): Result<Unit> {
+        val target =
+            parseWsV4Endpoint(endpoint)
+                ?: return Result.failure(IllegalArgumentException("Invalid WS v4 endpoint: $endpoint"))
+        return connectAndRunInternal(target.host, target.port, channelGeneration, activeConnections) { entry, _, conn ->
+            onHandshakeComplete(entry)
+            runCatching { syncGroupService.endorseMemberIfNeeded(entry.peerDeviceId) }
+            val group = syncGroupService.getActiveGroup()
+            val localIdentity = syncGroupService.getLocalIdentity()
+            val localHeads = decodeHeadHashes(group.headHashesJson)
+            sendEncryptedWsV4Frame(
+                crypto = crypto,
+                sessionRegistry = sessionRegistry,
+                conn = conn,
+                sessionHandle = entry.handle,
+                frameType = WsV4FrameType.ROSTER_DIGEST,
+                plaintext =
+                    json
+                        .encodeToString(
+                            WsV4RosterDigestPayload(group.groupId, group.activeKeyEpoch, localHeads),
+                        ).encodeToByteArray(),
+            ).getOrThrow()
+            sendEncryptedWsV4Frame(
+                crypto = crypto,
+                sessionRegistry = sessionRegistry,
+                conn = conn,
+                sessionHandle = entry.handle,
+                frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                plaintext =
+                    json
+                        .encodeToString(
+                            WsV4EndpointAnnouncePayload(localIdentity.deviceId, localEndpointsProvider()),
+                        ).encodeToByteArray(),
+            ).getOrThrow()
+
+            while (true) {
+                val opened =
+                    try {
+                        receiveEncryptedWsV4Frame(crypto, entry.handle, conn.wsSession.incoming) ?: break
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (error: Throwable) {
+                        logger.debug(error) { "Managed WS v4 session closed for ${entry.peerDeviceId}" }
+                        break
+                    }
+                val (frameType, plaintext) = opened
+                val activeLookup = sessionRegistry.lookupForRequest(entry.sessionIdB64)
+                if (activeLookup !is L1SessionLookup.Active) break
+
+                when (frameType) {
+                    WsV4FrameType.ROSTER_DIGEST -> {
+                        val digest =
+                            runCatching {
+                                json.decodeFromString<WsV4RosterDigestPayload>(plaintext.decodeToString())
+                            }.getOrNull()
+                        val currentGroup = syncGroupService.getActiveGroup()
+                        val currentHeads = decodeHeadHashes(currentGroup.headHashesJson)
+                        if (digest != null &&
+                            digest.groupId == currentGroup.groupId &&
+                            digest.headHashes.distinct().sorted() != currentHeads.distinct().sorted()
+                        ) {
+                            sendRosterEvents(conn, activeLookup.entry.handle, currentGroup.groupId)
+                        }
+                    }
+
+                    WsV4FrameType.ROSTER_EVENTS -> {
+                        runCatching {
+                            json.decodeFromString<WsV4RosterEventsPayload>(plaintext.decodeToString())
+                        }.getOrNull()?.let { payload ->
+                            syncGroupService.ingestRemoteRosterEvents(payload.eventsJson, payload.loserProofsByHash)
+                        }
+                    }
+
+                    WsV4FrameType.ENDPOINT_ANNOUNCE -> {
+                        runCatching {
+                            json.decodeFromString<WsV4EndpointAnnouncePayload>(plaintext.decodeToString())
+                        }.getOrNull()?.takeIf { it.deviceId != localIdentity.deviceId }?.let { payload ->
+                            val allowed =
+                                payload.deviceId == entry.peerDeviceId ||
+                                    syncGroupService.getActiveMembers().any { it.deviceId == payload.deviceId }
+                            if (allowed) {
+                                gossipEndpointProvider?.recordAnnouncedEndpoints(payload.deviceId, payload.endpoints)
+                                onPeerEndpointsDiscovered(payload.deviceId, payload.endpoints)
+                            }
+                        }
+                    }
+
+                    WsV4FrameType.CHANNEL_PROMOTE -> {
+                        val payload =
+                            runCatching {
+                                json.decodeFromString<WsV4ChannelPromotePayload>(plaintext.decodeToString())
+                            }.getOrNull()
+                        if (payload != null) {
+                            val check =
+                                channelArbiter?.acceptOwnerPromotion(
+                                    peerDeviceId = entry.peerDeviceId,
+                                    endpoint = payload.endpoint,
+                                    localTier = LocalRouteTier.TIER_1B,
+                                    newGen = payload.newGen,
+                                    rttMs = payload.rttMs,
+                                )
+                            sendEncryptedWsV4Frame(
+                                crypto = crypto,
+                                sessionRegistry = sessionRegistry,
+                                conn = conn,
+                                sessionHandle = activeLookup.entry.handle,
+                                frameType = WsV4FrameType.CHANNEL_PROMOTE_ACK,
+                                plaintext =
+                                    json
+                                        .encodeToString(
+                                            WsV4ChannelPromoteAckPayload(
+                                                accepted = check?.accepted ?: true,
+                                                httpStatus = check?.httpStatus ?: 200,
+                                                newGen = payload.newGen,
+                                                errorCode = check?.errorCode,
+                                            ),
+                                        ).encodeToByteArray(),
+                            ).getOrThrow()
+                        }
+                    }
+
+                    WsV4FrameType.PASTE_ENVELOPE -> {
+                        val envelope =
+                            runCatching {
+                                json.decodeFromString<SyncEventEnvelope>(plaintext.decodeToString())
+                            }.getOrNull() ?: continue
+                        val ack =
+                            when (dedupGate.tryAcquireIncoming(envelope)) {
+                                DedupDecision.DUPLICATE_ACK ->
+                                    V4PasteAckResponse("DUPLICATE_ACK", envelope.eventId)
+                                DedupDecision.EXPIRED_REPLAY ->
+                                    V4PasteAckResponse("EXPIRED_REPLAY", envelope.eventId, errorCode = "EXPIRED_REPLAY")
+                                DedupDecision.INVALID_SEQ ->
+                                    V4PasteAckResponse("INVALID_SEQ", envelope.eventId, errorCode = "INVALID_SEQ")
+                                DedupDecision.ACCEPTED -> {
+                                    val receive =
+                                        runCatching {
+                                            onReceivePasteEnvelope(entry.peerDeviceId, envelope)
+                                        }
+                                    if (receive.isFailure) {
+                                        dedupGate.releaseInFlight(envelope)
+                                        V4PasteAckResponse(
+                                            "ERROR",
+                                            envelope.eventId,
+                                            errorCode = "PASTE_RECEIVE_FAILED",
+                                        )
+                                    } else {
+                                        val outcome = receive.getOrThrow()
+                                        val committed =
+                                            dedupGate.commitProcessed(
+                                                envelope = envelope,
+                                                pasteDataId = outcome.pasteDataId,
+                                                transferState = outcome.transferState,
+                                                manifestJson = outcome.manifestJson,
+                                            )
+                                        when (committed) {
+                                            DedupDecision.ACCEPTED ->
+                                                V4PasteAckResponse("ACCEPTED", envelope.eventId)
+                                            DedupDecision.DUPLICATE_ACK ->
+                                                V4PasteAckResponse("DUPLICATE_ACK", envelope.eventId)
+                                            DedupDecision.EXPIRED_REPLAY ->
+                                                V4PasteAckResponse(
+                                                    "EXPIRED_REPLAY",
+                                                    envelope.eventId,
+                                                    errorCode = "EXPIRED_REPLAY",
+                                                )
+                                            DedupDecision.INVALID_SEQ ->
+                                                V4PasteAckResponse(
+                                                    "ERROR",
+                                                    envelope.eventId,
+                                                    errorCode = "PASTE_COMMIT_FAILED",
+                                                )
+                                        }
+                                    }
+                                }
+                            }
+                        sendEncryptedWsV4Frame(
+                            crypto = crypto,
+                            sessionRegistry = sessionRegistry,
+                            conn = conn,
+                            sessionHandle = activeLookup.entry.handle,
+                            frameType = WsV4FrameType.PASTE_ACK,
+                            plaintext = json.encodeToString(ack).encodeToByteArray(),
+                        ).getOrThrow()
+                    }
+
+                    WsV4FrameType.PING -> {
+                        sendEncryptedWsV4Frame(
+                            crypto = crypto,
+                            sessionRegistry = sessionRegistry,
+                            conn = conn,
+                            sessionHandle = activeLookup.entry.handle,
+                            frameType = WsV4FrameType.PONG,
+                            plaintext = plaintext,
+                        ).getOrThrow()
+                    }
+                }
+            }
+        }.map { Unit }
+    }
+
+    suspend fun sendChannelPromote(
+        conn: WsV4ActiveConnections.LiveWsV4Connection,
+        sessionHandle: Long,
+        newGen: Long,
+        oldGen: Long,
+        endpoint: String = "",
+    ): Result<Unit> =
+        sendEncryptedWsV4Frame(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.CHANNEL_PROMOTE,
+            plaintext =
+                json
+                    .encodeToString(
+                        WsV4ChannelPromotePayload(
+                            newGen = newGen,
+                            oldGen = oldGen,
+                            endpoint = endpoint,
+                        ),
+                    ).encodeToByteArray(),
+        ).map { Unit }
+
+    private suspend fun sendRosterEvents(
+        conn: WsV4ActiveConnections.LiveWsV4Connection,
+        sessionHandle: Long,
+        groupId: String,
+    ) {
+        sendEncryptedWsV4Frame(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.ROSTER_EVENTS,
+            plaintext =
+                json
+                    .encodeToString(
+                        WsV4RosterEventsPayload(groupId, syncGroupService.getAllRosterEventsJson()),
+                    ).encodeToByteArray(),
+        ).getOrThrow()
+    }
+
+    private suspend fun connectAndRunInternal(
+        host: String,
+        port: Int,
+        channelGeneration: Long,
+        registry: WsV4ActiveConnections?,
+        onConnected: suspend (
+            session: L1SessionEntry,
+            wsSession: DefaultClientWebSocketSession,
+            conn: WsV4ActiveConnections.LiveWsV4Connection,
+        ) -> Unit,
     ): Result<L1SessionEntry> =
         runCatching {
             val group = syncGroupService.ensureInitialized()
@@ -745,12 +1100,55 @@ class WsV4ClientConnector(
                     }
 
                 sessionRegistry.register(entry)
+                val liveConn =
+                    WsV4ActiveConnections.LiveWsV4Connection(
+                        sessionIdB64 = entry.sessionIdB64,
+                        peerDeviceId = entry.peerDeviceId,
+                        channelGeneration = entry.channelGeneration,
+                        wsSession = this,
+                    )
+                registry?.register(liveConn)
                 established = entry
-                onConnected(entry, this)
+                try {
+                    onConnected(entry, this, liveConn)
+                } finally {
+                    registry?.unregister(liveConn)
+                }
             }
             established ?: error("WS v4 connection ended before establishing session")
         }
 }
+
+private data class WsV4EndpointTarget(
+    val host: String,
+    val port: Int,
+)
+
+private fun parseWsV4Endpoint(endpoint: String): WsV4EndpointTarget? {
+    var value = endpoint.trim()
+    val schemeIndex = value.indexOf("://")
+    if (schemeIndex >= 0) value = value.substring(schemeIndex + 3)
+    value = value.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (value.startsWith('[')) {
+        val close = value.indexOf(']')
+        if (close <= 1 || close + 2 > value.length || value[close + 1] != ':') return null
+        return value.substring(1, close).takeIf { it.isNotBlank() }?.let { host ->
+            value.substring(close + 2).toIntOrNull()?.takeIf { it in 1..65_535 }?.let { port ->
+                WsV4EndpointTarget(host, port)
+            }
+        }
+    }
+    val separator = value.lastIndexOf(':')
+    if (separator <= 0 || separator == value.lastIndex) return null
+    val host = value.substring(0, separator).takeIf { it.isNotBlank() } ?: return null
+    val port = value.substring(separator + 1).toIntOrNull()?.takeIf { it in 1..65_535 } ?: return null
+    return if (host.count { it == ':' } > 0) null else WsV4EndpointTarget(host, port)
+}
+
+private fun decodeHeadHashes(headHashesJson: String): List<String> =
+    runCatching {
+        Json { ignoreUnknownKeys = true }.decodeFromString<List<String>>(headHashesJson)
+    }.getOrDefault(emptyList())
 
 internal data class ParsedEncryptedWsV4Frame(
     val frameType: Byte,

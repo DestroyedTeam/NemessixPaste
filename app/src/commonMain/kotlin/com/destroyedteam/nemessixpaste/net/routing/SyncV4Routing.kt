@@ -77,6 +77,68 @@ data class GroupMergeHttpResponse(
 )
 
 @Serializable
+data class LegacyUpgradeHttpRequest(
+    val legacyAppInstanceId: String,
+    val peerDeviceId: String,
+    val groupId: String? = null,
+    val verificationCode: String? = null,
+    val joinIntentJson: String? = null,
+    val inviterEndpoints: List<String> = emptyList(),
+    val inviterSignPubB64: String? = null,
+    val groupName: String? = null,
+    val eventsJson: List<String> = emptyList(),
+    val wrappedGskJson: String? = null,
+    val groupHintKeyB64: String? = null,
+)
+
+@Serializable
+data class LegacyUpgradeHttpResponse(
+    val ok: Boolean,
+    val deviceId: String? = null,
+    val legacyAppInstanceId: String? = null,
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val joinIntentJson: String? = null,
+    val eventsJson: List<String> = emptyList(),
+    val wrappedGskJson: String? = null,
+    val groupHintKeyB64: String? = null,
+    val errorCode: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class PairingMergeExchangeRequest(
+    val action: String, // "PROPOSE" | "COMMIT"
+    val sessionId: String? = null,
+    val remoteGroupId: String,
+    val remoteEventsJson: List<String>,
+    val winnerGroupId: String? = null,
+    val remoteCoSignerDeviceId: String? = null,
+    val remoteCoSignerSignPubB64: String? = null,
+    val remoteCoSignatureB64: String? = null,
+    val groupHintKeyB64: String? = null,
+    val remoteEndpoints: List<String> = emptyList(),
+)
+
+@Serializable
+data class PairingMergeExchangeResponse(
+    val ok: Boolean,
+    val winnerGroupId: String? = null,
+    val loserGroupId: String? = null,
+    val localGroupId: String? = null,
+    val localEventsJson: List<String> = emptyList(),
+    val coSignerDeviceId: String? = null,
+    val coSignerSignPubB64: String? = null,
+    val coSignatureB64: String? = null,
+    val mergedGroupId: String? = null,
+    val mergedEventsJson: List<String> = emptyList(),
+    val groupHintKeyB64: String? = null,
+    val activeKeyEpoch: Long? = null,
+    val errorCode: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
 private data class L1ErrorJson(
     val ok: Boolean = false,
     val errorCode: String,
@@ -92,6 +154,7 @@ private data class L1PlaintextResponse(
 /**
  * Mounts all SyncGroup v4 HTTP endpoints on Ktor [Routing] (RFC-004 v2.1 §§2.5, 3, 4):
  * - Unauthenticated Pairing v4: `/sync/v4/pairing/{info,hello,verify,ack}`
+ * - Legacy v2/v3 -> SyncGroup v4 JoinIntent exchange: `POST /sync/v4/legacy/upgrade`
  * - Stateless Ed25519 challenge-response probe: `POST /sync/v4/probe` (zero PII/clipboard)
  * - 1.5-RTT Noise_XX L1 handshake: `POST /sync/v4/session/handshake`
  * - 100% Mandatory L1 AEAD routes (every response wrapped with `l1HttpSealResponse` + echo headers + `X-NP-Resp-Mac`):
@@ -119,6 +182,12 @@ fun Routing.syncV4Routing(
         { _, _ -> null },
     onRosterSync: (suspend (peerDeviceId: String, request: RosterSyncRequest) -> RosterSyncResponse)? = null,
     onGroupMerge: (suspend (peerDeviceId: String, request: GroupMergeHttpRequest) -> GroupMergeHttpResponse)? = null,
+    onLegacyUpgradeRequest: (
+        suspend (sourceIp: String, request: LegacyUpgradeHttpRequest) -> LegacyUpgradeHttpResponse
+    )? = null,
+    onPairingMergeExchange: (
+        suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
+    )? = null,
     nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
 ) {
     val codecs = getCodecsUtils()
@@ -206,6 +275,131 @@ fun Routing.syncV4Routing(
             text = resp.bodyJson,
             contentType = ContentType.Application.Json,
             status = HttpStatusCode.fromValue(resp.httpStatus),
+        )
+    }
+
+    post("/sync/v4/pairing/merge") {
+        val raw = runCatching { call.receiveText() }.getOrNull()
+        val req = raw?.let { runCatching { json.decodeFromString<PairingMergeExchangeRequest>(it) }.getOrNull() }
+        if (req == null || req.remoteGroupId.isBlank() || req.remoteEventsJson.isEmpty()) {
+            call.respondText(
+                text =
+                    json.encodeToString(
+                        PairingMergeExchangeResponse(
+                            ok = false,
+                            errorCode = "PAIRING_MERGE_BAD_REQUEST",
+                            message = "Invalid /sync/v4/pairing/merge JSON",
+                        ),
+                    ),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.BadRequest,
+            )
+            return@post
+        }
+        val handler = onPairingMergeExchange
+        if (handler == null) {
+            call.respondText(
+                text =
+                    json.encodeToString(
+                        PairingMergeExchangeResponse(
+                            ok = false,
+                            errorCode = "PAIRING_MERGE_NOT_CONFIGURED",
+                            message = "Dual-admin pairing merge handler is not configured on this peer",
+                        ),
+                    ),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.NotImplemented,
+            )
+            return@post
+        }
+        val sourceIp = runCatching { call.request.origin.remoteAddress }.getOrDefault("unknown")
+        val resp =
+            runCatching { handler(sourceIp, req) }.getOrElse { err ->
+                logger.error(err) { "Unhandled error in POST /sync/v4/pairing/merge from $sourceIp" }
+                PairingMergeExchangeResponse(
+                    ok = false,
+                    errorCode = "PAIRING_MERGE_INTERNAL_ERROR",
+                    message = err.message ?: "Group merge exchange failed",
+                )
+            }
+        val status =
+            when {
+                resp.ok -> HttpStatusCode.OK
+                resp.errorCode == "PAIRING_MERGE_UNAUTHORIZED" -> HttpStatusCode.Unauthorized
+                resp.errorCode == "PAIRING_MERGE_FORBIDDEN" -> HttpStatusCode.Forbidden
+                resp.errorCode == "PAIRING_MERGE_INTERNAL_ERROR" -> HttpStatusCode.InternalServerError
+                else -> HttpStatusCode.BadRequest
+            }
+        call.respondText(
+            text = json.encodeToString(resp),
+            contentType = ContentType.Application.Json,
+            status = status,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 1b. Legacy v2/v3 -> SyncGroup v4 signed JoinIntent exchange (M1B-G-06)
+    // -------------------------------------------------------------------------
+
+    post("/sync/v4/legacy/upgrade") {
+        val raw = runCatching { call.receiveText() }.getOrNull()
+        val req = raw?.let { runCatching { json.decodeFromString<LegacyUpgradeHttpRequest>(it) }.getOrNull() }
+        if (req == null || req.legacyAppInstanceId.isBlank() || req.peerDeviceId.isBlank()) {
+            call.respondText(
+                text =
+                    json.encodeToString(
+                        LegacyUpgradeHttpResponse(
+                            ok = false,
+                            errorCode = "LEGACY_UPGRADE_BAD_REQUEST",
+                            message = "Invalid /sync/v4/legacy/upgrade JSON",
+                        ),
+                    ),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.BadRequest,
+            )
+            return@post
+        }
+        val handler = onLegacyUpgradeRequest
+        if (handler == null) {
+            call.respondText(
+                text =
+                    json.encodeToString(
+                        LegacyUpgradeHttpResponse(
+                            ok = false,
+                            errorCode = "LEGACY_UPGRADE_NOT_CONFIGURED",
+                            message = "Legacy v4 upgrade handler is not configured on this peer",
+                        ),
+                    ),
+                contentType = ContentType.Application.Json,
+                status = HttpStatusCode.NotImplemented,
+            )
+            return@post
+        }
+        val sourceIp = runCatching { call.request.origin.remoteAddress }.getOrDefault("unknown")
+        val resp =
+            runCatching { handler(sourceIp, req) }.getOrElse { err ->
+                logger.error(err) { "Unhandled error in POST /sync/v4/legacy/upgrade from $sourceIp" }
+                LegacyUpgradeHttpResponse(
+                    ok = false,
+                    errorCode = "LEGACY_UPGRADE_INTERNAL_ERROR",
+                    message = err.message ?: "Legacy v4 upgrade failed",
+                )
+            }
+        val status =
+            when {
+                resp.ok -> HttpStatusCode.OK
+                resp.errorCode == "LEGACY_UPGRADE_UNAUTHORIZED" -> HttpStatusCode.Unauthorized
+                resp.errorCode == "LEGACY_UPGRADE_FORBIDDEN" -> HttpStatusCode.Forbidden
+                resp.errorCode == "LEGACY_UPGRADE_NOT_FOUND" -> HttpStatusCode.NotFound
+                resp.errorCode == "LEGACY_UPGRADE_CONFLICT" -> HttpStatusCode.Conflict
+                resp.errorCode == "LEGACY_UPGRADE_RATE_LIMITED" -> HttpStatusCode.TooManyRequests
+                resp.errorCode == "LEGACY_UPGRADE_INTERNAL_ERROR" -> HttpStatusCode.InternalServerError
+                else -> HttpStatusCode.BadRequest
+            }
+        call.respondText(
+            text = json.encodeToString(resp),
+            contentType = ContentType.Application.Json,
+            status = status,
         )
     }
 
@@ -781,23 +975,71 @@ fun Routing.syncV4Routing(
                         )
                     } else {
                         val outcome = outcomeResult.getOrThrow()
-                        dedupGate.commitProcessed(
-                            envelope = envelope,
-                            pasteDataId = outcome.pasteDataId,
-                            transferState = outcome.transferState,
-                            manifestJson = outcome.manifestJson,
-                        )
-                        L1PlaintextResponse(
-                            httpStatus = 200,
-                            bodyBytes =
-                                json
-                                    .encodeToString(
-                                        V4PasteAckResponse(
-                                            status = "ACCEPTED",
-                                            eventId = envelope.eventId,
-                                        ),
-                                    ).encodeToByteArray(),
-                        )
+                        when (
+                            dedupGate.commitProcessed(
+                                envelope = envelope,
+                                pasteDataId = outcome.pasteDataId,
+                                transferState = outcome.transferState,
+                                manifestJson = outcome.manifestJson,
+                            )
+                        ) {
+                            DedupDecision.ACCEPTED ->
+                                L1PlaintextResponse(
+                                    httpStatus = 200,
+                                    bodyBytes =
+                                        json
+                                            .encodeToString(
+                                                V4PasteAckResponse(
+                                                    status = "ACCEPTED",
+                                                    eventId = envelope.eventId,
+                                                ),
+                                            ).encodeToByteArray(),
+                                )
+
+                            DedupDecision.DUPLICATE_ACK ->
+                                L1PlaintextResponse(
+                                    httpStatus = 200,
+                                    bodyBytes =
+                                        json
+                                            .encodeToString(
+                                                V4PasteAckResponse(
+                                                    status = "DUPLICATE_ACK",
+                                                    eventId = envelope.eventId,
+                                                ),
+                                            ).encodeToByteArray(),
+                                )
+
+                            DedupDecision.EXPIRED_REPLAY ->
+                                L1PlaintextResponse(
+                                    httpStatus = 409,
+                                    bodyBytes =
+                                        json
+                                            .encodeToString(
+                                                V4PasteAckResponse(
+                                                    status = "EXPIRED_REPLAY",
+                                                    eventId = envelope.eventId,
+                                                    errorCode = "EXPIRED_REPLAY",
+                                                    message =
+                                                        "Envelope originSeq fell behind permanent 256-bit watermark",
+                                                ),
+                                            ).encodeToByteArray(),
+                                )
+
+                            DedupDecision.INVALID_SEQ ->
+                                L1PlaintextResponse(
+                                    httpStatus = 400,
+                                    bodyBytes =
+                                        json
+                                            .encodeToString(
+                                                V4PasteAckResponse(
+                                                    status = "INVALID_SEQ",
+                                                    eventId = envelope.eventId,
+                                                    errorCode = "INVALID_SEQ",
+                                                    message = "originSeq must be >= 1",
+                                                ),
+                                            ).encodeToByteArray(),
+                                )
+                        }
                     }
                 }
             }

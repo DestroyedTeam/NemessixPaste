@@ -8,6 +8,10 @@ import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.net.exception.ExceptionHandler
 import com.destroyedteam.nemessixpaste.net.plugin.ServerDecryptionPluginFactory
 import com.destroyedteam.nemessixpaste.net.plugin.ServerEncryptPluginFactory
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpRequest
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpResponse
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeRequest
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeResponse
 import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
@@ -32,6 +36,7 @@ import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
 import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
+import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
 import io.ktor.server.application.*
 import io.ktor.server.plugins.compression.*
 import io.ktor.server.request.*
@@ -73,6 +78,13 @@ class DesktopServerModule(
     gossipEndpointProvider: GossipEndpointProvider? = null,
     causalEchoGuard: CausalEchoGuard? = null,
     localV4EndpointsProvider: (suspend () -> List<String>)? = null,
+    syncV4PastePipeline: SyncV4PastePipeline? = null,
+    onLegacyUpgradeRequest: (
+        suspend (sourceIp: String, request: LegacyUpgradeHttpRequest) -> LegacyUpgradeHttpResponse
+    )? = null,
+    onPairingMergeExchange: (
+        suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
+    )? = null,
 ) : DefaultServerModule(
         appControl,
         appInfo,
@@ -110,6 +122,9 @@ class DesktopServerModule(
         gossipEndpointProvider,
         causalEchoGuard,
         localV4EndpointsProvider,
+        syncV4PastePipeline,
+        onLegacyUpgradeRequest,
+        onPairingMergeExchange,
     ) {
 
     override fun installModules(): Application.() -> Unit =

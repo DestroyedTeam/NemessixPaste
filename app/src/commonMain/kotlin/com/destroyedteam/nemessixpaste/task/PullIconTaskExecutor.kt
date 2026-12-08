@@ -11,6 +11,7 @@ import com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult
 import com.destroyedteam.nemessixpaste.net.clientapi.createFailureResult
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
 import com.destroyedteam.nemessixpaste.utils.DateUtils.nowEpochMilliseconds
 import com.destroyedteam.nemessixpaste.utils.FileUtils
 import com.destroyedteam.nemessixpaste.utils.HostAndPort
@@ -28,6 +29,7 @@ class PullIconTaskExecutor(
     private val userDataPathProvider: UserDataPathProvider,
     private val pullClientApi: PullClientApi,
     private val syncManager: SyncManager,
+    private val syncV4PastePipeline: SyncV4PastePipeline? = null,
 ) : SingleTypeTaskExecutor {
 
     private val logger = KotlinLogging.logger {}
@@ -58,6 +60,19 @@ class PullIconTaskExecutor(
 
                         if (fileUtils.existFile(iconPath)) {
                             return@withLock SuccessPasteTaskResult()
+                        }
+
+                        if (syncV4PastePipeline?.isV4Peer(appInstanceId) == true) {
+                            val pulled = syncV4PastePipeline.pullIconOverV4(appInstanceId, source, iconPath)
+                            return@withLock if (pulled) {
+                                logger.info { "Success to pull icon via SyncGroup v4" }
+                                SuccessPasteTaskResult()
+                            } else {
+                                createFailurePasteTaskResult(
+                                    baseExtraInfo = baseExtraInfo,
+                                    errorMessage = "Failed to pull icon $source via SyncGroup v4 from $appInstanceId",
+                                )
+                            }
                         }
 
                         syncManager.getSyncHandlers()[appInstanceId]?.let { handler ->

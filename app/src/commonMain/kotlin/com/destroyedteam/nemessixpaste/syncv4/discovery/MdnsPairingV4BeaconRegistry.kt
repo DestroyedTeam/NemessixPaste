@@ -169,26 +169,36 @@ class GossipEndpointProvider(
         )
     override val discoveredEndpoints: Flow<DiscoveredPeerEndpoint> = _discoveredEndpoints.asSharedFlow()
 
+    private val knownEndpoints = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+
+    fun snapshotEndpoints(): Map<String, List<String>> = knownEndpoints.value
+
     fun recordAnnouncedEndpoints(
         deviceId: String,
         endpoints: List<String>,
     ) {
         val now = nowMs()
-        endpoints
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .forEach { ep ->
-                _discoveredEndpoints.tryEmit(
-                    DiscoveredPeerEndpoint(
-                        deviceId = deviceId,
-                        endpoint = ep,
-                        source = EndpointDiscoverySource.GOSSIP,
-                        discoveredAtMs = now,
-                        removed = false,
-                    ),
-                )
-            }
+        val normalized =
+            endpoints
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        if (normalized.isEmpty()) return
+        knownEndpoints.update { current ->
+            val merged = (current[deviceId].orEmpty() + normalized).distinct()
+            current + (deviceId to merged)
+        }
+        normalized.forEach { ep ->
+            _discoveredEndpoints.tryEmit(
+                DiscoveredPeerEndpoint(
+                    deviceId = deviceId,
+                    endpoint = ep,
+                    source = EndpointDiscoverySource.GOSSIP,
+                    discoveredAtMs = now,
+                    removed = false,
+                ),
+            )
+        }
     }
 
     override suspend fun refresh() {

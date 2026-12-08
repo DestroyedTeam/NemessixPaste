@@ -12,6 +12,10 @@ import com.destroyedteam.nemessixpaste.exception.StandardErrorCode
 import com.destroyedteam.nemessixpaste.net.exception.ExceptionHandler
 import com.destroyedteam.nemessixpaste.net.plugin.ServerDecryptionPluginFactory
 import com.destroyedteam.nemessixpaste.net.plugin.ServerEncryptPluginFactory
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpRequest
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpResponse
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeRequest
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeResponse
 import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
 import com.destroyedteam.nemessixpaste.net.routing.SyncV4PasteReceiveOutcome
 import com.destroyedteam.nemessixpaste.net.routing.bindAuthenticatedRemoteIdentity
@@ -50,6 +54,7 @@ import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
 import com.destroyedteam.nemessixpaste.syncv4.model.UuidV7
 import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
+import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
 import com.destroyedteam.nemessixpaste.utils.failResponse
 import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
@@ -113,6 +118,13 @@ open class DefaultServerModule(
     private val gossipEndpointProvider: GossipEndpointProvider? = null,
     private val causalEchoGuard: CausalEchoGuard? = null,
     private val localV4EndpointsProvider: (suspend () -> List<String>)? = null,
+    private val syncV4PastePipeline: SyncV4PastePipeline? = null,
+    private val onLegacyUpgradeRequest: (
+        suspend (sourceIp: String, request: LegacyUpgradeHttpRequest) -> LegacyUpgradeHttpResponse
+    )? = null,
+    private val onPairingMergeExchange: (
+        suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
+    )? = null,
 ) : ServerModule {
 
     private val logger = KotlinLogging.logger {}
@@ -229,7 +241,8 @@ open class DefaultServerModule(
                         dedupGate = v4Dedup,
                         channelArbiter = peerChannelArbiterService,
                         onReceivePasteEnvelope = { peerDeviceId, envelope ->
-                            handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                            syncV4PastePipeline?.receiveAndPersistV4Envelope(peerDeviceId, envelope)
+                                ?: handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
                         },
                         onPullPasteBatch = { _, createTime, limit ->
                             val clamped = limit.coerceIn(1L, 50L)
@@ -247,6 +260,8 @@ open class DefaultServerModule(
                         onPullIcon = { _, source ->
                             readV4PullIcon(source)
                         },
+                        onLegacyUpgradeRequest = onLegacyUpgradeRequest,
+                        onPairingMergeExchange = onPairingMergeExchange,
                     )
                     wsV4Routing(
                         crypto = v4Crypto,
@@ -258,7 +273,8 @@ open class DefaultServerModule(
                         activeConnections = wsV4ActiveConnections ?: WsV4ActiveConnections(),
                         localEndpointsProvider = localV4EndpointsProvider ?: { emptyList() },
                         onReceivePasteEnvelope = { peerDeviceId, envelope ->
-                            handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                            syncV4PastePipeline?.receiveAndPersistV4Envelope(peerDeviceId, envelope)
+                                ?: handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
                         },
                     )
                 }

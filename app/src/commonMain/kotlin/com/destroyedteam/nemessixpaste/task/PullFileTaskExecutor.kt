@@ -19,6 +19,7 @@ import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.FilePullResult
 import com.destroyedteam.nemessixpaste.sync.FilePullService
+import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
 import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.DateUtils.nowEpochMilliseconds
 import com.destroyedteam.nemessixpaste.utils.FileUtils
@@ -34,6 +35,7 @@ class PullFileTaskExecutor(
     private val pasteboardService: PasteboardService,
     private val soundService: SoundService,
     private val userDataPathProvider: UserDataPathProvider,
+    private val syncV4PastePipeline: SyncV4PastePipeline? = null,
 ) : SingleTypeTaskExecutor {
 
     companion object PullFileTaskExecutor {
@@ -85,14 +87,23 @@ class PullFileTaskExecutor(
             val pasteFiles = fileItems.first() as PasteFiles
 
             val result =
-                filePullService.pullFiles(
-                    appInstanceId = pasteData.appInstanceId,
-                    pasteId = pasteData.id,
-                    createTime = pasteData.createTime,
-                    remotePasteId = pullExtraInfo.id,
-                    pasteFiles = pasteFiles,
-                    pullChunks = pullExtraInfo.pullChunks,
-                )
+                if (syncV4PastePipeline?.isV4Peer(pasteData.appInstanceId) == true) {
+                    syncV4PastePipeline.pullFileOverV4(
+                        pasteData = pasteData,
+                        remotePasteId = pullExtraInfo.id,
+                        pasteFiles = pasteFiles,
+                        pullChunks = pullExtraInfo.pullChunks,
+                    )
+                } else {
+                    filePullService.pullFiles(
+                        appInstanceId = pasteData.appInstanceId,
+                        pasteId = pasteData.id,
+                        createTime = pasteData.createTime,
+                        remotePasteId = pullExtraInfo.id,
+                        pasteFiles = pasteFiles,
+                        pullChunks = pullExtraInfo.pullChunks,
+                    )
+                }
 
             handleResult(result, pasteData, pullExtraInfo, pasteTask.modifyTime)
         } ?: SuccessPasteTaskResult()
