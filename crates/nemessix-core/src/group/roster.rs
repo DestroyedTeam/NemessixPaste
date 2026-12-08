@@ -33,6 +33,10 @@ pub const CHECKPOINT_SIG_DOMAIN: &str = "np-v4-checkpoint-v1";
 pub const LEADER_BACKOFF_STEP_MS: u64 = 3_000;
 pub const CHECKPOINT_MIN_EVENTS_FOR_PRUNE: usize = 200;
 pub const WRAPPED_GSK_CIPHERTEXT_LEN: usize = 48;
+/// Maximum recursion depth for nested `GROUP_MERGE` peer roster proof verification (R2-NEW-01).
+pub const MAX_MERGE_PROOF_DEPTH: usize = 8;
+/// Cumulative event budget across top-level roster + all nested `GROUP_MERGE` proofs (R2-NEW-01).
+pub const MAX_TOTAL_EVENTS_BUDGET: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterError {
@@ -802,23 +806,94 @@ pub fn compute_compiled_state_hash(
 // Pure Deterministic DAG Compiler (`compile_roster`)
 // ---------------------------------------------------------------------------
 
+/// Bounded recursion, cycle-guard, and cumulative event budget for nested `GROUP_MERGE`
+/// proof verification (R2-NEW-01). Prevents stack overflow and CPU/memory amplification DoS.
+#[derive(Debug, Clone)]
+struct ProofValidationBudget {
+    depth: usize,
+    max_depth: usize,
+    remaining_events: usize,
+    visited_proof_hashes: HashSet<String>,
+}
+
+impl ProofValidationBudget {
+    fn new(max_depth: usize, max_total_events: usize) -> Self {
+        Self {
+            depth: 0,
+            max_depth,
+            remaining_events: max_total_events,
+            visited_proof_hashes: HashSet::new(),
+        }
+    }
+
+    fn consume_events(&mut self, count: usize) -> Result<(), RosterError> {
+        if count > self.remaining_events {
+            return Err(RosterError::InvalidMergeProof(format!(
+                "total roster event validation budget exceeded (needed {count}, remaining {})",
+                self.remaining_events
+            )));
+        }
+        self.remaining_events -= count;
+        Ok(())
+    }
+
+    fn enter_nested_proof(&mut self, proof_hash: &str, peer_event_count: usize) -> Result<(), RosterError> {
+        if self.depth >= self.max_depth {
+            return Err(RosterError::InvalidMergeProof(format!(
+                "nested GROUP_MERGE proof depth exceeded maximum ({})",
+                self.max_depth
+            )));
+        }
+        if !self.visited_proof_hashes.insert(proof_hash.to_string()) {
+            return Err(RosterError::InvalidMergeProof(format!(
+                "re-entrant or cyclic GROUP_MERGE proof detected: {proof_hash}"
+            )));
+        }
+        if peer_event_count > self.remaining_events {
+            self.visited_proof_hashes.remove(proof_hash);
+            return Err(RosterError::InvalidMergeProof(format!(
+                "total roster event validation budget exceeded before nested proof (needed {peer_event_count}, remaining {})",
+                self.remaining_events
+            )));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn exit_nested_proof(&mut self, proof_hash: &str) {
+        self.depth = self.depth.saturating_sub(1);
+        self.visited_proof_hashes.remove(proof_hash);
+    }
+}
+
 /// Compile a full-history `RosterEvent` DAG starting from `GENESIS` (no external loser proofs).
 pub fn compile_roster(events: &[RosterEvent]) -> Result<CompiledRoster, RosterError> {
     let empty_proofs: HashMap<String, Vec<RosterEvent>> = HashMap::new();
     compile_roster_with_context(events, &empty_proofs, None)
 }
 
-/// Compile a `RosterEvent` DAG with optional `GROUP_MERGE` loser roster proofs (keyed by
-/// `loserRosterProofHash`) and optional trusted admin anchor (only needed when compiling a
+/// Compile a `RosterEvent` DAG with optional `GROUP_MERGE` peer roster proofs (keyed by
+/// proof hash) and optional trusted admin anchor (only needed when compiling a
 /// checkpoint-pruned DAG whose `GENESIS` was compacted away).
 pub fn compile_roster_with_context(
     events: &[RosterEvent],
     loser_proofs: &HashMap<String, Vec<RosterEvent>>,
     trusted_anchor_admins: Option<&[TrustedAnchorAdmin]>,
 ) -> Result<CompiledRoster, RosterError> {
+    let mut budget = ProofValidationBudget::new(MAX_MERGE_PROOF_DEPTH, MAX_TOTAL_EVENTS_BUDGET);
+    compile_roster_with_budget(events, loser_proofs, trusted_anchor_admins, &mut budget)
+}
+
+fn compile_roster_with_budget(
+    events: &[RosterEvent],
+    loser_proofs: &HashMap<String, Vec<RosterEvent>>,
+    trusted_anchor_admins: Option<&[TrustedAnchorAdmin]>,
+    budget: &mut ProofValidationBudget,
+) -> Result<CompiledRoster, RosterError> {
     if events.is_empty() {
         return Err(RosterError::EmptyEventSet);
     }
+    budget.consume_events(events.len())?;
 
     // 1. Deduplicate identical events & run per-event structural/hash checks.
     let mut by_id: BTreeMap<String, RosterEvent> = BTreeMap::new();
@@ -1172,7 +1247,7 @@ pub fn compile_roster_with_context(
                 key_rotation,
             } => {
                 let peer_compiled =
-                    verify_group_merge_op(ev, merge_spec, &anc_state, loser_proofs)?;
+                    verify_group_merge_op(ev, merge_spec, &anc_state, loser_proofs, budget)?;
                 if let Some(kr) = key_rotation {
                     let mut revoked = anc_revoked_ids.clone();
                     for rid in &merge_spec.imported_revoked_ids {
@@ -1323,6 +1398,7 @@ fn verify_group_merge_op(
     ms: &MergeSpec,
     anc_state: &CompiledRoster,
     peer_proofs: &HashMap<String, Vec<RosterEvent>>,
+    budget: &mut ProofValidationBudget,
 ) -> Result<CompiledRoster, RosterError> {
     if ms.peer_group_id == ev.group_id {
         return Err(RosterError::InvalidMergeProof(
@@ -1418,14 +1494,20 @@ fn verify_group_merge_op(
     let peer_events = peer_proofs.get(proof_hash).ok_or_else(|| {
         RosterError::InvalidMergeProof(format!("missing {peer_label} roster proof for hash {proof_hash}"))
     })?;
-    let actual_proof_hash = compute_roster_proof_hash(peer_events)?;
-    if actual_proof_hash != proof_hash {
-        return Err(RosterError::InvalidMergeProof(format!(
-            "{peer_label} roster proof hash mismatch"
-        )));
-    }
 
-    let peer_compiled = compile_roster_with_context(peer_events, peer_proofs, None)?;
+    // Enforce recursion depth, cycle/re-entrancy guard, and event budget BEFORE hashing or recursing (R2-NEW-01).
+    budget.enter_nested_proof(proof_hash, peer_events.len())?;
+    let nested_result = (|| -> Result<CompiledRoster, RosterError> {
+        let actual_proof_hash = compute_roster_proof_hash(peer_events)?;
+        if actual_proof_hash != proof_hash {
+            return Err(RosterError::InvalidMergeProof(format!(
+                "{peer_label} roster proof hash mismatch"
+            )));
+        }
+        compile_roster_with_budget(peer_events, peer_proofs, None, budget)
+    })();
+    budget.exit_nested_proof(proof_hash);
+    let peer_compiled = nested_result?;
     if peer_compiled.compile_status != CompileStatus::Converged {
         return Err(RosterError::InvalidMergeProof(format!(
             "{peer_label} group is in unresolved conflict state"
@@ -3525,6 +3607,168 @@ mod tests {
                     "displayTimestampMs grinding must NEVER alter concurrent ROTATE_KEY winner"
                 ),
             }
+        }
+    }
+
+    #[test]
+    fn nested_group_merge_proof_enforces_depth_limit_cycle_guard_and_event_budget() {
+        // Build a valid chain of nested ABSORB_LOSER merges: G_0 <- G_1 <- ... <- G_depth
+        // Verify depth == MAX_MERGE_PROOF_DEPTH (8) succeeds and depth == 9 fails closed (R2-NEW-01).
+        let total_groups = MAX_MERGE_PROOF_DEPTH + 2; // 10 groups -> 9 nested proof hops
+        let mut admins = Vec::with_capacity(total_groups);
+        let mut group_ids = Vec::with_capacity(total_groups);
+        let mut genesis_events = Vec::with_capacity(total_groups);
+
+        for i in 0..total_groups {
+            let admin = DeviceIdentity::from_seeds([(150 + i) as u8; 32], [(170 + i) as u8; 32]);
+            let gid = format!("npg_nestedchain{i:015}");
+            let g = build_and_sign_event(
+                &gid,
+                1,
+                vec![],
+                admin.device_id(),
+                admin.sign_secret(),
+                100 + i as u64,
+                RosterOp::Genesis {
+                    group_name: format!("G{i}"),
+                    creator_display_name: format!("A{i}"),
+                    creator_platform: "MACOS".into(),
+                    creator_sign_pub: *admin.sign_public(),
+                    creator_kx_pub: *admin.kx_public(),
+                    computed_machine_hint: None,
+                    key_rotation: make_key_rotation(&gid, 1, 1, &[], &admin, &[&admin], &[(i + 1) as u8; 32]),
+                },
+            )
+            .unwrap();
+            admins.push(admin);
+            group_ids.push(gid);
+            genesis_events.push(g);
+        }
+
+        // Build chain from deepest leaf (index = total_groups - 1) up to index 0
+        let mut proofs: HashMap<String, Vec<RosterEvent>> = HashMap::new();
+        let mut chain_events: Vec<Vec<RosterEvent>> = vec![Vec::new(); total_groups];
+        chain_events[total_groups - 1] = vec![genesis_events[total_groups - 1].clone()];
+
+        for i in (0..(total_groups - 1)).rev() {
+            let loser_idx = i + 1;
+            let loser_events = chain_events[loser_idx].clone();
+            // Compile loser standalone only when within depth limit; for constructing the depth-9
+            // top event, take compiled members from the depth-8 child which is valid!
+            let loser_proof_hash = compute_roster_proof_hash(&loser_events).unwrap();
+            let loser_compiled = compile_roster_with_budget(
+                &loser_events,
+                &proofs,
+                None,
+                &mut ProofValidationBudget::new(total_groups + 2, MAX_TOTAL_EVENTS_BUDGET),
+            )
+            .unwrap();
+            proofs.insert(loser_proof_hash.clone(), loser_events);
+
+            let explicit_win = MergeWinnerSelection::ExplicitDualAdminChoice {
+                winner_group_id: group_ids[i].clone(),
+            };
+            let pre = canonical_group_merge_preimage(
+                &group_ids[i],
+                &group_ids[loser_idx],
+                std::slice::from_ref(&genesis_events[i].event_id),
+                &loser_compiled.head_hashes,
+                &loser_compiled.members,
+                &[],
+                &explicit_win,
+            )
+            .unwrap();
+            let merge_ev = build_and_sign_event(
+                &group_ids[i],
+                2,
+                vec![genesis_events[i].event_id.clone()],
+                admins[i].device_id(),
+                admins[i].sign_secret(),
+                200 + i as u64,
+                RosterOp::GroupMerge {
+                    merge_spec: MergeSpec {
+                        direction: MergeDirection::AbsorbLoser,
+                        peer_group_id: group_ids[loser_idx].clone(),
+                        peer_genesis_hash: genesis_events[loser_idx].event_id.clone(),
+                        peer_head_hashes: loser_compiled.head_hashes.clone(),
+                        co_signer_device_id: admins[loser_idx].device_id().to_string(),
+                        co_signer_sign_pub: *admins[loser_idx].sign_public(),
+                        co_signature: admins[loser_idx].sign(&pre).to_vec(),
+                        loser_roster_proof_hash: loser_proof_hash,
+                        winner_roster_proof_hash: None,
+                        winner_selection: explicit_win,
+                        imported_members: loser_compiled.members.clone(),
+                        imported_revoked_ids: vec![],
+                    },
+                    key_rotation: None,
+                },
+            )
+            .unwrap();
+            chain_events[i] = vec![genesis_events[i].clone(), merge_ev];
+        }
+
+        // Depth == MAX_MERGE_PROOF_DEPTH (chain_events[1], 8 nested proof hops) MUST PASS!
+        assert!(
+            compile_roster_with_context(&chain_events[1], &proofs, None).is_ok(),
+            "depth == MAX_MERGE_PROOF_DEPTH (8) must succeed"
+        );
+
+        // Depth == MAX_MERGE_PROOF_DEPTH + 1 (chain_events[0], 9 nested proof hops) MUST FAIL CLOSED!
+        let err = compile_roster_with_context(&chain_events[0], &proofs, None).unwrap_err();
+        match err {
+            RosterError::InvalidMergeProof(msg) => {
+                assert!(msg.contains("depth exceeded"), "unexpected error: {msg}");
+            }
+            other => panic!("expected InvalidMergeProof(depth exceeded), got {other:?}"),
+        }
+
+        // Re-entrant / cyclic proof_hash guard: pre-seed visited hash and verify immediate rejection
+        let leaf_hash = compute_roster_proof_hash(&chain_events[total_groups - 1]).unwrap();
+        let mut cyclic_budget = ProofValidationBudget::new(MAX_MERGE_PROOF_DEPTH, MAX_TOTAL_EVENTS_BUDGET);
+        cyclic_budget.enter_nested_proof(&leaf_hash, 1).unwrap();
+        let cyc_err = cyclic_budget.enter_nested_proof(&leaf_hash, 1).unwrap_err();
+        match cyc_err {
+            RosterError::InvalidMergeProof(msg) => {
+                assert!(msg.contains("re-entrant") || msg.contains("cyclic"), "unexpected: {msg}");
+            }
+            other => panic!("expected cyclic InvalidMergeProof, got {other:?}"),
+        }
+
+        // Total event budget exhaustion guard: exceed MAX_TOTAL_EVENTS_BUDGET -> immediate fail-closed!
+        let huge_events = vec![genesis_events[0].clone(); MAX_TOTAL_EVENTS_BUDGET + 1];
+        let budget_err = compile_roster(&huge_events).unwrap_err();
+        match budget_err {
+            RosterError::InvalidMergeProof(msg) => {
+                assert!(msg.contains("budget exceeded"), "unexpected: {msg}");
+            }
+            other => panic!("expected InvalidMergeProof(budget exceeded), got {other:?}"),
+        }
+
+        // Nested proof event budget boundary: 2 top-level + 1 nested = 3 succeeds; budget 2 fails before hashing peer_events!
+        let mut exact_budget = ProofValidationBudget::new(MAX_MERGE_PROOF_DEPTH, 3);
+        assert!(
+            compile_roster_with_budget(
+                &chain_events[total_groups - 2],
+                &proofs,
+                None,
+                &mut exact_budget,
+            )
+            .is_ok(),
+            "exact cumulative budget (2 top-level + 1 nested = 3) must succeed"
+        );
+        let mut tight_budget = ProofValidationBudget::new(MAX_MERGE_PROOF_DEPTH, 2);
+        let nested_budget_err = compile_roster_with_budget(
+            &chain_events[total_groups - 2],
+            &proofs,
+            None,
+            &mut tight_budget,
+        )
+        .unwrap_err();
+        match nested_budget_err {
+            RosterError::InvalidMergeProof(msg) => {
+                assert!(msg.contains("budget exceeded"), "unexpected: {msg}");
+            }
+            other => panic!("expected InvalidMergeProof(budget exceeded), got {other:?}"),
         }
     }
 }

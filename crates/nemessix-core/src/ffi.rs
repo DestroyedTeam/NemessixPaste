@@ -797,7 +797,7 @@ mod sync_core_exports {
         redact_invite_uris, JoinMode, SignedInvite,
     };
     use crate::group::roster::{
-        compile_roster_with_context, RosterEvent, TrustedAnchorAdmin,
+        compile_roster_with_context, RosterEvent, TrustedAnchorAdmin, MAX_TOTAL_EVENTS_BUDGET,
     };
     use crate::net::routing::{classify_local_candidate, LocalRouteCandidate};
     use crate::sync::dedup::{OriginWatermark, OriginWatermarkStore};
@@ -1143,6 +1143,15 @@ mod sync_core_exports {
                 Ok(r) => r,
                 Err(e) => return json_err(format!("invalid compileRoster request JSON: {e}")),
             };
+            let total_submitted_events = req
+                .events
+                .len()
+                .saturating_add(req.loser_proofs.values().map(Vec::len).sum::<usize>());
+            if total_submitted_events > MAX_TOTAL_EVENTS_BUDGET {
+                return json_err(format!(
+                    "compileRoster total submitted events ({total_submitted_events}) exceeds budget ({MAX_TOTAL_EVENTS_BUDGET})"
+                ));
+            }
             match compile_roster_with_context(
                 &req.events,
                 &req.loser_proofs,

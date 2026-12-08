@@ -973,18 +973,33 @@ impl ChannelGenerationArbiter {
         &self.draining_slots
     }
 
-    /// Allocates the next strictly sequential `channelGeneration` (`primary_gen + 1`).
-    ///
-    /// Enforces single-owner arbitration (`is_local_owner()`), checked arithmetic (no panic on
-    /// `u64::MAX`), and rejects allocation while another candidate is already staged at
-    /// `primary_gen + 1` (call [`Self::clear_candidate`] first to abandon a failed candidate).
-    pub fn allocate_next_generation(&mut self) -> Result<u64, ChannelError> {
+    fn require_local_owner(&self) -> Result<(), ChannelError> {
         if !self.is_local_owner() {
             return Err(ChannelError::NotChannelOwner {
                 local_device_id: self.local_device_id.clone(),
                 owner_device_id: self.owner_device_id.clone(),
             });
         }
+        Ok(())
+    }
+
+    fn require_remote_owner(&self, remote_sender_device_id: &str) -> Result<(), ChannelError> {
+        if self.is_local_owner() || remote_sender_device_id != self.owner_device_id {
+            return Err(ChannelError::NotChannelOwner {
+                local_device_id: remote_sender_device_id.to_string(),
+                owner_device_id: self.owner_device_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Allocates the next strictly sequential `channelGeneration` (`primary_gen + 1`).
+    ///
+    /// Enforces single-owner arbitration (`is_local_owner()`), checked arithmetic (no panic on
+    /// `u64::MAX`), and rejects allocation while another candidate is already staged at
+    /// `primary_gen + 1` (call [`Self::clear_candidate`] first to abandon a failed candidate).
+    pub fn allocate_next_generation(&mut self) -> Result<u64, ChannelError> {
+        self.require_local_owner()?;
         let primary_gen = self.primary_slot.as_ref().map_or(0, |s| s.generation);
         let next_gen = primary_gen
             .checked_add(1)
@@ -1002,11 +1017,7 @@ impl ChannelGenerationArbiter {
         self.candidate_slot.take()
     }
 
-    /// Stages a make-before-break candidate slot prior to authentication and promotion.
-    ///
-    /// Strictly requires `gen == primary_gen + 1` (no skipped generations) and initializes
-    /// `authenticated = false` so promotion is blocked until handshake authentication succeeds.
-    pub fn stage_candidate(
+    fn stage_candidate_inner(
         &mut self,
         gen: u64,
         tier: RouteTier,
@@ -1037,8 +1048,39 @@ impl ChannelGenerationArbiter {
         Ok(self.candidate_slot.as_ref().expect("candidate just set"))
     }
 
-    /// Marks the currently staged candidate for `gen` as authenticated after handshake completion.
-    pub fn mark_candidate_authenticated(&mut self, gen: u64) -> Result<(), ChannelError> {
+    /// Stages a make-before-break candidate slot prior to authentication and promotion (Owner-only).
+    ///
+    /// Strictly requires `self.is_local_owner()` and `gen == primary_gen + 1` (no skipped
+    /// generations), initializing `authenticated = false` so promotion is blocked until handshake
+    /// authentication succeeds.
+    pub fn stage_candidate(
+        &mut self,
+        gen: u64,
+        tier: RouteTier,
+        endpoint: impl Into<String>,
+        now_ms: u64,
+    ) -> Result<&ChannelSlot, ChannelError> {
+        self.require_local_owner()?;
+        self.stage_candidate_inner(gen, tier, endpoint, now_ms)
+    }
+
+    /// Responder-side controlled staging of an incoming `Noise_XX(G+1)` candidate initiated by
+    /// the authenticated remote channel Owner (M1A-CG-08-RES).
+    ///
+    /// Rejects unless `!self.is_local_owner() && remote_sender_device_id == self.owner_device_id`.
+    pub fn accept_owner_candidate(
+        &mut self,
+        remote_sender_device_id: &str,
+        gen: u64,
+        tier: RouteTier,
+        endpoint: impl Into<String>,
+        now_ms: u64,
+    ) -> Result<&ChannelSlot, ChannelError> {
+        self.require_remote_owner(remote_sender_device_id)?;
+        self.stage_candidate_inner(gen, tier, endpoint, now_ms)
+    }
+
+    fn mark_candidate_authenticated_inner(&mut self, gen: u64) -> Result<(), ChannelError> {
         let Some(candidate) = self.candidate_slot.as_mut() else {
             return Err(ChannelError::CandidateNotStaged { expected_gen: gen });
         };
@@ -1050,6 +1092,26 @@ impl ChannelGenerationArbiter {
         }
         candidate.authenticated = true;
         Ok(())
+    }
+
+    /// Marks the currently staged candidate for `gen` as authenticated after handshake completion
+    /// (Owner-only).
+    pub fn mark_candidate_authenticated(&mut self, gen: u64) -> Result<(), ChannelError> {
+        self.require_local_owner()?;
+        self.mark_candidate_authenticated_inner(gen)
+    }
+
+    /// Responder-side controlled authentication mark for an incoming remote Owner candidate
+    /// (M1A-CG-08-RES).
+    ///
+    /// Rejects unless `!self.is_local_owner() && remote_sender_device_id == self.owner_device_id`.
+    pub fn mark_owner_candidate_authenticated(
+        &mut self,
+        remote_sender_device_id: &str,
+        gen: u64,
+    ) -> Result<(), ChannelError> {
+        self.require_remote_owner(remote_sender_device_id)?;
+        self.mark_candidate_authenticated_inner(gen)
     }
 
     /// Checks whether promoting to `target_tier` satisfies tier superiority,
@@ -1073,10 +1135,11 @@ impl ChannelGenerationArbiter {
         os_network_changed || now_ms.saturating_sub(primary.activated_at_ms) >= DWELL_HYSTERESIS_MS
     }
 
-    /// Atomically promotes an authenticated staged candidate (`new_gen`) replacing `old_gen`.
+    /// Atomically promotes an authenticated staged candidate (`new_gen`) replacing `old_gen`
+    /// (Owner-only).
     ///
-    /// Verifies `old_gen == primary.gen`, `new_gen == primary.gen + 1`, and that an active
-    /// authenticated `candidate_slot` matches `(new_gen, new_tier, new_endpoint)`.
+    /// Verifies `is_local_owner()`, `old_gen == primary.gen`, `new_gen == primary.gen + 1`, and
+    /// that an active authenticated `candidate_slot` matches `(new_gen, new_tier, new_endpoint)`.
     pub fn promote_candidate(
         &mut self,
         new_gen: u64,
@@ -1089,8 +1152,54 @@ impl ChannelGenerationArbiter {
     }
 
     /// Variant of [`Self::promote_candidate`] that records the initial `in_flight` request count
-    /// carried over into `draining_slots`.
+    /// carried over into `draining_slots` (Owner-only).
     pub fn promote_candidate_with_in_flight(
+        &mut self,
+        new_gen: u64,
+        old_gen: u64,
+        new_tier: RouteTier,
+        new_endpoint: impl Into<String>,
+        old_in_flight: u32,
+        now_ms: u64,
+    ) -> Result<ChannelPromoteOutcome, ChannelError> {
+        self.require_local_owner()?;
+        self.promote_candidate_with_in_flight_inner(
+            new_gen,
+            old_gen,
+            new_tier,
+            new_endpoint,
+            old_in_flight,
+            now_ms,
+        )
+    }
+
+    /// Responder-side controlled acceptance of a `CHANNEL_PROMOTE` received from the authenticated
+    /// remote channel Owner (M1A-CG-08-RES).
+    ///
+    /// Rejects unless `!self.is_local_owner() && remote_sender_device_id == self.owner_device_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_owner_promotion(
+        &mut self,
+        remote_sender_device_id: &str,
+        new_gen: u64,
+        old_gen: u64,
+        new_tier: RouteTier,
+        new_endpoint: impl Into<String>,
+        old_in_flight: u32,
+        now_ms: u64,
+    ) -> Result<ChannelPromoteOutcome, ChannelError> {
+        self.require_remote_owner(remote_sender_device_id)?;
+        self.promote_candidate_with_in_flight_inner(
+            new_gen,
+            old_gen,
+            new_tier,
+            new_endpoint,
+            old_in_flight,
+            now_ms,
+        )
+    }
+
+    fn promote_candidate_with_in_flight_inner(
         &mut self,
         new_gen: u64,
         old_gen: u64,
@@ -2171,5 +2280,168 @@ mod tests {
             false,
         );
         assert_eq!(classify_local_candidate(&cellular), RouteTier::Excluded);
+    }
+
+    #[test]
+    fn non_owner_direct_mutators_rejected_and_responder_accepts_only_authenticated_owner() {
+        // Local is Desktop ("npd_resp"), peer is Extension ("npd_owner") -> owner == "npd_owner"
+        let mut responder = ChannelGenerationArbiter::with_initial_primary(
+            "npd_resp",
+            DeviceClass::Desktop,
+            "npd_owner",
+            DeviceClass::Extension,
+            1,
+            RouteTier::Tier2,
+            "10.0.0.5:42100",
+            10_000,
+        )
+        .unwrap();
+        assert!(!responder.is_local_owner());
+        assert_eq!(responder.owner_device_id(), "npd_owner");
+
+        // 1. Non-owner MUST NOT directly call any local initiator mutator (M1A-CG-08-RES)
+        assert!(matches!(
+            responder.allocate_next_generation(),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.stage_candidate(2, RouteTier::Tier1A, "192.168.1.5:42100", 11_000),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.mark_candidate_authenticated(2),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.promote_candidate(2, 1, RouteTier::Tier1A, "192.168.1.5:42100", 11_100),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.promote_candidate_with_in_flight(
+                2,
+                1,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                1,
+                11_100
+            ),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+
+        // 2. Forged remote sender (not == owner_device_id) MUST fail accept_owner_*!
+        assert!(matches!(
+            responder.accept_owner_candidate(
+                "npd_impostor",
+                2,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                11_000
+            ),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.mark_owner_candidate_authenticated("npd_impostor", 2),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        assert!(matches!(
+            responder.accept_owner_promotion(
+                "npd_impostor",
+                2,
+                1,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                1,
+                11_100
+            ),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+
+        // 3. Legitimate Responder accepts genuine remote Owner's G+1 handshake + CHANNEL_PROMOTE!
+        responder
+            .accept_owner_candidate("npd_owner", 2, RouteTier::Tier1A, "192.168.1.5:42100", 11_000)
+            .unwrap();
+        // Unpromoted candidate rejects Data, allows HandshakeOrControl
+        assert_eq!(
+            responder
+                .validate_incoming_generation(2, IncomingFrameKind::Data, 11_050)
+                .unwrap_err(),
+            ChannelError::CandidateNotPromoted { candidate_gen: 2 }
+        );
+        assert_eq!(
+            responder
+                .validate_incoming_generation(2, IncomingFrameKind::HandshakeOrControl, 11_050)
+                .unwrap(),
+            GenerationSlot::Candidate
+        );
+        // Non-owner forged sender cannot authenticate or promote the owner's staged candidate
+        assert!(matches!(
+            responder.mark_owner_candidate_authenticated("npd_resp", 2),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        responder
+            .mark_owner_candidate_authenticated("npd_owner", 2)
+            .unwrap();
+        assert!(matches!(
+            responder.accept_owner_promotion(
+                "npd_resp",
+                2,
+                1,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                1,
+                11_100
+            ),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
+        let outcome = responder
+            .accept_owner_promotion(
+                "npd_owner",
+                2,
+                1,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                1,
+                11_100,
+            )
+            .unwrap();
+        assert_eq!(outcome.new_primary.generation, 2);
+        assert_eq!(
+            responder
+                .validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, 12_000)
+                .unwrap(),
+            GenerationSlot::DrainingResponse
+        );
+        assert!(matches!(
+            responder.validate_incoming_generation(1, IncomingFrameKind::Data, 12_000),
+            Err(ChannelError::StaleChannelGeneration {
+                status_code: 409,
+                code: "L1_STALE_CHANNEL_GEN",
+                ..
+            })
+        ));
+
+        // 4. Local Owner MUST reject accept_owner_* even if remote_sender spoofs owner_device_id!
+        let mut owner = ChannelGenerationArbiter::with_initial_primary(
+            "npd_owner",
+            DeviceClass::Extension,
+            "npd_resp",
+            DeviceClass::Desktop,
+            1,
+            RouteTier::Tier2,
+            "10.0.0.5:42100",
+            10_000,
+        )
+        .unwrap();
+        assert!(owner.is_local_owner());
+        assert!(matches!(
+            owner.accept_owner_candidate(
+                "npd_owner",
+                2,
+                RouteTier::Tier1A,
+                "192.168.1.5:42100",
+                11_000
+            ),
+            Err(ChannelError::NotChannelOwner { .. })
+        ));
     }
 }

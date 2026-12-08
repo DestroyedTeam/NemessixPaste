@@ -4137,6 +4137,46 @@ proptest! {
                 owner_device_id: "npd_owner".into(),
             }
         );
+        // Non-owner MUST also fail direct stage/auth/promote mutators AND forged accept_owner_* (M1A-CG-08-RES)!
+        prop_assert!(
+            matches!(
+                non_owner.stage_candidate(2, RouteTier::Tier1A, "192.168.1.2:49321", start_time + 5),
+                Err(ChannelError::NotChannelOwner { .. })
+            ),
+            "non-owner stage_candidate must fail with NotChannelOwner"
+        );
+        prop_assert!(
+            matches!(
+                non_owner.mark_candidate_authenticated(2),
+                Err(ChannelError::NotChannelOwner { .. })
+            ),
+            "non-owner mark_candidate_authenticated must fail with NotChannelOwner"
+        );
+        prop_assert!(
+            matches!(
+                non_owner.promote_candidate(2, 1, RouteTier::Tier1A, "192.168.1.2:49321", start_time + 5),
+                Err(ChannelError::NotChannelOwner { .. })
+            ),
+            "non-owner promote_candidate must fail with NotChannelOwner"
+        );
+        prop_assert!(
+            matches!(
+                non_owner.accept_owner_candidate("npd_impostor", 2, RouteTier::Tier1A, "192.168.1.2:49321", start_time + 5),
+                Err(ChannelError::NotChannelOwner { .. })
+            ),
+            "forged accept_owner_candidate must fail with NotChannelOwner"
+        );
+        // Responder accepts genuine remote Owner's controlled promotion cleanly!
+        non_owner
+            .accept_owner_candidate("npd_owner", 2, RouteTier::Tier1A, "192.168.1.2:49321", start_time + 5)
+            .unwrap();
+        non_owner
+            .mark_owner_candidate_authenticated("npd_owner", 2)
+            .unwrap();
+        let resp_outcome = non_owner
+            .accept_owner_promotion("npd_owner", 2, 1, RouteTier::Tier1A, "192.168.1.2:49321", 1, start_time + 10)
+            .unwrap();
+        prop_assert_eq!(resp_outcome.new_primary.generation, 2);
 
         // Skipping generation (G+2) rejected with InvalidGenerationOrder!
         prop_assert_eq!(
