@@ -1278,6 +1278,13 @@ mod sync_core_exports {
 #[cfg(feature = "sync-core")]
 pub use sync_core_exports::*;
 
+#[cfg(feature = "sync-core")]
+#[path = "ffi_sync.rs"]
+mod ffi_sync;
+
+#[cfg(feature = "sync-core")]
+pub use ffi_sync::*;
+
 #[cfg(test)]
 mod sync_ffi_tests {
     use super::*;
