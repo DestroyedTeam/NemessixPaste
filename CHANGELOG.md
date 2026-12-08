@@ -4,6 +4,11 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.2.3] - 2026-12-08
+
+### Bug Fixes
+- **ui**: keep auto-bubble stationary at bottom-center without jitter (#33)
+
 ## [0.2.2] - 2026-12-04
 
 ### Improvements

@@ -1,3 +1,11 @@
+# [0.2.3] - 2026-12-08
+
+## NemessixPaste 0.2.3 更新内容
+
+自 `v0.2.2` 以来合入正式版 `0.2.3` 的变更汇总：
+
+- **问题修复（ui）：** keep auto-bubble stationary at bottom-center without jitter (#33)
+
 # [0.2.2] - 2026-12-04
 
 ## NemessixPaste 0.2.2 更新内容
