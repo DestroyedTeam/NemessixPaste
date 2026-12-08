@@ -5,24 +5,32 @@ import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.app.AppTokenApi
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.PasteEventIndexRecord
+import com.destroyedteam.nemessixpaste.dto.pull.PullFileRequest
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
 import com.destroyedteam.nemessixpaste.exception.StandardErrorCode
 import com.destroyedteam.nemessixpaste.net.exception.ExceptionHandler
 import com.destroyedteam.nemessixpaste.net.plugin.ServerDecryptionPluginFactory
 import com.destroyedteam.nemessixpaste.net.plugin.ServerEncryptPluginFactory
 import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
+import com.destroyedteam.nemessixpaste.net.routing.SyncV4PasteReceiveOutcome
+import com.destroyedteam.nemessixpaste.net.routing.bindAuthenticatedRemoteIdentity
 import com.destroyedteam.nemessixpaste.net.routing.pairingV3Routing
 import com.destroyedteam.nemessixpaste.net.routing.pasteRouting
 import com.destroyedteam.nemessixpaste.net.routing.pullRouting
 import com.destroyedteam.nemessixpaste.net.routing.pushRouting
 import com.destroyedteam.nemessixpaste.net.routing.syncRouting
+import com.destroyedteam.nemessixpaste.net.routing.syncV4Routing
 import com.destroyedteam.nemessixpaste.net.routing.wsRouting
 import com.destroyedteam.nemessixpaste.net.ws.WS_MAX_FRAME_SIZE
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
+import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
+import com.destroyedteam.nemessixpaste.net.ws.wsV4Routing
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
 import com.destroyedteam.nemessixpaste.paste.CacheManager
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
@@ -32,7 +40,19 @@ import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.sync.PastePullService
 import com.destroyedteam.nemessixpaste.sync.PendingKeyExchangeStore
 import com.destroyedteam.nemessixpaste.sync.PushSessionManager
+import com.destroyedteam.nemessixpaste.syncv4.crypto.SyncV4CryptoGateway
+import com.destroyedteam.nemessixpaste.syncv4.dedup.CausalEchoGuard
+import com.destroyedteam.nemessixpaste.syncv4.dedup.SyncEventDedupGate
+import com.destroyedteam.nemessixpaste.syncv4.discovery.GossipEndpointProvider
+import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
+import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
+import com.destroyedteam.nemessixpaste.syncv4.model.UuidV7
+import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
 import com.destroyedteam.nemessixpaste.utils.failResponse
+import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.getJsonUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.namedScope
@@ -43,8 +63,18 @@ import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
+import io.ktor.utils.io.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.io.readByteArray
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 open class DefaultServerModule(
     private val appControl: AppControl,
@@ -73,9 +103,22 @@ open class DefaultServerModule(
     private val userDataPathProvider: UserDataPathProvider,
     private val wsMessageHandler: WsMessageHandler,
     private val wsSessionManager: WsSessionManager,
+    private val syncV4CryptoGateway: SyncV4CryptoGateway? = null,
+    private val syncGroupService: SyncGroupService? = null,
+    private val l1SessionRegistry: L1SessionRegistry? = null,
+    private val pairingV4Coordinator: DefaultPairingV4Coordinator? = null,
+    private val syncEventDedupGate: SyncEventDedupGate? = null,
+    private val peerChannelArbiterService: PeerChannelArbiterService? = null,
+    private val wsV4ActiveConnections: WsV4ActiveConnections? = null,
+    private val gossipEndpointProvider: GossipEndpointProvider? = null,
+    private val causalEchoGuard: CausalEchoGuard? = null,
+    private val localV4EndpointsProvider: (suspend () -> List<String>)? = null,
 ) : ServerModule {
 
     private val logger = KotlinLogging.logger {}
+    private val codecs = getCodecsUtils()
+    private val fileUtils = getFileUtils()
+    private val jsonUtils = getJsonUtils()
 
     override fun installModules(): Application.() -> Unit =
         {
@@ -133,6 +176,11 @@ open class DefaultServerModule(
                     ::releasePendingKeyExchange,
                     ::trustSyncInfo,
                 )
+                val legacyMigratedCheck: (suspend (String) -> Boolean)? =
+                    syncGroupService?.let { svc -> { id -> svc.isLegacyMigratedToV4(id) } }
+                val legacyBridgeCheck: (suspend (String) -> Boolean)? =
+                    syncGroupService?.let { svc -> { id -> svc.isLegacyBridgePeer(id) } }
+
                 pasteRouting(
                     appControl,
                     appInfo,
@@ -142,6 +190,7 @@ open class DefaultServerModule(
                     pasteRoutingScope,
                     pushSessionManager,
                     syncRoutingApi,
+                    isLegacyMigratedToV4 = legacyMigratedCheck,
                 )
                 pullRouting(
                     appInfo,
@@ -149,6 +198,8 @@ open class DefaultServerModule(
                     pasteDao,
                     syncRoutingApi,
                     userDataPathProvider,
+                    isLegacyMigratedToV4 = legacyMigratedCheck,
+                    isLegacyBridgePeer = legacyBridgeCheck,
                 )
                 pushRouting(
                     appInfo,
@@ -161,9 +212,179 @@ open class DefaultServerModule(
                     secureStore,
                     wsSessionManager,
                     wsMessageHandler,
+                    isLegacyMigratedToV4 = legacyMigratedCheck,
                 )
+
+                val v4Crypto = syncV4CryptoGateway
+                val v4Group = syncGroupService
+                val v4Sessions = l1SessionRegistry
+                val v4Pairing = pairingV4Coordinator
+                val v4Dedup = syncEventDedupGate
+                if (v4Crypto != null && v4Group != null && v4Sessions != null && v4Pairing != null && v4Dedup != null) {
+                    syncV4Routing(
+                        crypto = v4Crypto,
+                        syncGroupService = v4Group,
+                        sessionRegistry = v4Sessions,
+                        pairingCoordinator = v4Pairing,
+                        dedupGate = v4Dedup,
+                        channelArbiter = peerChannelArbiterService,
+                        onReceivePasteEnvelope = { peerDeviceId, envelope ->
+                            handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                        },
+                        onPullPasteBatch = { _, createTime, limit ->
+                            val clamped = limit.coerceIn(1L, 50L)
+                            val list =
+                                if (createTime != null) {
+                                    pasteDao.getRecentPasteDataAfterCreateTime(createTime, clamped)
+                                } else {
+                                    pasteDao.getRecentPasteDataByAppInstanceId(clamped)
+                                }
+                            jsonUtils.JSON.encodeToString(list).encodeToByteArray()
+                        },
+                        onPullFile = { _, requestJson, chunkIndex ->
+                            readV4PullFileChunk(requestJson, chunkIndex)
+                        },
+                        onPullIcon = { _, source ->
+                            readV4PullIcon(source)
+                        },
+                    )
+                    wsV4Routing(
+                        crypto = v4Crypto,
+                        syncGroupService = v4Group,
+                        sessionRegistry = v4Sessions,
+                        dedupGate = v4Dedup,
+                        channelArbiter = peerChannelArbiterService,
+                        gossipEndpointProvider = gossipEndpointProvider,
+                        activeConnections = wsV4ActiveConnections ?: WsV4ActiveConnections(),
+                        localEndpointsProvider = localV4EndpointsProvider ?: { emptyList() },
+                        onReceivePasteEnvelope = { peerDeviceId, envelope ->
+                            handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                        },
+                    )
+                }
             }
         }
+
+    private suspend fun handleIncomingSyncV4Envelope(
+        crypto: SyncV4CryptoGateway,
+        groupService: SyncGroupService,
+        peerDeviceId: String,
+        envelope: SyncEventEnvelope,
+    ): SyncV4PasteReceiveOutcome {
+        if (!appControl.isReceiveEnabled()) {
+            return SyncV4PasteReceiveOutcome(transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE)
+        }
+        val plaintextBytes: ByteArray =
+            if (!envelope.wrappedCekNonceB64.isNullOrBlank() && !envelope.wrappedCekCiphertextB64.isNullOrBlank()) {
+                val gskB64 =
+                    groupService.resolveGskForEnvelope(envelope.keyEpoch, envelope.keyEventId)
+                        ?: error("Missing GSK for epoch=${envelope.keyEpoch}, keyEventId=${envelope.keyEventId}")
+                val nonceBytes = codecs.base64Decode(envelope.wrappedCekNonceB64)
+                val wrappedCekBytes = codecs.base64Decode(envelope.wrappedCekCiphertextB64)
+                val cekResp =
+                    crypto
+                        .unwrapCek(
+                            buildJsonObject {
+                                put("gskB64", gskB64)
+                                put("groupId", envelope.groupId)
+                                put("keyEpoch", envelope.keyEpoch)
+                                put("keyEventId", envelope.keyEventId)
+                                put("originDeviceId", envelope.originDeviceId)
+                                put("eventId", envelope.eventId)
+                                put(
+                                    "wrappedCek",
+                                    buildJsonObject {
+                                        put("nonce", buildJsonArray { nonceBytes.forEach { add(it.toInt() and 0xFF) } })
+                                        put(
+                                            "ciphertext",
+                                            buildJsonArray { wrappedCekBytes.forEach { add(it.toInt() and 0xFF) } },
+                                        )
+                                    },
+                                )
+                            }.toString(),
+                        ).getOrThrow()
+                val cekB64 = cekResp["cekB64"]!!.jsonPrimitive.content
+                val eventIdBytesB64 = codecs.base64Encode(UuidV7.parseBytes(envelope.eventId))
+                val opened =
+                    crypto
+                        .openManifestChunk(
+                            buildJsonObject {
+                                put("cekB64", cekB64)
+                                put("groupId", envelope.groupId)
+                                put("eventId", envelope.eventId)
+                                put("eventIdBytesB64", eventIdBytesB64)
+                                put("fileIdx", 0)
+                                put("chunkIdx", 0)
+                                put("expectedChunkSha256", envelope.contentHash)
+                                put("ciphertextB64", envelope.payloadCiphertext)
+                            }.toString(),
+                        ).getOrThrow()
+                codecs.base64Decode(opened["plaintextB64"]!!.jsonPrimitive.content)
+            } else {
+                runCatching { codecs.base64Decode(envelope.payloadCiphertext) }
+                    .getOrElse { envelope.payloadCiphertext.encodeToByteArray() }
+            }
+
+        val pasteData =
+            jsonUtils.JSON
+                .decodeFromString<PasteData>(plaintextBytes.decodeToString())
+                .bindAuthenticatedRemoteIdentity(peerDeviceId)
+        causalEchoGuard?.recordRemoteClipboardWrite(
+            remoteEventId = envelope.eventId,
+            pasteType = envelope.pasteType,
+            contentSha256 = envelope.contentHash,
+            canonicalImageSha256 = envelope.canonicalImageSha256,
+        )
+        pasteboardService.tryWriteRemotePasteboard(pasteData).getOrThrow()
+        pastePullService.updateMaxCreateTime(peerDeviceId, pasteData.createTime)
+        appControl.completeReceiveOperation()
+        return SyncV4PasteReceiveOutcome(
+            pasteDataId = pasteData.id.takeIf { it > 0L },
+            transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+        )
+    }
+
+    private suspend fun readV4PullFileChunk(
+        requestJson: String,
+        headerChunkIndex: Int,
+    ): ByteArray? {
+        val req =
+            runCatching { jsonUtils.JSON.decodeFromString<PullFileRequest>(requestJson) }.getOrNull() ?: return null
+        val filesIndex = cacheManager.getFilesIndex(req.id) ?: return null
+        val idx = req.chunkIndex.takeIf { it >= 0 } ?: headerChunkIndex
+        val chunk = filesIndex.getChunk(idx) ?: return null
+        return coroutineScope {
+            val channel = ByteChannel(autoFlush = true)
+            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+            try {
+                fileUtils.readFilesChunk(chunk, channel)
+                channel.close()
+            } catch (e: Throwable) {
+                channel.close(e)
+                throw e
+            }
+            reader.await()
+        }
+    }
+
+    private suspend fun readV4PullIcon(source: String): ByteArray? {
+        val iconPath =
+            runCatching { userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source) }.getOrNull()
+                ?: return null
+        if (!fileUtils.existFile(iconPath)) return null
+        return coroutineScope {
+            val channel = ByteChannel(autoFlush = true)
+            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+            try {
+                fileUtils.readFile(iconPath, channel)
+                channel.close()
+            } catch (e: Throwable) {
+                channel.close(e)
+                throw e
+            }
+            reader.await()
+        }
+    }
 
     /**
      * The single release path for a peer's pending v2 key exchange. Every

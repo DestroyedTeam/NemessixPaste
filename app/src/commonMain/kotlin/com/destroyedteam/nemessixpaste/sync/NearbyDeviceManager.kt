@@ -16,6 +16,18 @@ interface NearbyDeviceManager {
 
     fun removeDevice(appInstanceId: String)
 
+    /**
+     * RFC-004 §3.2.1: Incremental single-IP removal on mDNS `serviceRemoved`.
+     * Removes only [hostAddress] from the peer's candidate list and drops the peer
+     * only if no candidate addresses remain.
+     */
+    fun removeDeviceAddress(
+        appInstanceId: String,
+        hostAddress: String,
+    ) {
+        removeDevice(appInstanceId)
+    }
+
     fun startSearching()
 
     fun stopSearching()

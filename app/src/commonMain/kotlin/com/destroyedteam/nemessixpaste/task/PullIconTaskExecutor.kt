@@ -63,7 +63,7 @@ class PullIconTaskExecutor(
                         syncManager.getSyncHandlers()[appInstanceId]?.let { handler ->
                             val port = handler.currentSyncRuntimeInfo.port
                             handler.getConnectHostAddress()?.let { host ->
-                                pullIcon(source, iconPath, host, port, baseExtraInfo)
+                                pullIcon(source, appInstanceId, iconPath, host, port, baseExtraInfo)
                             } ?: run {
                                 createFailurePasteTaskResult(
                                     baseExtraInfo = baseExtraInfo,
@@ -92,6 +92,7 @@ class PullIconTaskExecutor(
 
     private suspend fun pullIcon(
         source: String,
+        targetAppInstanceId: String,
         iconPath: Path,
         host: String,
         port: Int,
@@ -102,7 +103,7 @@ class PullIconTaskExecutor(
             buildUrl(hostAndPort)
         }
 
-        val result = pullClientApi.pullIcon(source, toUrl)
+        val result = pullClientApi.pullIcon(source, targetAppInstanceId, toUrl)
         return if (result is SuccessResult) {
             val byteReadChannel = result.getResult<ByteReadChannel>()
             fileUtils.writeFile(iconPath, byteReadChannel)

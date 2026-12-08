@@ -251,6 +251,7 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 syncRuntimeInfoDao = get(),
                 taskSubmitter = get(),
                 userDataPathProvider = get(),
+                causalEchoGuard = getOrNull(),
             )
         }
         single<PasteSyncProcessManager<Long>> { DefaultPasteSyncProcessManager() }

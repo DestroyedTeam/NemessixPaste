@@ -75,9 +75,37 @@ class MacosSecureStoreFactory(
 
                 if (resolved != null) {
                     logger.info { "Unlocked the NemessixPaste secure identity" }
+                    SecureStorageStatusRegistry.report(
+                        SecureStorageNotice(mode = SecureStorageMode.OS_KEYCHAIN),
+                    )
                     return@runBlocking resolved.third
                 }
 
+                val backup =
+                    runCatching {
+                        val bak =
+                            java.io.File(
+                                file.parentFile,
+                                SecureStorageStatusRegistry.corruptBackupFileName(
+                                    file.name,
+                                    System.currentTimeMillis(),
+                                ),
+                            )
+                        java.nio.file.Files.copy(
+                            file.toPath(),
+                            bak.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                        bak
+                    }.getOrNull()
+                SecureStorageStatusRegistry.report(
+                    SecureStorageNotice(
+                        mode = SecureStorageMode.OS_KEYCHAIN,
+                        corruptBackupPath = backup?.absolutePath ?: file.absolutePath,
+                        requiresRecoveryPrompt = true,
+                        detail = "macOS Keychain could not unlock secure.data; original and backup preserved",
+                    ),
+                )
                 error(
                     "NemessixPaste could not unlock the existing secure identity; " +
                         "the encrypted file and keychain items were preserved",

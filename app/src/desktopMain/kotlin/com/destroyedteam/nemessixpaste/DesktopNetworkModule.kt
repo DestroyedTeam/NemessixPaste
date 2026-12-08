@@ -1,11 +1,15 @@
 package com.destroyedteam.nemessixpaste
 
 import com.destroyedteam.nemessixpaste.app.AppEnv
+import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.cli.CliEndpointFile
 import com.destroyedteam.nemessixpaste.cli.CliPairingService
 import com.destroyedteam.nemessixpaste.cli.CliServer
+import com.destroyedteam.nemessixpaste.cli.CliSyncGroupV4Service
 import com.destroyedteam.nemessixpaste.cli.devCliEndpointPointerPath
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
+import com.destroyedteam.nemessixpaste.config.ReadWriteConfig
+import com.destroyedteam.nemessixpaste.core.nativecore.DesktopSyncV4CryptoGateway
 import com.destroyedteam.nemessixpaste.image.DesktopFaviconLoader
 import com.destroyedteam.nemessixpaste.image.FaviconLoader
 import com.destroyedteam.nemessixpaste.mcp.DesktopMcpServer
@@ -48,6 +52,7 @@ import com.destroyedteam.nemessixpaste.net.ws.WsClientConnector
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsPendingRequests
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
+import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
 import com.destroyedteam.nemessixpaste.pairing.v3.LibCryptoResolution
 import com.destroyedteam.nemessixpaste.pairing.v3.OpenSslPakeEcOps
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingAcceptanceWindow
@@ -77,13 +82,35 @@ import com.destroyedteam.nemessixpaste.sync.SyncDeviceManager
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.sync.SyncResolver
 import com.destroyedteam.nemessixpaste.sync.SyncResolverApi
+import com.destroyedteam.nemessixpaste.syncv4.contracts.ChannelTransport
+import com.destroyedteam.nemessixpaste.syncv4.contracts.DiscoveryProvider
+import com.destroyedteam.nemessixpaste.syncv4.contracts.PairingV4BeaconSource
+import com.destroyedteam.nemessixpaste.syncv4.crypto.SyncV4CryptoGateway
+import com.destroyedteam.nemessixpaste.syncv4.dedup.CausalEchoGuard
+import com.destroyedteam.nemessixpaste.syncv4.dedup.SyncEventDedupGate
+import com.destroyedteam.nemessixpaste.syncv4.dedup.WatermarkAdvanceOutcome
+import com.destroyedteam.nemessixpaste.syncv4.discovery.GossipEndpointProvider
+import com.destroyedteam.nemessixpaste.syncv4.discovery.MdnsPairingV4BeaconRegistry
+import com.destroyedteam.nemessixpaste.syncv4.group.DefaultSyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
+import com.destroyedteam.nemessixpaste.syncv4.l1.SyncV4HttpClient
+import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4RateLimiter
+import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
 import com.destroyedteam.nemessixpaste.ui.devices.DefaultPairingV3UiController
 import com.destroyedteam.nemessixpaste.ui.devices.PairingV3UiController
+import com.destroyedteam.nemessixpaste.utils.DeviceUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.server.netty.NettyApplicationEngine
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import org.koin.core.module.Module
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
@@ -106,6 +133,12 @@ fun desktopNetworkModule(
                 syncManager = get(),
             )
         }
+        single<CliSyncGroupV4Service> {
+            CliSyncGroupV4Service(
+                syncGroupService = get(),
+                pairingV4Coordinator = get(),
+            )
+        }
         single<CliServer> {
             CliServer(
                 appInfo = get(),
@@ -124,6 +157,7 @@ fun desktopNetworkModule(
                 pasteContentEditor = get(),
                 taskSubmitter = get(),
                 userDataPathProvider = get(),
+                cliSyncGroupV4Service = get(),
             )
         }
         // endregion
@@ -153,7 +187,18 @@ fun desktopNetworkModule(
                 else -> NoopNetworkStateMonitor()
             }
         }
-        single<PasteBonjourService> { DesktopPasteBonjourService(get(), get(), get(), get()) }
+        single<PasteBonjourService> {
+            DesktopPasteBonjourService(
+                appInfo = get(),
+                endpointInfoFactory = get(),
+                nearbyDeviceManager = get(),
+                networkInterfaceService = get(),
+                pairingV4BeaconRegistry = get(),
+                localV4DeviceIdProvider = {
+                    get<SyncGroupService>().status.value?.localDeviceId
+                },
+            )
+        }
         single<TelnetHelper> { TelnetHelper(get(), get(), get(), get()) }
         // endregion
 
@@ -182,6 +227,8 @@ fun desktopNetworkModule(
             DesktopServerFactory()
         }
         single<ServerModule> {
+            val networkInterfaceService = get<NetworkInterfaceService>()
+            val readWritePort = get<ReadWriteConfig<Int>>(named("readWritePort"))
             DesktopServerModule(
                 appControl = get(),
                 appInfo = get(),
@@ -190,7 +237,7 @@ fun desktopNetworkModule(
                 configManager = get(),
                 exceptionHandler = get(),
                 nearbyDeviceManager = get(),
-                networkInterfaceService = get(),
+                networkInterfaceService = networkInterfaceService,
                 pairingProtocolV3Service = get(),
                 pairingVersionCoordinator = get(),
                 pendingKeyExchangeStore = get(),
@@ -209,6 +256,25 @@ fun desktopNetworkModule(
                 userDataPathProvider = get(),
                 wsMessageHandler = get(),
                 wsSessionManager = get(),
+                syncV4CryptoGateway = get(),
+                syncGroupService = get(),
+                l1SessionRegistry = get(),
+                pairingV4Coordinator = get(),
+                syncEventDedupGate = get(),
+                peerChannelArbiterService = get(),
+                wsV4ActiveConnections = get(),
+                gossipEndpointProvider = get(),
+                causalEchoGuard = get(),
+                localV4EndpointsProvider = {
+                    val port = readWritePort.getValue()
+                    if (port <= 0) {
+                        emptyList()
+                    } else {
+                        networkInterfaceService.networkInterfaces.value
+                            .map { info -> "${info.hostAddress}:$port" }
+                            .distinct()
+                    }
+                },
             )
         }
         single<SyncApi> { SyncApi }
@@ -284,6 +350,146 @@ fun desktopNetworkModule(
         single<WsSessionManager> {
             WsSessionManager()
         }
+        // endregion
+
+        // region SyncGroup v4 (RFC-004 v2.1)
+        single<SyncV4CryptoGateway> { DesktopSyncV4CryptoGateway() }
+        single<MdnsPairingV4BeaconRegistry> {
+            MdnsPairingV4BeaconRegistry(
+                refreshTrigger = { runCatching { get<PasteBonjourService>().refreshAll() } },
+            )
+        }
+        single<PairingV4BeaconSource> { get<MdnsPairingV4BeaconRegistry>() }
+        single<DiscoveryProvider> { get<MdnsPairingV4BeaconRegistry>() }
+        single<GossipEndpointProvider> { GossipEndpointProvider() }
+        single<WsV4ActiveConnections> { WsV4ActiveConnections() }
+        single<L1SessionRegistry> {
+            val activeConnections = get<WsV4ActiveConnections>()
+            L1SessionRegistry(
+                crypto = get(),
+                onPeerSessionsEvicted = { peerDeviceId, _ ->
+                    activeConnections.closePeerConnections(peerDeviceId, "Peer revoked or L1 session evicted")
+                },
+            )
+        }
+        single<SyncGroupService> {
+            val deviceUtils = get<DeviceUtils>()
+            val platform = get<Platform>()
+            val l1SessionRegistry = get<L1SessionRegistry>()
+            val activeConnections = get<WsV4ActiveConnections>()
+            DefaultSyncGroupService(
+                crypto = get(),
+                syncGroupDao = get(),
+                secretBox = get(),
+                localDeviceNameProvider = { deviceUtils.getDeviceName() },
+                localPlatformProvider = { platform.name },
+                localHardwareUuidProvider = {
+                    deviceUtils
+                        .getDeviceId()
+                        .takeIf { it.isNotBlank() && it != "Unknown" }
+                        ?.encodeToByteArray()
+                },
+                secureIO = getOrNull(),
+                legacySyncRuntimeInfoDao = getOrNull(),
+                onMemberRevoked = { revokedDeviceId ->
+                    l1SessionRegistry.evictPeer(revokedDeviceId)
+                    activeConnections.closePeerConnections(revokedDeviceId, "Member revoked")
+                },
+            )
+        }
+        single<SyncEventDedupGate> {
+            val crypto = get<SyncV4CryptoGateway>()
+            SyncEventDedupGate(
+                syncGroupDao = get(),
+                advanceWatermarkFn = { groupId, originDeviceId, highSeq, seenBitmapB64, originSeq ->
+                    crypto
+                        .advanceWatermark(
+                            buildJsonObject {
+                                put("groupId", groupId)
+                                put("originDeviceId", originDeviceId)
+                                put("highSeq", highSeq)
+                                if (!seenBitmapB64.isNullOrBlank()) {
+                                    put("seenBitmapB64", seenBitmapB64)
+                                }
+                                put("originSeq", originSeq)
+                            }.toString(),
+                        ).map { resp ->
+                            WatermarkAdvanceOutcome(
+                                verdict = resp["verdict"]!!.jsonPrimitive.content,
+                                highSeq = resp["highSeq"]!!.jsonPrimitive.long,
+                                seenBitmapB64 = resp["seenBitmapB64"]!!.jsonPrimitive.content,
+                            )
+                        }
+                },
+            )
+        }
+        single<CausalEchoGuard> { CausalEchoGuard() }
+        single<SyncV4HttpClient> {
+            SyncV4HttpClient(
+                crypto = get(),
+                syncGroupService = get(),
+                sessionRegistry = get(),
+            )
+        }
+        single<ChannelTransport> { get<SyncV4HttpClient>() }
+        single<PeerChannelArbiterService> {
+            val appInfo = get<AppInfo>()
+            val syncGroupService = get<SyncGroupService>()
+            val httpClient = get<SyncV4HttpClient>()
+            PeerChannelArbiterService(
+                localDeviceId = appInfo.appInstanceId,
+                probeFn = { peerDeviceId, endpoint, timeoutMs ->
+                    httpClient.probeEndpoint(peerDeviceId, endpoint, timeoutMs)
+                },
+                establishChannelFn = { _, endpoint, channelGen ->
+                    httpClient.performHandshake(endpoint, channelGen).map { }
+                },
+                localDeviceIdProvider = {
+                    syncGroupService.status.value?.localDeviceId ?: appInfo.appInstanceId
+                },
+            )
+        }
+        single<PairingV4RateLimiter> { PairingV4RateLimiter() }
+        single<DefaultPairingV4Coordinator> {
+            val deviceUtils = get<DeviceUtils>()
+            val platform = get<Platform>()
+            val networkInterfaceService = get<NetworkInterfaceService>()
+            val readWritePort = get<ReadWriteConfig<Int>>(named("readWritePort"))
+            val activeConnections = get<WsV4ActiveConnections>()
+            val syncGroupService = get<SyncGroupService>()
+            DefaultPairingV4Coordinator(
+                crypto = get(),
+                syncGroupService = syncGroupService,
+                localDeviceNameProvider = { deviceUtils.getDeviceName() },
+                localPlatformProvider = { platform.name },
+                localEndpointsProvider = {
+                    val port = readWritePort.getValue()
+                    if (port <= 0) {
+                        emptyList()
+                    } else {
+                        networkInterfaceService.networkInterfaces.value
+                            .map { info -> "${info.hostAddress}:$port" }
+                            .distinct()
+                    }
+                },
+                localHardwareUuidProvider = {
+                    deviceUtils
+                        .getDeviceId()
+                        .takeIf { it.isNotBlank() && it != "Unknown" }
+                        ?.encodeToByteArray()
+                },
+                bonjourService = get(),
+                beaconSource = get(),
+                rateLimiter = get(),
+                isPeerOnline = { deviceId ->
+                    activeConnections.getPrimaryConnection(deviceId) != null ||
+                        syncGroupService.status.value
+                            ?.activeChannels
+                            ?.containsKey(deviceId) == true
+                },
+            )
+        }
+        single<PairingV4Coordinator> { get<DefaultPairingV4Coordinator>() }
         // endregion
 
         // region Sync & devices

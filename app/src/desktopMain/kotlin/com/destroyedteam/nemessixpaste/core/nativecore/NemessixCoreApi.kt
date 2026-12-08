@@ -125,6 +125,98 @@ interface NemessixCoreApi : Library {
 
     fun nemessix_core_sync_advance_watermark(reqJson: String): Pointer?
 
+    // SyncGroup v4 (`sync-core`) M1B runtime C-ABI exports
+
+    fun nemessix_core_sync_handle_close(handle: Long): Pointer?
+
+    fun nemessix_core_sync_generate_group_id(): Pointer?
+
+    fun nemessix_core_sync_generate_group_hint_key(): Pointer?
+
+    fun nemessix_core_sync_ed25519_sign(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_ed25519_verify(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_sha256_bytes(
+        bytes: ByteArray,
+        len: Long,
+    ): Pointer?
+
+    fun nemessix_core_sync_canonical_image_sha256(
+        width: Int,
+        height: Int,
+        rgbaBytes: ByteArray,
+        rgbaLen: Long,
+    ): Pointer?
+
+    fun nemessix_core_sync_spake2_initiator_start(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_acceptor_start(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_initiator_verify(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_acceptor_verify(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_acceptor_seal_provision(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_initiator_open_provision(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_spake2_acceptor_verify_ack(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_token_machine_create(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_token_machine_op(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_initiator_start(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_responder_step1(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_initiator_step2(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_responder_step2(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_ws_seal(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_ws_open(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_http_seal_request(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_http_open_request(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_http_seal_response(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_l1_http_open_response(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_wrap_gsk_batch(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_unwrap_gsk(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_build_and_sign_roster_event(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_sign_group_merge_cosig(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_compute_roster_proof_hash(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_select_rotation_leader(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_choose_merge_winner(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_wrap_cek(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_unwrap_cek(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_seal_manifest_chunk(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_open_manifest_chunk(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_validate_manifest(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_validate_hop_path(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_channel_arbiter_create(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_channel_arbiter_op(reqJson: String): Pointer?
+
     companion object {
         val INSTANCE: NemessixCoreApi? by lazy {
             runCatching {

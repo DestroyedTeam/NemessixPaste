@@ -28,17 +28,18 @@ class PullClientApi(
     ): ClientApiResult =
         safeApiCall(logger, exceptionHandler) {
             val response =
-                pasteClient.post(
+                pasteClient.postWithTimeouts(
                     message = pullFileRequest,
                     messageType = typeInfo<PullFileRequest>(),
-                    timeout = 50000L,
+                    timeout = 30_000L,
+                    connectTimeoutMillis = 800L,
+                    socketTimeoutMillis = 15_000L,
                     headersBuilder = {
                         append("targetAppInstanceId", targetAppInstanceId)
                         if (configManager.getCurrentConfig().enableEncryptSync) {
                             append("secure", "1")
                         }
                     },
-                    // pull file timeout is 50s
                     urlBuilder = {
                         toUrl()
                         buildUrl("pull", "file")
@@ -49,12 +50,21 @@ class PullClientApi(
 
     suspend fun pullIcon(
         source: String,
+        targetAppInstanceId: String,
         toUrl: URLBuilder.() -> Unit,
     ): ClientApiResult =
         safeApiCall(logger, exceptionHandler) {
             val response =
-                pasteClient.get(
-                    timeout = 50000L,
+                pasteClient.getWithTimeouts(
+                    timeout = 5_000L,
+                    connectTimeoutMillis = 800L,
+                    socketTimeoutMillis = 5_000L,
+                    headersBuilder = {
+                        append("targetAppInstanceId", targetAppInstanceId)
+                        if (configManager.getCurrentConfig().enableEncryptSync) {
+                            append("secure", "1")
+                        }
+                    },
                     urlBuilder = {
                         toUrl()
                         buildUrl("pull", "icon", source)

@@ -5,6 +5,8 @@ import com.destroyedteam.nemessixpaste.app.EndpointInfoFactory
 import com.destroyedteam.nemessixpaste.db.sync.HostInfo
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
+import com.destroyedteam.nemessixpaste.syncv4.discovery.LocalPairingV4Beacon
+import com.destroyedteam.nemessixpaste.syncv4.discovery.MdnsPairingV4BeaconRegistry
 import com.destroyedteam.nemessixpaste.utils.DesktopControlUtils.ensureMinExecutionTime
 import com.destroyedteam.nemessixpaste.utils.TxtRecordUtils
 import com.destroyedteam.nemessixpaste.utils.getDateUtils
@@ -38,10 +40,16 @@ class DesktopPasteBonjourService(
     private val nearbyDeviceManager: NearbyDeviceManager,
     private val networkInterfaceService: NetworkInterfaceService,
     private val scope: CoroutineScope = namedScope(ioDispatcher, "DesktopPasteBonjourService"),
+    private val pairingV4BeaconRegistry: MdnsPairingV4BeaconRegistry? = null,
+    private val localV4DeviceIdProvider: () -> String? = { null },
 ) : PasteBonjourService {
 
     companion object {
         private const val SERVICE_TYPE = "_nemessixpasteService._tcp.local."
+        internal const val TXT_PAIRING_V4_TAG = "p4"
+        internal const val TXT_PAIRING_V4_DEV = "dev"
+        internal const val TXT_PAIRING_V4_ID = "v4id"
+        internal const val TXT_PAIRING_V4_FP = "v4fp"
 
         private const val ACTIVE_SCAN_TIMEOUT = 3000L // jmdns.list blocking time
         private const val INTERFACE_SCAN_INTERVAL = 5000L // Throttle for heavy scan per interface
@@ -55,16 +63,26 @@ class DesktopPasteBonjourService(
 
     private val logger = KotlinLogging.logger {}
 
-    // CONFLATED, not UNLIMITED: a single close()+setup() rebuild can take seconds
-    // (jmDNS teardown + re-registration), and the event-driven NetworkStateMonitor
-    // can emit several interface snapshots while one rebuild is in flight. We only
-    // ever need to converge on the *latest* snapshot, so collapse intermediate
-    // bursts instead of replaying every transient state (#4509 phase 2 debounce).
+    // CONFLATED, not UNLIMITED: collapse intermediate interface flap bursts while keeping
+    // incremental add/remove updates fast and non-blocking.
     private val actionChannel = Channel<List<NetworkInterfaceInfo>>(Channel.CONFLATED)
 
-    private val serviceListener = DesktopServiceListener(nearbyDeviceManager)
+    private val serviceListener =
+        DesktopServiceListener(
+            nearbyDeviceManager = nearbyDeviceManager,
+            pairingV4BeaconRegistry = pairingV4BeaconRegistry,
+            localV4DeviceIdProvider = localV4DeviceIdProvider,
+        )
 
     private val jmdnsMap: MutableMap<String, JmDNS> = ConcurrentMap()
+    private val registeredServiceInfoByIp: MutableMap<String, ServiceInfo> = ConcurrentMap()
+    private val registeredTxtHashByIp: MutableMap<String, Int> = ConcurrentMap()
+
+    @Volatile
+    private var latestInterfaces: List<NetworkInterfaceInfo> = emptyList()
+
+    @Volatile
+    private var activePairingV4Beacon: LocalPairingV4Beacon? = null
 
     private val interfaceScanThrottle: MutableMap<String, Long> = ConcurrentMap()
 
@@ -73,6 +91,7 @@ class DesktopPasteBonjourService(
     init {
         scope.launch {
             networkInterfaceService.networkInterfaces.collect { interfaces ->
+                latestInterfaces = interfaces
                 actionChannel.send(interfaces)
             }
         }
@@ -84,48 +103,120 @@ class DesktopPasteBonjourService(
         }
     }
 
+    override fun setPairingV4Beacon(beacon: LocalPairingV4Beacon?) {
+        val previous = activePairingV4Beacon
+        if (previous == beacon) return
+        activePairingV4Beacon = beacon
+        actionChannel.trySend(latestInterfaces)
+    }
+
+    /**
+     * RFC-004 §3.2.1 incremental JmDNS lifecycle:
+     * NEVER calls full `closeServices()` when a single NIC flaps. Computes exact diff by
+     * `hostAddress` — closing only removed IPs, adding only newly appeared IPs, and updating
+     * TXT records in place only when the advertised TXT payload actually changed.
+     */
     suspend fun processNetworkChange(interfaces: List<NetworkInterfaceInfo>) {
-        // Suspending teardown: the network-change consumer is a single coroutine, so
-        // a blocking close() (runBlocking) here would freeze the consumer's thread for
-        // the whole jmDNS shutdown. Drive it through the suspend path instead so the
-        // dispatcher stays free while interfaces tear down (#4509 phase 2).
-        closeServices()
+        val desiredByIp = interfaces.associateBy { it.hostAddress }
+        val removedIps = jmdnsMap.keys.filter { it !in desiredByIp }
+
+        if (removedIps.isNotEmpty()) {
+            runCatching {
+                withTimeout(CLOSE_TIMEOUT) {
+                    coroutineScope {
+                        removedIps
+                            .map { ip ->
+                                async {
+                                    val jmDNS = jmdnsMap.remove(ip)
+                                    registeredServiceInfoByIp.remove(ip)
+                                    registeredTxtHashByIp.remove(ip)
+                                    interfaceScanThrottle.remove(ip)
+                                    deviceResolveThrottle.keys
+                                        .filter { it.startsWith("${ip}_") }
+                                        .forEach { deviceResolveThrottle.remove(it) }
+                                    if (jmDNS != null) {
+                                        runCatching {
+                                            jmDNS.unregisterAllServices()
+                                            jmDNS.close()
+                                        }.onFailure { e ->
+                                            logger.warn(e) { "Failed closing removed JmDNS for $ip" }
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
+                    }
+                }
+            }.onFailure { e ->
+                logger.warn(e) { "Timed out closing removed JmDNS instances: $removedIps" }
+            }
+        }
 
         setup(interfaces)
     }
 
     suspend fun setup(interfaces: List<NetworkInterfaceInfo>) {
+        if (interfaces.isEmpty()) return
         val hostInfoList = interfaces.map { info -> info.toHostInfo() }
         val endpointInfo = endpointInfoFactory.createEndpointInfo(hostInfoList)
         val syncInfo = SyncInfo(appInfo, endpointInfo)
 
-        logger.debug { "Registering service: $syncInfo" }
+        logger.debug { "Registering/updating mDNS service incrementally: $syncInfo" }
 
-        val txtRecordDict = TxtRecordUtils.encodeToTxtRecordDict(syncInfo)
+        val txtRecordDict = buildTxtRecordDict(syncInfo)
+        val txtHash = txtRecordDict.hashCode()
 
         coroutineScope {
             hostInfoList
                 .map { hostInfo ->
                     async {
                         val hostAddress = hostInfo.hostAddress
-                        jmdnsMap.computeIfAbsent(hostAddress) {
-                            val jmDNS = JmDNS.create(InetAddress.getByName(hostAddress))
-                            val serviceInfo =
-                                ServiceInfo.create(
-                                    SERVICE_TYPE,
-                                    "nemessixpaste@${appInfo.appInstanceId}@${hostAddress.replace(".", "_")}",
-                                    endpointInfo.port,
-                                    0,
-                                    0,
-                                    txtRecordDict,
-                                )
-                            jmDNS.addServiceListener(SERVICE_TYPE, serviceListener)
-                            jmDNS.registerService(serviceInfo)
-                            jmDNS
+                        val existing = jmdnsMap[hostAddress]
+                        if (existing == null) {
+                            runCatching {
+                                val jmDNS = JmDNS.create(InetAddress.getByName(hostAddress))
+                                val serviceInfo =
+                                    ServiceInfo.create(
+                                        SERVICE_TYPE,
+                                        "nemessixpaste@${appInfo.appInstanceId}@${hostAddress.replace(".", "_")}",
+                                        endpointInfo.port,
+                                        0,
+                                        0,
+                                        txtRecordDict,
+                                    )
+                                jmDNS.addServiceListener(SERVICE_TYPE, serviceListener)
+                                jmDNS.registerService(serviceInfo)
+                                jmdnsMap[hostAddress] = jmDNS
+                                registeredServiceInfoByIp[hostAddress] = serviceInfo
+                                registeredTxtHashByIp[hostAddress] = txtHash
+                            }.onFailure { e ->
+                                logger.warn(e) { "Failed to start incremental JmDNS on $hostAddress" }
+                            }
+                        } else if (registeredTxtHashByIp[hostAddress] != txtHash) {
+                            runCatching {
+                                val serviceInfo = registeredServiceInfoByIp[hostAddress]
+                                if (serviceInfo != null) {
+                                    serviceInfo.setText(txtRecordDict)
+                                    registeredTxtHashByIp[hostAddress] = txtHash
+                                }
+                            }.onFailure { e ->
+                                logger.warn(e) { "Failed updating TXT record on $hostAddress" }
+                            }
                         }
                     }
                 }.awaitAll()
         }
+    }
+
+    private fun buildTxtRecordDict(syncInfo: SyncInfo): Map<String, String> {
+        val base = TxtRecordUtils.encodeToTxtRecordDict(syncInfo).toMutableMap()
+        val beacon = activePairingV4Beacon
+        if (beacon != null) {
+            base[TXT_PAIRING_V4_TAG] = beacon.p4Tag
+            base[TXT_PAIRING_V4_DEV] = beacon.deviceName.take(48)
+            base[TXT_PAIRING_V4_ID] = beacon.deviceId
+            base[TXT_PAIRING_V4_FP] = beacon.signPubFingerprint
+        }
+        return base
     }
 
     override fun refreshAll() {
@@ -251,6 +342,8 @@ class DesktopPasteBonjourService(
                 }
             }
             jmdnsMap.clear()
+            registeredServiceInfoByIp.clear()
+            registeredTxtHashByIp.clear()
             interfaceScanThrottle.clear()
             deviceResolveThrottle.clear()
         }.onFailure { e ->
@@ -290,6 +383,8 @@ class DesktopPasteBonjourService(
 
 class DesktopServiceListener(
     private val nearbyDeviceManager: NearbyDeviceManager,
+    private val pairingV4BeaconRegistry: MdnsPairingV4BeaconRegistry? = null,
+    private val localV4DeviceIdProvider: () -> String? = { null },
 ) : ServiceListener {
 
     private val logger = KotlinLogging.logger {}
@@ -299,18 +394,24 @@ class DesktopServiceListener(
     }
 
     override fun serviceRemoved(event: ServiceEvent) {
-        val textBytes = event.info.textBytes
-        if (textBytes == null || textBytes.isEmpty()) {
-            logger.debug { "Service removed with empty textBytes: ${event.info.name}" }
-            return
-        }
         runCatching {
             val serviceName = event.info.name
             if (serviceName.startsWith("nemessixpaste@")) {
-                logger.debug { "Processing service removed: $serviceName" }
+                logger.debug { "Processing incremental service removed: $serviceName" }
                 serviceName.split("@").takeIf { it.size == 3 }?.let { parts ->
                     val appInstanceId = parts[1]
-                    nearbyDeviceManager.removeDevice(appInstanceId)
+                    val removedIp = parts[2].replace("_", ".")
+                    // RFC-004 §3.2.1: Remove ONLY the withdrawn IP, never wipe the entire peer.
+                    nearbyDeviceManager.removeDeviceAddress(appInstanceId, removedIp)
+                    val v4Id =
+                        event.info.textBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
+                            val map: MutableMap<String, ByteArray> = mutableMapOf()
+                            ByteWrangler.readProperties(map, bytes)
+                            map[DesktopPasteBonjourService.TXT_PAIRING_V4_ID]?.decodeToString()
+                        }
+                    if (!v4Id.isNullOrBlank()) {
+                        pairingV4BeaconRegistry?.removeEndpoint(v4Id, removedIp)
+                    }
                 }
             }
         }.onFailure { e ->
@@ -329,6 +430,38 @@ class DesktopServiceListener(
             ByteWrangler.readProperties(map, textBytes)
             val syncInfo = TxtRecordUtils.decodeFromTxtRecordDict<SyncInfo>(map)
             nearbyDeviceManager.addDevice(syncInfo)
+
+            val p4Tag = map[DesktopPasteBonjourService.TXT_PAIRING_V4_TAG]?.decodeToString()?.trim()
+            val v4Id = map[DesktopPasteBonjourService.TXT_PAIRING_V4_ID]?.decodeToString()?.trim()
+            val v4Fp = map[DesktopPasteBonjourService.TXT_PAIRING_V4_FP]?.decodeToString()?.trim().orEmpty()
+            val v4Dev =
+                map[DesktopPasteBonjourService.TXT_PAIRING_V4_DEV]?.decodeToString()?.trim()
+                    ?: syncInfo.endpointInfo.deviceName
+            val port = event.info.port.takeIf { it > 0 } ?: syncInfo.endpointInfo.port
+            val resolvedHost =
+                event.info.inet4Addresses
+                    .firstOrNull()
+                    ?.hostAddress
+                    ?: syncInfo.endpointInfo.hostInfoList
+                        .firstOrNull()
+                        ?.hostAddress
+            if (!v4Id.isNullOrBlank() && !resolvedHost.isNullOrBlank() && port > 0) {
+                val endpoint = "$resolvedHost:$port"
+                if (!p4Tag.isNullOrBlank()) {
+                    pairingV4BeaconRegistry?.upsertBeacon(
+                        p4Tag = p4Tag,
+                        deviceName = v4Dev,
+                        deviceId = v4Id,
+                        signPubFingerprint = v4Fp,
+                        endpoint = endpoint,
+                        port = port,
+                        localDeviceId = localV4DeviceIdProvider(),
+                    )
+                } else {
+                    pairingV4BeaconRegistry?.clearBeaconByDeviceId(v4Id)
+                    pairingV4BeaconRegistry?.emitPeerEndpoint(v4Id, endpoint, removed = false)
+                }
+            }
         }.onFailure { e ->
             logger.debug(e) { "Failed to decode service resolved event: ${event.info}" }
         }

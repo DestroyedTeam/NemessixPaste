@@ -137,6 +137,24 @@ class WsMessageHandler(
             logger.debug { "WS paste_push from $appInstanceId processed successfully" }
         }.onFailure { e ->
             logger.error(e) { "WS paste_push from $appInstanceId failed" }
+            val errorLabel =
+                if (com.destroyedteam.nemessixpaste.net.routing
+                        .hasDecryptFailInCauseChain(e)
+                ) {
+                    "DECRYPT_FAIL"
+                } else {
+                    "PASTE_PUSH_FAILED: ${e.message ?: "unknown error"}"
+                }
+            runCatching {
+                wsSessionManager.send(
+                    appInstanceId,
+                    WsEnvelope(
+                        type = WsMessageType.ERROR,
+                        payload = errorLabel.encodeToByteArray(),
+                        requestId = envelope.requestId,
+                    ),
+                )
+            }
         }
     }
 
@@ -245,6 +263,15 @@ class WsMessageHandler(
         if (!fileUtils.existFile(targetPath)) {
             logger.error { "FILE_PULL_REQUEST whole-file: file does not exist on disk: $targetPath" }
             sendErrorResponse(appInstanceId, requestId, "File not found on disk")
+            return
+        }
+
+        val fileSize = runCatching { fileUtils.fileSystem.metadata(targetPath).size }.getOrNull() ?: 0L
+        if (fileSize > WS_MAX_PAYLOAD_SIZE) {
+            logger.warn {
+                "FILE_PULL_REQUEST whole-file rejected: '${request.fileName}' ($fileSize bytes) exceeds WS limit"
+            }
+            sendErrorResponse(appInstanceId, requestId, "File exceeds WebSocket payload limit")
             return
         }
 

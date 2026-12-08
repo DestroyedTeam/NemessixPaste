@@ -21,6 +21,7 @@ import com.destroyedteam.nemessixpaste.presist.buildFilesIndexForReceive
 import com.destroyedteam.nemessixpaste.presist.validateFileTransferMetadata
 import com.destroyedteam.nemessixpaste.sync.FilePullService
 import com.destroyedteam.nemessixpaste.sync.PastePullCursorManager
+import com.destroyedteam.nemessixpaste.syncv4.dedup.CausalEchoGuard
 import com.destroyedteam.nemessixpaste.task.TaskBuilder
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
 import com.destroyedteam.nemessixpaste.utils.DateUtils
@@ -63,6 +64,7 @@ class PasteReleaseService(
     private val taskSubmitter: TaskSubmitter,
     private val userDataPathProvider: UserDataPathProvider,
     private val nowMillis: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    private val causalEchoGuard: CausalEchoGuard? = null,
 ) {
 
     companion object {
@@ -327,6 +329,13 @@ class PasteReleaseService(
                 val localUserDataRoot = runCatching { userDataPathProvider.getUserDataPath().toString() }.getOrNull()
                 val isSelfWriteEcho =
                     isRecentLocalOnlySelfWrite(pasteType.type, hash) ||
+                        (
+                            causalEchoGuard?.shouldSuppressAsEcho(
+                                hasOsNativeSelfWriteMarker = false,
+                                pasteType = pasteType.type,
+                                contentSha256 = hash,
+                            ) == true
+                        ) ||
                         (
                             hasActiveRecentLocalOnlySelfWrite() &&
                                 (

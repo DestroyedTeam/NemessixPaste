@@ -31,7 +31,9 @@ class PasteClient(
                 header(HttpHeaders.AcceptEncoding, "identity")
             }
             install(HttpTimeout) {
-                requestTimeoutMillis = 3000
+                connectTimeoutMillis = 1_500L
+                socketTimeoutMillis = 15_000L
+                requestTimeoutMillis = 3_000L
             }
             install(Logging, configure = {
                 logger =
@@ -55,10 +57,31 @@ class PasteClient(
         headersBuilder: (HeadersBuilder.() -> Unit) = {},
         urlBuilder: URLBuilder.() -> Unit,
     ): HttpResponse =
+        postWithTimeouts(
+            message = message,
+            messageType = messageType,
+            timeout = timeout,
+            connectTimeoutMillis = minOf(timeout, 1_500L),
+            socketTimeoutMillis = timeout,
+            headersBuilder = headersBuilder,
+            urlBuilder = urlBuilder,
+        )
+
+    suspend fun <T : Any> postWithTimeouts(
+        message: T,
+        messageType: TypeInfo,
+        timeout: Long = 3000L,
+        connectTimeoutMillis: Long = 1_500L,
+        socketTimeoutMillis: Long = timeout,
+        headersBuilder: (HeadersBuilder.() -> Unit) = {},
+        urlBuilder: URLBuilder.() -> Unit,
+    ): HttpResponse =
         client.post {
             header("appInstanceId", appInfo.appInstanceId)
             headers(headersBuilder)
             timeout {
+                this.connectTimeoutMillis = connectTimeoutMillis
+                this.socketTimeoutMillis = socketTimeoutMillis
                 requestTimeoutMillis = timeout
             }
             contentType(ContentType.Application.Json)
@@ -86,6 +109,8 @@ class PasteClient(
             header("appInstanceId", appInfo.appInstanceId)
             headers(headersBuilder)
             timeout {
+                this.connectTimeoutMillis = minOf(timeout, 1_500L)
+                this.socketTimeoutMillis = timeout
                 requestTimeoutMillis = timeout
             }
             url {
@@ -99,10 +124,27 @@ class PasteClient(
         headersBuilder: (HeadersBuilder.() -> Unit) = {},
         urlBuilder: URLBuilder.() -> Unit,
     ): HttpResponse =
+        getWithTimeouts(
+            timeout = timeout,
+            connectTimeoutMillis = minOf(timeout, 1_500L),
+            socketTimeoutMillis = timeout,
+            headersBuilder = headersBuilder,
+            urlBuilder = urlBuilder,
+        )
+
+    suspend fun getWithTimeouts(
+        timeout: Long = 3000L,
+        connectTimeoutMillis: Long = 1_500L,
+        socketTimeoutMillis: Long = timeout,
+        headersBuilder: (HeadersBuilder.() -> Unit) = {},
+        urlBuilder: URLBuilder.() -> Unit,
+    ): HttpResponse =
         client.get {
             header("appInstanceId", appInfo.appInstanceId)
             headers(headersBuilder)
             timeout {
+                this.connectTimeoutMillis = connectTimeoutMillis
+                this.socketTimeoutMillis = socketTimeoutMillis
                 requestTimeoutMillis = timeout
             }
             url {

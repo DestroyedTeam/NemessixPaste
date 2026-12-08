@@ -41,11 +41,24 @@ class WindowsSecureStoreFactory(
                         logger.error(e) { "Failed to decrypt secureKeyPair" }
                     }
                 }
-                if (file.delete()) {
-                    logger.info { "Delete secureKeyPair encrypt file" }
+                val backup = preserveCorruptSecureFile(file)
+                logger.warn {
+                    "Preserved unreadable Windows secure.data at ${backup?.absolutePath ?: file.absolutePath} " +
+                        "instead of deleting; user recovery/re-pair prompt required"
                 }
+                SecureStorageStatusRegistry.report(
+                    SecureStorageNotice(
+                        mode = SecureStorageMode.WINDOWS_DPAPI,
+                        corruptBackupPath = backup?.absolutePath ?: file.absolutePath,
+                        requiresRecoveryPrompt = true,
+                        detail = "Windows DPAPI secure.data could not be decrypted; original preserved as backup",
+                    ),
+                )
             } else {
                 logger.info { "Not found secureKeyPair encrypt file" }
+                SecureStorageStatusRegistry.report(
+                    SecureStorageNotice(mode = SecureStorageMode.WINDOWS_DPAPI),
+                )
             }
 
             logger.info { "Generate secureKeyPair" }

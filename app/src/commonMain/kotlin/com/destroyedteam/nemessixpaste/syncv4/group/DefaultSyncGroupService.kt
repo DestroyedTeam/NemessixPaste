@@ -1,0 +1,2181 @@
+package com.destroyedteam.nemessixpaste.syncv4.group
+
+import com.destroyedteam.nemessixpaste.db.secure.SecureIO
+import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfoDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
+import com.destroyedteam.nemessixpaste.db.syncgroup.GroupRosterEventRecord
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupRecord
+import com.destroyedteam.nemessixpaste.secure.SyncSecretBox
+import com.destroyedteam.nemessixpaste.syncv4.contracts.RosterSyncTransport
+import com.destroyedteam.nemessixpaste.syncv4.crypto.SyncV4CryptoGateway
+import com.destroyedteam.nemessixpaste.syncv4.routing.ActivePeerChannel
+import com.destroyedteam.nemessixpaste.utils.DateUtils
+import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+@Serializable
+data class GskVaultEntry(
+    val gskB64: String,
+    val insertedAtMs: Long,
+    val authorDeviceId: String,
+)
+
+@Serializable
+internal data class SealedGskVaultPayload(
+    val version: Int = 1,
+    val localIdentity: LocalV4Identity? = null,
+    val entries: Map<String, GskVaultEntry> = emptyMap(),
+)
+
+/**
+ * In-memory + serializable `(keyEpoch, keyEventId)` GSK grace vault (RFC-004 v2.1 §2.5.2, R2-AG-02).
+ *
+ * Keeps the active key epoch plus up to [MAX_EPOCH_DELTA] preceding epochs within the
+ * [GRACE_WINDOW_MS] (5-minute) grace window, and immediately evicts any GSK whose
+ * `keyEventId` is no longer present in `compiledRoster.validKeyRotations` (e.g. pruned by
+ * revocation causal cut).
+ */
+class GskGraceVault(
+    initialEntries: Map<String, GskVaultEntry> = emptyMap(),
+) {
+    private val entries = LinkedHashMap<String, GskVaultEntry>(initialEntries)
+
+    fun put(
+        keyEpoch: Long,
+        keyEventId: String,
+        gskB64: String,
+        authorDeviceId: String,
+        insertedAtMs: Long,
+    ) {
+        val k = compositeKey(keyEpoch, keyEventId)
+        val existing = entries[k]
+        if (existing == null || existing.gskB64 != gskB64) {
+            entries[k] =
+                GskVaultEntry(
+                    gskB64 = gskB64,
+                    insertedAtMs = existing?.insertedAtMs ?: insertedAtMs,
+                    authorDeviceId = authorDeviceId,
+                )
+        }
+    }
+
+    fun get(
+        keyEpoch: Long,
+        keyEventId: String,
+    ): GskVaultEntry? = entries[compositeKey(keyEpoch, keyEventId)]
+
+    fun resolve(
+        keyEpoch: Long,
+        keyEventId: String,
+        activeKeyEpoch: Long,
+        activeKeyEventId: String,
+        validKeyEventIds: Set<String>,
+        nowMs: Long,
+    ): String? {
+        if (validKeyEventIds.isNotEmpty() && keyEventId !in validKeyEventIds) {
+            entries.remove(compositeKey(keyEpoch, keyEventId))
+            return null
+        }
+        val entry = entries[compositeKey(keyEpoch, keyEventId)] ?: return null
+        if (keyEpoch == activeKeyEpoch && keyEventId == activeKeyEventId) {
+            return entry.gskB64
+        }
+        if (activeKeyEpoch - keyEpoch > MAX_EPOCH_DELTA) {
+            return null
+        }
+        if (keyEpoch < activeKeyEpoch && nowMs - entry.insertedAtMs > GRACE_WINDOW_MS) {
+            return null
+        }
+        return entry.gskB64
+    }
+
+    fun prune(
+        activeKeyEpoch: Long,
+        activeKeyEventId: String,
+        validKeyEventIds: Set<String>,
+        nowMs: Long,
+    ): Int {
+        var removed = 0
+        val iter = entries.entries.iterator()
+        while (iter.hasNext()) {
+            val (k, entry) = iter.next()
+            val sep = k.indexOf(':')
+            if (sep <= 0) {
+                iter.remove()
+                removed++
+                continue
+            }
+            val epoch = k.substring(0, sep).toLongOrNull()
+            val eventId = k.substring(sep + 1)
+            if (epoch == null) {
+                iter.remove()
+                removed++
+                continue
+            }
+            if (eventId !in validKeyEventIds) {
+                iter.remove()
+                removed++
+                continue
+            }
+            val isActive = epoch == activeKeyEpoch && eventId == activeKeyEventId
+            if (!isActive) {
+                val tooOldEpoch = activeKeyEpoch - epoch > MAX_EPOCH_DELTA
+                val graceExpired = epoch < activeKeyEpoch && nowMs - entry.insertedAtMs > GRACE_WINDOW_MS
+                if (tooOldEpoch || graceExpired) {
+                    iter.remove()
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
+
+    fun snapshot(): Map<String, GskVaultEntry> = entries.toMap()
+
+    fun replaceAll(newEntries: Map<String, GskVaultEntry>) {
+        entries.clear()
+        entries.putAll(newEntries)
+    }
+
+    companion object {
+        const val MAX_EPOCH_DELTA: Long = 2L
+        const val GRACE_WINDOW_MS: Long = 300_000L
+
+        fun compositeKey(
+            keyEpoch: Long,
+            keyEventId: String,
+        ): String = "$keyEpoch:$keyEventId"
+    }
+}
+
+@Serializable
+data class RosterSyncRequest(
+    val action: String, // "DIGEST" | "PUSH_EVENTS" | "PULL_MISSING"
+    val groupId: String,
+    val headHashes: List<String> = emptyList(),
+    val eventsJson: List<String> = emptyList(),
+    val knownEventIds: List<String> = emptyList(),
+    val loserProofsByHash: Map<String, List<String>> = emptyMap(),
+)
+
+@Serializable
+data class RosterSyncResponse(
+    val ok: Boolean,
+    val groupId: String,
+    val headHashes: List<String> = emptyList(),
+    val eventsJson: List<String> = emptyList(),
+    val compileStatus: String? = null,
+    val errorCode: String? = null,
+    val message: String? = null,
+)
+
+/**
+ * Frozen M1B `RosterSyncTransport` implementation exchanging signed roster digests & events
+ * over L1 Noise_XX HTTP/WS transport (`POST /sync/v4/roster/sync`).
+ */
+class PeerGossipRosterTransport(
+    private val sendRosterSyncRequest: suspend (peerDeviceId: String, requestJson: String) -> Result<String>,
+) : RosterSyncTransport {
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+    override val transportId: String = "peer-gossip-l1"
+
+    override suspend fun sendRosterDigest(
+        peerDeviceId: String,
+        groupId: String,
+        headHashes: List<String>,
+    ): Result<Unit> {
+        val req =
+            RosterSyncRequest(
+                action = ACTION_DIGEST,
+                groupId = groupId,
+                headHashes = headHashes.distinct().sorted(),
+            )
+        return sendRosterSyncRequest(peerDeviceId, json.encodeToString(req)).mapCatching { raw ->
+            val resp = json.decodeFromString<RosterSyncResponse>(raw)
+            if (!resp.ok) error(resp.errorCode ?: resp.message ?: "ROSTER_DIGEST_REJECTED")
+        }
+    }
+
+    override suspend fun sendRosterEvents(
+        peerDeviceId: String,
+        groupId: String,
+        eventsJson: List<String>,
+    ): Result<Unit> {
+        val req =
+            RosterSyncRequest(
+                action = ACTION_PUSH_EVENTS,
+                groupId = groupId,
+                eventsJson = eventsJson,
+            )
+        return sendRosterSyncRequest(peerDeviceId, json.encodeToString(req)).mapCatching { raw ->
+            val resp = json.decodeFromString<RosterSyncResponse>(raw)
+            if (!resp.ok) error(resp.errorCode ?: resp.message ?: "ROSTER_EVENTS_REJECTED")
+        }
+    }
+
+    override suspend fun requestMissingEvents(
+        peerDeviceId: String,
+        groupId: String,
+        knownEventIds: Set<String>,
+    ): Result<List<String>> {
+        val req =
+            RosterSyncRequest(
+                action = ACTION_PULL_MISSING,
+                groupId = groupId,
+                knownEventIds = knownEventIds.sorted(),
+            )
+        return sendRosterSyncRequest(peerDeviceId, json.encodeToString(req)).mapCatching { raw ->
+            val resp = json.decodeFromString<RosterSyncResponse>(raw)
+            if (!resp.ok) error(resp.errorCode ?: resp.message ?: "ROSTER_PULL_FAILED")
+            resp.eventsJson
+        }
+    }
+
+    companion object {
+        const val ACTION_DIGEST = "DIGEST"
+        const val ACTION_PUSH_EVENTS = "PUSH_EVENTS"
+        const val ACTION_PULL_MISSING = "PULL_MISSING"
+    }
+}
+
+/**
+ * Default implementation of [SyncGroupService] (RFC-004 v2.1 §§2, 3, 6.1).
+ *
+ * Delegates 100% of Ed25519/X25519 cryptography, `compile_roster`, `wrap_gsk_batch`,
+ * `unwrap_gsk`, `select_rotation_leader`, and `choose_merge_winner` to [SyncV4CryptoGateway],
+ * persists encrypted secrets via [SyncSecretBox], and enforces the single-active-group
+ * invariant atomically via [SyncGroupDao].
+ */
+class DefaultSyncGroupService(
+    private val crypto: SyncV4CryptoGateway,
+    private val syncGroupDao: SyncGroupDao,
+    private val secretBox: SyncSecretBox,
+    private val localDeviceNameProvider: () -> String,
+    private val localPlatformProvider: () -> String,
+    private val defaultGroupNameProvider: () -> String = { "${localDeviceNameProvider()}'s SyncGroup" },
+    private val localHardwareUuidProvider: () -> ByteArray? = { null },
+    private val secureIO: SecureIO? = null,
+    private val legacySyncRuntimeInfoDao: SyncRuntimeInfoDao? = null,
+    private val onMemberRevoked: (suspend (revokedDeviceId: String) -> Unit)? = null,
+    private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+) : SyncGroupService {
+    private val logger = KotlinLogging.logger {}
+    private val codecs = getCodecsUtils()
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+    private val mutex = Mutex()
+    private var cachedIdentity: LocalV4Identity? = null
+    private val gskVault = GskGraceVault()
+    private val activeChannelsMap = LinkedHashMap<String, ActivePeerChannel>()
+
+    private val _status = MutableStateFlow<SyncGroupStatusSnapshot?>(null)
+    override val status: StateFlow<SyncGroupStatusSnapshot?> = _status.asStateFlow()
+
+    override suspend fun ensureInitialized(): SyncGroupRecord =
+        mutex.withLock {
+            val existing = syncGroupDao.getActiveSyncGroup()
+            if (existing != null) {
+                loadVaultFromGroupLocked(existing)
+                publishSnapshotLocked(existing)
+                return@withLock existing
+            }
+            val identity = getOrCreateIdentityLocked()
+            val groupId = crypto.generateGroupId().getOrThrow()
+            val groupHintKeyB64 = crypto.generateGroupHintKey().getOrThrow()
+            val groupName = defaultGroupNameProvider().ifBlank { "My SyncGroup" }
+            val machineHint = computeLocalMachineHintOrNull(groupHintKeyB64)
+            val now = nowMs()
+
+            val wrapResp =
+                crypto
+                    .wrapGskBatch(
+                        buildJsonObject {
+                            put("groupId", groupId)
+                            put("newKeyEpoch", 1L)
+                            put("eventHeight", 1L)
+                            put("parentEventIds", JsonArray(emptyList()))
+                            put("actorDeviceId", identity.deviceId)
+                            put(
+                                "recipients",
+                                buildJsonArray {
+                                    add(
+                                        buildJsonObject {
+                                            put("deviceId", identity.deviceId)
+                                            put("kxPubB64", identity.kxPublicKeyB64)
+                                        },
+                                    )
+                                },
+                            )
+                        }.toString(),
+                    ).getOrThrow()
+            val initialGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+            val keyRotationObj = wrapResp["keyRotation"]!!.jsonObject
+
+            val genesisOp =
+                buildJsonObject {
+                    put("type", "GENESIS")
+                    put("groupName", groupName)
+                    put("creatorDisplayName", localDeviceNameProvider().ifBlank { "NemessixPaste Device" })
+                    put("creatorPlatform", localPlatformProvider().ifBlank { "Desktop" })
+                    put("creatorSignPub", codecs.base64Decode(identity.signPublicKeyB64).toUnsignedJsonArray())
+                    put("creatorKxPub", codecs.base64Decode(identity.kxPublicKeyB64).toUnsignedJsonArray())
+                    if (machineHint != null) {
+                        put("computedMachineHint", machineHint)
+                    } else {
+                        put("computedMachineHint", JsonNull)
+                    }
+                    put("keyRotation", keyRotationObj)
+                }
+
+            val built =
+                crypto
+                    .buildAndSignRosterEvent(
+                        buildJsonObject {
+                            put("groupId", groupId)
+                            put("height", 1L)
+                            put("parentEventIds", JsonArray(emptyList()))
+                            put("actorDeviceId", identity.deviceId)
+                            put("actorSignSecretB64", identity.signSecretKeyB64)
+                            put("displayTimestampMs", now)
+                            put("op", genesisOp)
+                        }.toString(),
+                    ).getOrThrow()
+            val genesisEventObj = built["event"]!!.jsonObject
+            val genesisEventJson = genesisEventObj.toString()
+            val genesisEventId = genesisEventObj["eventId"]!!.jsonPrimitive.content
+
+            val compiled = compileEventsOrThrow(listOf(genesisEventObj), emptyMap())
+            gskVault.replaceAll(emptyMap())
+            gskVault.put(1L, genesisEventId, initialGskB64, identity.deviceId, now)
+
+            val sealedVault = sealVaultLocked(identity)
+            val sealedHintKey = secretBox.seal(codecs.base64Decode(groupHintKeyB64))
+            val groupRecord =
+                buildGroupRecord(
+                    compiled = compiled,
+                    groupNameOverride = groupName,
+                    localDeviceId = identity.deviceId,
+                    activeGskEnc = sealedVault,
+                    groupHintKeyEnc = sealedHintKey,
+                    now = now,
+                )
+            val memberRecords = mapCompiledMembers(groupId, compiled, emptyMap(), now)
+            val eventRecords =
+                listOf(
+                    GroupRosterEventRecord(
+                        eventId = genesisEventId,
+                        groupId = groupId,
+                        height = 1L,
+                        eventBytes = genesisEventJson.encodeToByteArray(),
+                        receivedAt = now,
+                    ),
+                )
+
+            syncGroupDao.replaceActiveGroupAtomically(groupRecord, memberRecords, eventRecords)
+            publishSnapshotLocked(groupRecord)
+            logger.info { "Initialized SyncGroup v4 groupId=$groupId localDeviceId=${identity.deviceId}" }
+            groupRecord
+        }
+
+    override suspend fun getLocalIdentity(): LocalV4Identity =
+        mutex.withLock {
+            getOrCreateIdentityLocked()
+        }
+
+    override suspend fun getActiveGroup(): SyncGroupRecord {
+        val current = syncGroupDao.getActiveSyncGroup()
+        return current ?: ensureInitialized()
+    }
+
+    override suspend fun getActiveMembers(): List<GroupMemberRecord> {
+        val group = getActiveGroup()
+        return syncGroupDao
+            .getMembersByGroupId(group.groupId)
+            .filter { it.state == GroupMemberRecord.STATE_ACTIVE }
+    }
+
+    override suspend fun getAllRosterEventsJson(): List<String> {
+        val group = getActiveGroup()
+        return syncGroupDao
+            .getRosterEventsByGroupId(group.groupId)
+            .map { it.eventBytes.decodeToString() }
+    }
+
+    override suspend fun renameGroup(newName: String): Result<Unit> =
+        runCatching {
+            val trimmed = newName.trim()
+            require(trimmed.isNotEmpty()) { "Group name must not be blank" }
+            mutex.withLock {
+                val group = requireActiveGroupLocked()
+                val now = nowMs()
+                syncGroupDao.updateGroupName(group.groupId, trimmed, now)
+                val updated = syncGroupDao.getActiveSyncGroup() ?: group.copy(groupName = trimmed, updatedAt = now)
+                publishSnapshotLocked(updated)
+            }
+        }
+
+    override suspend fun addOrReplaceMember(
+        joinIntentJson: String,
+        computedMachineHint: String?,
+        replaceDeviceId: String?,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            var revokedPeerToEvict: String? = null
+            val resultRecord =
+                mutex.withLock {
+                    val group = requireActiveGroupLocked()
+                    loadVaultFromGroupLocked(group)
+                    val identity = getOrCreateIdentityLocked()
+                    val existingEvents = loadRosterEventObjectsLocked(group.groupId)
+                    val compiledBefore = compileEventsOrThrow(existingEvents, emptyMap())
+
+                    val joinIntentObj = json.parseToJsonElement(joinIntentJson).jsonObject
+                    val targetDeviceId = joinIntentObj["targetDeviceId"]!!.jsonPrimitive.content
+                    val targetKxPubBytes = joinIntentObj["targetKxPub"]!!.jsonArray.toByteArrayFromUnsigned()
+                    val targetKxPubB64 = codecs.base64Encode(targetKxPubBytes)
+
+                    val parents = compiledBefore.headHashes.distinct().sorted()
+                    val nextHeight = computeNextHeight(parents, existingEvents, compiledBefore.epoch)
+                    val newKeyEpoch = compiledBefore.activeKeyEpoch + 1L
+                    val now = nowMs()
+
+                    val recipients = LinkedHashMap<String, String>()
+                    compiledBefore.activeMembers.forEach { m ->
+                        if (replaceDeviceId == null || m.deviceId != replaceDeviceId) {
+                            recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                        }
+                    }
+                    recipients[targetDeviceId] = targetKxPubB64
+
+                    val wrapResp =
+                        wrapGskForRecipients(
+                            groupId = group.groupId,
+                            newKeyEpoch = newKeyEpoch,
+                            eventHeight = nextHeight,
+                            parentEventIds = parents,
+                            actorDeviceId = identity.deviceId,
+                            recipients = recipients,
+                        )
+                    val freshGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+                    val keyRotationObj = wrapResp["keyRotation"]!!.jsonObject
+
+                    val opObj =
+                        if (replaceDeviceId != null) {
+                            revokedPeerToEvict = replaceDeviceId
+                            buildJsonObject {
+                                put("type", "REPLACE_MEMBER")
+                                put("joinIntent", joinIntentObj)
+                                if (computedMachineHint != null) {
+                                    put("computedMachineHint", computedMachineHint)
+                                } else {
+                                    put("computedMachineHint", JsonNull)
+                                }
+                                put(
+                                    "revokeSpec",
+                                    buildJsonObject {
+                                        put("targetDeviceId", replaceDeviceId)
+                                        put("reason", "REPLACED_REINSTALL")
+                                        put("replacementDeviceId", targetDeviceId)
+                                    },
+                                )
+                                put("keyRotation", keyRotationObj)
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("type", "ADD_MEMBER")
+                                put("joinIntent", joinIntentObj)
+                                if (computedMachineHint != null) {
+                                    put("computedMachineHint", computedMachineHint)
+                                } else {
+                                    put("computedMachineHint", JsonNull)
+                                }
+                                put("keyRotation", keyRotationObj)
+                            }
+                        }
+
+                    val builtEvent =
+                        buildSignedEvent(
+                            groupId = group.groupId,
+                            height = nextHeight,
+                            parentEventIds = parents,
+                            identity = identity,
+                            displayTimestampMs = now,
+                            op = opObj,
+                        )
+                    val newEventId = builtEvent["eventId"]!!.jsonPrimitive.content
+                    val allEvents = existingEvents + builtEvent
+                    val compiledAfter = compileEventsOrThrow(allEvents, emptyMap())
+
+                    gskVault.put(newKeyEpoch, newEventId, freshGskB64, identity.deviceId, now)
+                    gskVault.prune(
+                        activeKeyEpoch = compiledAfter.activeKeyEpoch,
+                        activeKeyEventId = compiledAfter.activeKeyEventId,
+                        validKeyEventIds = compiledAfter.validKeyEventIds,
+                        nowMs = now,
+                    )
+
+                    commitCompiledUpdateLocked(
+                        existingGroup = group,
+                        identity = identity,
+                        compiled = compiledAfter,
+                        newEvents = listOf(builtEvent),
+                        now = now,
+                    )
+                }
+            revokedPeerToEvict?.let { peerId ->
+                runCatching { onMemberRevoked?.invoke(peerId) }
+                    .onFailure { logger.warn(it) { "onMemberRevoked callback failed for replaced peer $peerId" } }
+            }
+            resultRecord
+        }
+
+    override suspend fun revokeMember(
+        targetDeviceId: String,
+        reason: String,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            val normalizedReason =
+                when (reason.trim().uppercase()) {
+                    "COMPROMISED" -> "COMPROMISED"
+                    "REPLACED_REINSTALL" -> "REPLACED_REINSTALL"
+                    else -> "USER_REMOVED"
+                }
+            val updatedRecord =
+                mutex.withLock {
+                    val group = requireActiveGroupLocked()
+                    loadVaultFromGroupLocked(group)
+                    val identity = getOrCreateIdentityLocked()
+                    require(targetDeviceId != identity.deviceId) {
+                        "Local admin cannot self-revoke via revokeMember"
+                    }
+                    val existingEvents = loadRosterEventObjectsLocked(group.groupId)
+                    val compiledBefore = compileEventsOrThrow(existingEvents, emptyMap())
+
+                    val parents = compiledBefore.headHashes.distinct().sorted()
+                    val nextHeight = computeNextHeight(parents, existingEvents, compiledBefore.epoch)
+                    val newKeyEpoch = compiledBefore.activeKeyEpoch + 1L
+                    val now = nowMs()
+
+                    val recipients = LinkedHashMap<String, String>()
+                    compiledBefore.activeMembers.forEach { m ->
+                        if (m.deviceId != targetDeviceId) {
+                            recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                        }
+                    }
+                    require(recipients.isNotEmpty()) { "Cannot revoke the last remaining member in group" }
+
+                    val wrapResp =
+                        wrapGskForRecipients(
+                            groupId = group.groupId,
+                            newKeyEpoch = newKeyEpoch,
+                            eventHeight = nextHeight,
+                            parentEventIds = parents,
+                            actorDeviceId = identity.deviceId,
+                            recipients = recipients,
+                        )
+                    val freshGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+                    val keyRotationObj = wrapResp["keyRotation"]!!.jsonObject
+
+                    val revokeOp =
+                        buildJsonObject {
+                            put("type", "REVOKE_MEMBER")
+                            put(
+                                "revokeSpec",
+                                buildJsonObject {
+                                    put("targetDeviceId", targetDeviceId)
+                                    put("reason", normalizedReason)
+                                    put("replacementDeviceId", JsonNull)
+                                },
+                            )
+                            put("keyRotation", keyRotationObj)
+                        }
+
+                    val builtEvent =
+                        buildSignedEvent(
+                            groupId = group.groupId,
+                            height = nextHeight,
+                            parentEventIds = parents,
+                            identity = identity,
+                            displayTimestampMs = now,
+                            op = revokeOp,
+                        )
+                    val newEventId = builtEvent["eventId"]!!.jsonPrimitive.content
+                    val compiledAfter = compileEventsOrThrow(existingEvents + builtEvent, emptyMap())
+
+                    gskVault.put(newKeyEpoch, newEventId, freshGskB64, identity.deviceId, now)
+                    gskVault.prune(
+                        activeKeyEpoch = compiledAfter.activeKeyEpoch,
+                        activeKeyEventId = compiledAfter.activeKeyEventId,
+                        validKeyEventIds = compiledAfter.validKeyEventIds,
+                        nowMs = now,
+                    )
+
+                    activeChannelsMap.remove(targetDeviceId)
+                    commitCompiledUpdateLocked(
+                        existingGroup = group,
+                        identity = identity,
+                        compiled = compiledAfter,
+                        newEvents = listOf(builtEvent),
+                        now = now,
+                    )
+                }
+            // Immediately evict & close revoked peer's L1 Noise_XX sessions outside mutex!
+            runCatching { onMemberRevoked?.invoke(targetDeviceId) }
+                .onFailure { logger.warn(it) { "onMemberRevoked callback failed for $targetDeviceId" } }
+            updatedRecord
+        }
+
+    override suspend fun endorseMemberIfNeeded(targetDeviceId: String): Result<Boolean> =
+        runCatching {
+            mutex.withLock {
+                val group = requireActiveGroupLocked()
+                loadVaultFromGroupLocked(group)
+                val identity = getOrCreateIdentityLocked()
+                if (targetDeviceId == identity.deviceId) return@withLock false
+
+                val existingEvents = loadRosterEventObjectsLocked(group.groupId)
+                val compiledBefore = compileEventsOrThrow(existingEvents, emptyMap())
+                if (compiledBefore.compileStatus != SyncGroupRecord.STATUS_CONVERGED) {
+                    return@withLock false
+                }
+
+                val localMember =
+                    compiledBefore.activeMembers.firstOrNull { it.deviceId == identity.deviceId }
+                        ?: return@withLock false
+                if (localMember.role != GroupMemberRecord.ROLE_ADMIN) {
+                    return@withLock false
+                }
+
+                val targetMember =
+                    compiledBefore.activeMembers.firstOrNull { it.deviceId == targetDeviceId }
+                        ?: return@withLock false
+                if (targetMember.addedBy == identity.deviceId) {
+                    // Cannot self-endorse own ADD_MEMBER/REPLACE_MEMBER event.
+                    return@withLock false
+                }
+                val addEvent =
+                    existingEvents.firstOrNull { it["eventId"]?.jsonPrimitive?.content == targetMember.addEventId }
+                        ?: return@withLock false
+                val addOpType =
+                    addEvent["op"]
+                        ?.jsonObject
+                        ?.get("type")
+                        ?.jsonPrimitive
+                        ?.content
+                if (addOpType != "ADD_MEMBER" && addOpType != "REPLACE_MEMBER") {
+                    // GENESIS creator does not take ENDORSE_MEMBER.
+                    return@withLock false
+                }
+                val alreadyEndorsed =
+                    targetMember.endorsements.any {
+                        it["actorDeviceId"]?.jsonPrimitive?.content == identity.deviceId &&
+                            it["targetAddEventId"]?.jsonPrimitive?.content == targetMember.addEventId
+                    }
+                if (alreadyEndorsed) {
+                    return@withLock false
+                }
+
+                val parents = compiledBefore.headHashes.distinct().sorted()
+                val nextHeight = computeNextHeight(parents, existingEvents, compiledBefore.epoch)
+                val now = nowMs()
+
+                val endorseOp =
+                    buildJsonObject {
+                        put("type", "ENDORSE_MEMBER")
+                        put(
+                            "endorseSpec",
+                            buildJsonObject {
+                                put("targetDeviceId", targetDeviceId)
+                                put("targetAddEventId", targetMember.addEventId)
+                            },
+                        )
+                    }
+                val builtEvent =
+                    buildSignedEvent(
+                        groupId = group.groupId,
+                        height = nextHeight,
+                        parentEventIds = parents,
+                        identity = identity,
+                        displayTimestampMs = now,
+                        op = endorseOp,
+                    )
+                val compiledAfter = compileEventsOrThrow(existingEvents + builtEvent, emptyMap())
+                commitCompiledUpdateLocked(
+                    existingGroup = group,
+                    identity = identity,
+                    compiled = compiledAfter,
+                    newEvents = listOf(builtEvent),
+                    now = now,
+                )
+                true
+            }
+        }
+
+    override suspend fun ingestRemoteRosterEvents(
+        eventsJson: List<String>,
+        loserProofsByHash: Map<String, List<String>>,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            val newlyRevoked = mutableListOf<String>()
+            val updatedRecord =
+                mutex.withLock {
+                    val group = requireActiveGroupLocked()
+                    loadVaultFromGroupLocked(group)
+                    val identity = getOrCreateIdentityLocked()
+                    val now = nowMs()
+
+                    val localEvents = loadRosterEventObjectsLocked(group.groupId)
+                    val previousRevoked =
+                        syncGroupDao
+                            .getMembersByGroupId(group.groupId)
+                            .filter { it.state == GroupMemberRecord.STATE_REVOKED }
+                            .map { it.deviceId }
+                            .toSet()
+
+                    val mergedById = LinkedHashMap<String, JsonObject>()
+                    localEvents.forEach { ev ->
+                        val id = ev["eventId"]!!.jsonPrimitive.content
+                        mergedById[id] = ev
+                    }
+                    val newlyAddedEvents = mutableListOf<JsonObject>()
+                    for (raw in eventsJson) {
+                        val ev = json.parseToJsonElement(raw).jsonObject
+                        val id = ev["eventId"]?.jsonPrimitive?.content ?: continue
+                        val evGroupId = ev["groupId"]?.jsonPrimitive?.content ?: continue
+                        if (evGroupId != group.groupId) {
+                            error("Remote roster event $id belongs to group $evGroupId, expected ${group.groupId}")
+                        }
+                        if (id !in mergedById) {
+                            mergedById[id] = ev
+                            newlyAddedEvents.add(ev)
+                        }
+                    }
+
+                    val parsedLoserProofs =
+                        loserProofsByHash.mapValues { (_, proofList) ->
+                            proofList.map { json.parseToJsonElement(it).jsonObject }
+                        }
+
+                    val allEvents = mergedById.values.toList()
+                    val compiledAfter = compileEventsOrThrow(allEvents, parsedLoserProofs)
+
+                    // Unwrap any valid key rotations containing an entry for local device.
+                    unwrapAllValidRotationsForLocalLocked(
+                        groupId = group.groupId,
+                        identity = identity,
+                        compiled = compiledAfter,
+                        now = now,
+                    )
+                    // Immediately evict any GSK pruned/invalidated (e.g. revocation causal cut).
+                    gskVault.prune(
+                        activeKeyEpoch = compiledAfter.activeKeyEpoch,
+                        activeKeyEventId = compiledAfter.activeKeyEventId,
+                        validKeyEventIds = compiledAfter.validKeyEventIds,
+                        nowMs = now,
+                    )
+
+                    compiledAfter.revokedMembers.forEach { rev ->
+                        if (rev.deviceId !in previousRevoked) {
+                            newlyRevoked.add(rev.deviceId)
+                            activeChannelsMap.remove(rev.deviceId)
+                        }
+                    }
+
+                    commitCompiledUpdateLocked(
+                        existingGroup = group,
+                        identity = identity,
+                        compiled = compiledAfter,
+                        newEvents = newlyAddedEvents,
+                        now = now,
+                    )
+                }
+            newlyRevoked.forEach { revokedId ->
+                runCatching { onMemberRevoked?.invoke(revokedId) }
+                    .onFailure { logger.warn(it) { "onMemberRevoked failed for ingested revocation $revokedId" } }
+            }
+            updatedRecord
+        }
+
+    override suspend fun maybeRunRotationLeaderConvergence(onlineAdminDeviceIds: List<String>): Result<Boolean> =
+        runCatching {
+            mutex.withLock {
+                val group = requireActiveGroupLocked()
+                loadVaultFromGroupLocked(group)
+                val identity = getOrCreateIdentityLocked()
+                val existingEvents = loadRosterEventObjectsLocked(group.groupId)
+                val compiled = compileEventsOrThrow(existingEvents, emptyMap())
+
+                if (compiled.compileStatus != SyncGroupRecord.STATUS_CONVERGED) {
+                    return@withLock false
+                }
+                val winningRotation =
+                    compiled.validKeyRotations.firstOrNull {
+                        it.keyEpoch == compiled.activeKeyEpoch && it.keyEventId == compiled.activeKeyEventId
+                    }
+                val missingActiveMember =
+                    compiled.needsConvergenceRotation ||
+                        winningRotation == null ||
+                        compiled.activeMembers.any { m -> m.deviceId !in winningRotation.wrappedGskByDevice.keys }
+                if (!missingActiveMember) {
+                    return@withLock false
+                }
+
+                val activeAdminIds =
+                    compiled.activeMembers
+                        .filter { it.role == GroupMemberRecord.ROLE_ADMIN }
+                        .map { it.deviceId }
+                        .toSet()
+                if (identity.deviceId !in activeAdminIds) {
+                    return@withLock false
+                }
+                val eligibleOnlineAdmins =
+                    (onlineAdminDeviceIds + identity.deviceId)
+                        .filter { it in activeAdminIds }
+                        .distinct()
+                if (eligibleOnlineAdmins.isEmpty()) return@withLock false
+
+                val leaderResp =
+                    crypto
+                        .selectRotationLeader(
+                            buildJsonObject {
+                                put(
+                                    "onlineActiveAdmins",
+                                    buildJsonArray { eligibleOnlineAdmins.forEach { add(it) } },
+                                )
+                            }.toString(),
+                        ).getOrThrow()
+                val schedule = leaderResp["schedule"]?.jsonArray.orEmpty()
+                val localEntry =
+                    schedule
+                        .firstOrNull {
+                            it.jsonObject["deviceId"]?.jsonPrimitive?.content == identity.deviceId
+                        }?.jsonObject
+                val rank = localEntry?.get("rank")?.jsonPrimitive?.int ?: return@withLock false
+                if (rank != 0) {
+                    return@withLock false
+                }
+
+                val parents = compiled.headHashes.distinct().sorted()
+                val nextHeight = computeNextHeight(parents, existingEvents, compiled.epoch)
+                val newKeyEpoch = compiled.activeKeyEpoch + 1L
+                val now = nowMs()
+
+                val recipients = LinkedHashMap<String, String>()
+                compiled.activeMembers.forEach { m ->
+                    recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                }
+                val wrapResp =
+                    wrapGskForRecipients(
+                        groupId = group.groupId,
+                        newKeyEpoch = newKeyEpoch,
+                        eventHeight = nextHeight,
+                        parentEventIds = parents,
+                        actorDeviceId = identity.deviceId,
+                        recipients = recipients,
+                    )
+                val freshGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+                val keyRotationObj = wrapResp["keyRotation"]!!.jsonObject
+
+                val rotateOp =
+                    buildJsonObject {
+                        put("type", "ROTATE_KEY")
+                        put("keyRotation", keyRotationObj)
+                    }
+                val builtEvent =
+                    buildSignedEvent(
+                        groupId = group.groupId,
+                        height = nextHeight,
+                        parentEventIds = parents,
+                        identity = identity,
+                        displayTimestampMs = now,
+                        op = rotateOp,
+                    )
+                val newEventId = builtEvent["eventId"]!!.jsonPrimitive.content
+                val compiledAfter = compileEventsOrThrow(existingEvents + builtEvent, emptyMap())
+
+                gskVault.put(newKeyEpoch, newEventId, freshGskB64, identity.deviceId, now)
+                gskVault.prune(
+                    activeKeyEpoch = compiledAfter.activeKeyEpoch,
+                    activeKeyEventId = compiledAfter.activeKeyEventId,
+                    validKeyEventIds = compiledAfter.validKeyEventIds,
+                    nowMs = now,
+                )
+
+                commitCompiledUpdateLocked(
+                    existingGroup = group,
+                    identity = identity,
+                    compiled = compiledAfter,
+                    newEvents = listOf(builtEvent),
+                    now = now,
+                )
+                true
+            }
+        }
+
+    override suspend fun resolveTwoAdminConflict(keepDeviceId: String): Result<SyncGroupRecord> =
+        runCatching {
+            var revokedToEvict: String? = null
+            val updated =
+                mutex.withLock {
+                    val group = requireActiveGroupLocked()
+                    loadVaultFromGroupLocked(group)
+                    val identity = getOrCreateIdentityLocked()
+                    val existingEvents = loadRosterEventObjectsLocked(group.groupId)
+                    val compiledBefore = compileEventsOrThrow(existingEvents, emptyMap())
+
+                    val conflict =
+                        compiledBefore.conflictDetail
+                            ?: return@withLock group
+
+                    val dropDeviceId =
+                        when (keepDeviceId) {
+                            conflict.actorA -> conflict.actorB
+                            conflict.actorB -> conflict.actorA
+                            else ->
+                                error(
+                                    "keepDeviceId=$keepDeviceId must match one of the conflicting admins " +
+                                        "(${conflict.actorA}, ${conflict.actorB})",
+                                )
+                        }
+                    revokedToEvict = dropDeviceId
+                    val now = nowMs()
+
+                    // Case 1: Local device is an uninvolved 3rd active ADMIN -> revoke dropDeviceId on top of heads.
+                    val localIsThirdAdmin =
+                        identity.deviceId != conflict.actorA &&
+                            identity.deviceId != conflict.actorB &&
+                            compiledBefore.activeMembers.any {
+                                it.deviceId == identity.deviceId && it.role == GroupMemberRecord.ROLE_ADMIN
+                            }
+                    if (localIsThirdAdmin) {
+                        val parents = compiledBefore.headHashes.distinct().sorted()
+                        val nextHeight = computeNextHeight(parents, existingEvents, compiledBefore.epoch)
+                        val newKeyEpoch = compiledBefore.activeKeyEpoch + 1L
+                        val recipients = LinkedHashMap<String, String>()
+                        compiledBefore.activeMembers.forEach { m ->
+                            if (m.deviceId != dropDeviceId) {
+                                recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                            }
+                        }
+                        val wrapResp =
+                            wrapGskForRecipients(
+                                groupId = group.groupId,
+                                newKeyEpoch = newKeyEpoch,
+                                eventHeight = nextHeight,
+                                parentEventIds = parents,
+                                actorDeviceId = identity.deviceId,
+                                recipients = recipients,
+                            )
+                        val freshGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+                        val revokeOp =
+                            buildJsonObject {
+                                put("type", "REVOKE_MEMBER")
+                                put(
+                                    "revokeSpec",
+                                    buildJsonObject {
+                                        put("targetDeviceId", dropDeviceId)
+                                        put("reason", "USER_REMOVED")
+                                        put("replacementDeviceId", JsonNull)
+                                    },
+                                )
+                                put("keyRotation", wrapResp["keyRotation"]!!.jsonObject)
+                            }
+                        val builtEvent =
+                            buildSignedEvent(
+                                groupId = group.groupId,
+                                height = nextHeight,
+                                parentEventIds = parents,
+                                identity = identity,
+                                displayTimestampMs = now,
+                                op = revokeOp,
+                            )
+                        val compiledAfter = compileEventsOrThrow(existingEvents + builtEvent, emptyMap())
+                        gskVault.put(
+                            newKeyEpoch,
+                            builtEvent["eventId"]!!.jsonPrimitive.content,
+                            freshGskB64,
+                            identity.deviceId,
+                            now,
+                        )
+                        gskVault.prune(
+                            compiledAfter.activeKeyEpoch,
+                            compiledAfter.activeKeyEventId,
+                            compiledAfter.validKeyEventIds,
+                            now,
+                        )
+                        activeChannelsMap.remove(dropDeviceId)
+                        return@withLock commitCompiledUpdateLocked(
+                            existingGroup = group,
+                            identity = identity,
+                            compiled = compiledAfter,
+                            newEvents = listOf(builtEvent),
+                            now = now,
+                        )
+                    }
+
+                    // Case 2: Pure 2-admin deadlock — prune the non-kept admin's conflicting revoke branch
+                    // (the event where dropDeviceId revoked keepDeviceId and any descendants of it).
+                    val dropRevokeEventId =
+                        if (conflict.actorA == dropDeviceId) conflict.eventAId else conflict.eventBId
+                    val excludedIds = collectDescendantsIncludingRoot(dropRevokeEventId, existingEvents)
+                    val survivingEvents =
+                        existingEvents.filterNot { it["eventId"]!!.jsonPrimitive.content in excludedIds }
+
+                    val compiledResolved = compileEventsOrThrow(survivingEvents, emptyMap())
+                    require(compiledResolved.compileStatus == SyncGroupRecord.STATUS_CONVERGED) {
+                        "Conflict resolution did not converge to CONVERGED"
+                    }
+
+                    unwrapAllValidRotationsForLocalLocked(group.groupId, identity, compiledResolved, now)
+                    gskVault.prune(
+                        compiledResolved.activeKeyEpoch,
+                        compiledResolved.activeKeyEventId,
+                        compiledResolved.validKeyEventIds,
+                        now,
+                    )
+                    activeChannelsMap.remove(dropDeviceId)
+
+                    val sealedVault = sealVaultLocked(identity)
+                    val updatedGroup =
+                        buildGroupRecord(
+                            compiled = compiledResolved,
+                            groupNameOverride = group.groupName,
+                            localDeviceId = identity.deviceId,
+                            activeGskEnc = sealedVault,
+                            groupHintKeyEnc = group.groupHintKeyEnc,
+                            now = now,
+                        )
+                    val existingMembers = syncGroupDao.getMembersByGroupId(group.groupId).associateBy { it.deviceId }
+                    val updatedMembers = mapCompiledMembers(group.groupId, compiledResolved, existingMembers, now)
+                    val survivingRecords =
+                        survivingEvents.map { ev ->
+                            GroupRosterEventRecord(
+                                eventId = ev["eventId"]!!.jsonPrimitive.content,
+                                groupId = group.groupId,
+                                height = ev["height"]!!.jsonPrimitive.long,
+                                eventBytes = ev.toString().encodeToByteArray(),
+                                receivedAt = now,
+                            )
+                        }
+                    syncGroupDao.replaceActiveGroupAtomically(updatedGroup, updatedMembers, survivingRecords)
+                    publishSnapshotLocked(updatedGroup)
+                    updatedGroup
+                }
+            revokedToEvict?.let { peerId ->
+                runCatching { onMemberRevoked?.invoke(peerId) }
+                    .onFailure { logger.warn(it) { "onMemberRevoked failed after conflict resolution for $peerId" } }
+            }
+            updated
+        }
+
+    override suspend fun executeGroupMerge(
+        remoteGroupId: String,
+        remoteEventsJson: List<String>,
+        remoteCoSignerDeviceId: String,
+        remoteCoSignerSignPubB64: String,
+        remoteCoSignatureB64: String,
+        winnerGroupId: String?,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            mutex.withLock {
+                val localGroup = requireActiveGroupLocked()
+                loadVaultFromGroupLocked(localGroup)
+                val identity = getOrCreateIdentityLocked()
+                val now = nowMs()
+
+                val localEvents = loadRosterEventObjectsLocked(localGroup.groupId)
+                val localCompiled = compileEventsOrThrow(localEvents, emptyMap())
+                val remoteEvents = remoteEventsJson.map { json.parseToJsonElement(it).jsonObject }
+                val remoteCompiled = compileEventsOrThrow(remoteEvents, emptyMap())
+
+                val localGenesis =
+                    localCompiled.genesisEventId
+                        ?: error("Local group has no genesisEventId")
+                val remoteGenesis =
+                    remoteCompiled.genesisEventId
+                        ?: error("Remote group $remoteGroupId has no genesisEventId")
+
+                val winnerSelectionObj =
+                    if (!winnerGroupId.isNullOrBlank()) {
+                        buildJsonObject {
+                            put("mode", "EXPLICIT_DUAL_ADMIN_CHOICE")
+                            put("winnerGroupId", winnerGroupId)
+                        }
+                    } else {
+                        buildJsonObject {
+                            put("mode", "NON_INTERACTIVE_GENESIS_ASC")
+                        }
+                    }
+
+                val winnerChoice =
+                    crypto
+                        .chooseMergeWinner(
+                            buildJsonObject {
+                                put("groupAId", localGroup.groupId)
+                                put("genesisA", localGenesis)
+                                put("groupBId", remoteGroupId)
+                                put("genesisB", remoteGenesis)
+                                put("selection", winnerSelectionObj)
+                            }.toString(),
+                        ).getOrThrow()
+                val chosenWinnerId = winnerChoice["winnerGroupId"]!!.jsonPrimitive.content
+
+                val localIsWinner = chosenWinnerId == localGroup.groupId
+                val winnerEvents = if (localIsWinner) localEvents else remoteEvents
+                val loserEvents = if (localIsWinner) remoteEvents else localEvents
+                val winnerCompiled = if (localIsWinner) localCompiled else remoteCompiled
+                val loserCompiled = if (localIsWinner) remoteCompiled else localCompiled
+
+                val loserProofHash =
+                    crypto
+                        .computeRosterProofHash(
+                            buildJsonObject {
+                                put("events", JsonArray(loserEvents))
+                            }.toString(),
+                        ).getOrThrow()["proofHashHex"]!!
+                        .jsonPrimitive.content
+
+                val winnerProofHash =
+                    crypto
+                        .computeRosterProofHash(
+                            buildJsonObject {
+                                put("events", JsonArray(winnerEvents))
+                            }.toString(),
+                        ).getOrThrow()["proofHashHex"]!!
+                        .jsonPrimitive.content
+
+                val importedMembersJson = loserCompiled.rawMembersArray
+                val importedRevokedIds =
+                    loserCompiled.revokedMembers
+                        .map { it.deviceId }
+                        .distinct()
+                        .sorted()
+
+                if (localIsWinner) {
+                    val parents = winnerCompiled.headHashes.distinct().sorted()
+                    val nextHeight = computeNextHeight(parents, winnerEvents, winnerCompiled.epoch)
+                    val newKeyEpoch = winnerCompiled.activeKeyEpoch + 1L
+
+                    val revokedUnion =
+                        (winnerCompiled.revokedMembers.map { it.deviceId } + importedRevokedIds).toSet()
+                    val recipients = LinkedHashMap<String, String>()
+                    winnerCompiled.activeMembers.forEach { m ->
+                        if (m.deviceId !in revokedUnion) {
+                            recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                        }
+                    }
+                    loserCompiled.activeMembers.forEach { m ->
+                        if (m.deviceId !in revokedUnion) {
+                            recipients[m.deviceId] = codecs.base64Encode(m.kxPublicKey)
+                        }
+                    }
+
+                    val wrapResp =
+                        wrapGskForRecipients(
+                            groupId = winnerCompiled.groupId,
+                            newKeyEpoch = newKeyEpoch,
+                            eventHeight = nextHeight,
+                            parentEventIds = parents,
+                            actorDeviceId = identity.deviceId,
+                            recipients = recipients,
+                        )
+                    val freshGskB64 = wrapResp["gskB64"]!!.jsonPrimitive.content
+                    val keyRotationObj = wrapResp["keyRotation"]!!.jsonObject
+
+                    val mergeSpecObj =
+                        buildJsonObject {
+                            put("direction", "ABSORB_LOSER")
+                            put("peerGroupId", loserCompiled.groupId)
+                            put("peerGenesisHash", remoteGenesis)
+                            put(
+                                "peerHeadHashes",
+                                buildJsonArray { loserCompiled.headHashes.sorted().forEach { add(it) } },
+                            )
+                            put("coSignerDeviceId", remoteCoSignerDeviceId)
+                            put("coSignerSignPub", codecs.base64Decode(remoteCoSignerSignPubB64).toUnsignedJsonArray())
+                            put("coSignature", codecs.base64Decode(remoteCoSignatureB64).toUnsignedJsonArray())
+                            put("loserRosterProofHash", loserProofHash)
+                            put("winnerRosterProofHash", JsonNull)
+                            put("winnerSelection", winnerSelectionObj)
+                            put("importedMembers", importedMembersJson)
+                            put("importedRevokedIds", buildJsonArray { importedRevokedIds.forEach { add(it) } })
+                        }
+
+                    val mergeOp =
+                        buildJsonObject {
+                            put("type", "GROUP_MERGE")
+                            put("mergeSpec", mergeSpecObj)
+                            put("keyRotation", keyRotationObj)
+                        }
+
+                    val mergeEvent =
+                        buildSignedEvent(
+                            groupId = winnerCompiled.groupId,
+                            height = nextHeight,
+                            parentEventIds = parents,
+                            identity = identity,
+                            displayTimestampMs = now,
+                            op = mergeOp,
+                        )
+                    val allWinnerEvents = winnerEvents + mergeEvent
+                    val proofsMap = mapOf(loserProofHash to loserEvents)
+                    val compiledAfter = compileEventsOrThrow(allWinnerEvents, proofsMap)
+
+                    gskVault.put(
+                        newKeyEpoch,
+                        mergeEvent["eventId"]!!.jsonPrimitive.content,
+                        freshGskB64,
+                        identity.deviceId,
+                        now,
+                    )
+                    gskVault.prune(
+                        compiledAfter.activeKeyEpoch,
+                        compiledAfter.activeKeyEventId,
+                        compiledAfter.validKeyEventIds,
+                        now,
+                    )
+
+                    commitCompiledUpdateLocked(
+                        existingGroup = localGroup,
+                        identity = identity,
+                        compiled = compiledAfter,
+                        newEvents = listOf(mergeEvent),
+                        now = now,
+                    )
+                } else {
+                    // Remote group is winner: validate remote events (plus optional local redirect proof)
+                    // and atomically switch active group to winner group!
+                    val proofsMap =
+                        mapOf(
+                            loserProofHash to loserEvents,
+                            winnerProofHash to winnerEvents,
+                        )
+                    val compiledWinner = compileEventsOrThrow(winnerEvents, proofsMap)
+
+                    gskVault.replaceAll(emptyMap())
+                    unwrapAllValidRotationsForLocalLocked(compiledWinner.groupId, identity, compiledWinner, now)
+                    gskVault.prune(
+                        compiledWinner.activeKeyEpoch,
+                        compiledWinner.activeKeyEventId,
+                        compiledWinner.validKeyEventIds,
+                        now,
+                    )
+
+                    val sealedVault = sealVaultLocked(identity)
+                    val newGroupRecord =
+                        buildGroupRecord(
+                            compiled = compiledWinner,
+                            groupNameOverride = compiledWinner.groupName,
+                            localDeviceId = identity.deviceId,
+                            activeGskEnc = sealedVault,
+                            groupHintKeyEnc = localGroup.groupHintKeyEnc,
+                            now = now,
+                        )
+                    val memberRecords = mapCompiledMembers(compiledWinner.groupId, compiledWinner, emptyMap(), now)
+                    val eventRecords =
+                        winnerEvents.map { ev ->
+                            GroupRosterEventRecord(
+                                eventId = ev["eventId"]!!.jsonPrimitive.content,
+                                groupId = compiledWinner.groupId,
+                                height = ev["height"]!!.jsonPrimitive.long,
+                                eventBytes = ev.toString().encodeToByteArray(),
+                                receivedAt = now,
+                            )
+                        }
+                    syncGroupDao.replaceActiveGroupAtomically(newGroupRecord, memberRecords, eventRecords)
+                    publishSnapshotLocked(newGroupRecord)
+                    newGroupRecord
+                }
+            }
+        }
+
+    override suspend fun adoptProvisionEnvelope(
+        groupName: String,
+        eventsJson: List<String>,
+        wrappedGskJson: String?,
+        groupHintKeyB64: String,
+        inviterEndpoints: List<String>,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            mutex.withLock {
+                val identity = getOrCreateIdentityLocked()
+                val now = nowMs()
+                require(eventsJson.isNotEmpty()) { "Provision envelope contains no roster events" }
+                val eventObjects = eventsJson.map { json.parseToJsonElement(it).jsonObject }
+                val compiled = compileEventsOrThrow(eventObjects, emptyMap())
+
+                require(compiled.activeMembers.any { it.deviceId == identity.deviceId }) {
+                    "Local device ${identity.deviceId} is not an ACTIVE member in provisioned roster"
+                }
+
+                gskVault.replaceAll(emptyMap())
+                unwrapAllValidRotationsForLocalLocked(compiled.groupId, identity, compiled, now)
+
+                // If provision envelope also carried an explicit wrappedGsk entry, unwrap it as fallback.
+                if (!wrappedGskJson.isNullOrBlank() &&
+                    gskVault.get(compiled.activeKeyEpoch, compiled.activeKeyEventId) == null
+                ) {
+                    val activeRot =
+                        compiled.validKeyRotations.firstOrNull {
+                            it.keyEpoch == compiled.activeKeyEpoch && it.keyEventId == compiled.activeKeyEventId
+                        }
+                    if (activeRot != null) {
+                        val wrappedObj = json.parseToJsonElement(wrappedGskJson).jsonObject
+                        val unwrapped =
+                            crypto
+                                .unwrapGsk(
+                                    buildJsonObject {
+                                        put("recipientKxSecretB64", identity.kxSecretKeyB64)
+                                        put("groupId", compiled.groupId)
+                                        put("newKeyEpoch", activeRot.keyEpoch)
+                                        put("eventHeight", activeRot.height)
+                                        put(
+                                            "parentEventIds",
+                                            buildJsonArray { activeRot.parentEventIds.forEach { add(it) } },
+                                        )
+                                        put("recipientDeviceId", identity.deviceId)
+                                        put("actorDeviceId", activeRot.actorDeviceId)
+                                        put("wrappedEntry", wrappedObj)
+                                    }.toString(),
+                                ).getOrThrow()
+                        val gskB64 = unwrapped["gskB64"]!!.jsonPrimitive.content
+                        gskVault.put(activeRot.keyEpoch, activeRot.keyEventId, gskB64, activeRot.actorDeviceId, now)
+                    }
+                }
+
+                gskVault.prune(
+                    activeKeyEpoch = compiled.activeKeyEpoch,
+                    activeKeyEventId = compiled.activeKeyEventId,
+                    validKeyEventIds = compiled.validKeyEventIds,
+                    nowMs = now,
+                )
+
+                val sealedVault = sealVaultLocked(identity)
+                val sealedHintKey = secretBox.seal(codecs.base64Decode(groupHintKeyB64))
+                val effectiveName = groupName.ifBlank { compiled.groupName }
+
+                val newGroupRecord =
+                    buildGroupRecord(
+                        compiled = compiled,
+                        groupNameOverride = effectiveName,
+                        localDeviceId = identity.deviceId,
+                        activeGskEnc = sealedVault,
+                        groupHintKeyEnc = sealedHintKey,
+                        now = now,
+                    )
+                val memberRecords = mapCompiledMembers(compiled.groupId, compiled, emptyMap(), now)
+                val eventRecords =
+                    eventObjects.map { ev ->
+                        GroupRosterEventRecord(
+                            eventId = ev["eventId"]!!.jsonPrimitive.content,
+                            groupId = compiled.groupId,
+                            height = ev["height"]!!.jsonPrimitive.long,
+                            eventBytes = ev.toString().encodeToByteArray(),
+                            receivedAt = now,
+                        )
+                    }
+                syncGroupDao.replaceActiveGroupAtomically(newGroupRecord, memberRecords, eventRecords)
+                publishSnapshotLocked(newGroupRecord)
+                logger.info {
+                    "Adopted SyncGroup v4 provision groupId=${compiled.groupId} " +
+                        "keyEpoch=${compiled.activeKeyEpoch} inviterEndpoints=${inviterEndpoints.size}"
+                }
+                newGroupRecord
+            }
+        }
+
+    override suspend fun resolveGskForEnvelope(
+        keyEpoch: Long,
+        keyEventId: String,
+    ): String? =
+        mutex.withLock {
+            val group = syncGroupDao.getActiveSyncGroup() ?: return@withLock null
+            loadVaultFromGroupLocked(group)
+            val validIds = extractValidKeyEventIdsFromCompiledJson(group.compiledRosterJson)
+            gskVault.resolve(
+                keyEpoch = keyEpoch,
+                keyEventId = keyEventId,
+                activeKeyEpoch = group.activeKeyEpoch,
+                activeKeyEventId = group.activeKeyEventId,
+                validKeyEventIds = validIds,
+                nowMs = nowMs(),
+            )
+        }
+
+    override suspend fun getCurrentActiveGskB64(): String =
+        mutex.withLock {
+            val group = requireActiveGroupLocked()
+            loadVaultFromGroupLocked(group)
+            gskVault.get(group.activeKeyEpoch, group.activeKeyEventId)?.gskB64
+                ?: error(
+                    "Active GSK missing from vault for group=${group.groupId} " +
+                        "epoch=${group.activeKeyEpoch} event=${group.activeKeyEventId}",
+                )
+        }
+
+    override suspend fun getGroupHintKeyB64(): String =
+        mutex.withLock {
+            val group = requireActiveGroupLocked()
+            val raw = secretBox.open(group.groupHintKeyEnc)
+            codecs.base64Encode(raw)
+        }
+
+    override suspend fun isLegacyMigratedToV4(legacyAppInstanceId: String): Boolean =
+        syncGroupDao.isLegacyAppInstanceMigratedToV4(legacyAppInstanceId)
+
+    override suspend fun isLegacyBridgePeer(legacyAppInstanceId: String): Boolean {
+        if (syncGroupDao.isLegacyAppInstanceMigratedToV4(legacyAppInstanceId)) {
+            return false
+        }
+        val legacyInfo = legacySyncRuntimeInfoDao?.getSyncRuntimeInfo(legacyAppInstanceId)
+        return legacyInfo != null
+    }
+
+    override suspend fun confirmLegacyV2ToV4Upgrade(
+        legacyAppInstanceId: String,
+        peerDeviceId: String,
+        joinIntentJson: String,
+    ): Result<SyncGroupRecord> =
+        runCatching {
+            val added =
+                addOrReplaceMember(
+                    joinIntentJson = joinIntentJson,
+                    computedMachineHint = null,
+                    replaceDeviceId = null,
+                ).getOrThrow()
+            val now = nowMs()
+            val marked =
+                syncGroupDao.markMigratedToV4(
+                    groupId = added.groupId,
+                    deviceId = peerDeviceId,
+                    legacyAppInstanceId = legacyAppInstanceId,
+                    updatedAt = now,
+                )
+            if (!marked) {
+                error("Failed to mark peer $peerDeviceId as migratedToV4 for legacy $legacyAppInstanceId")
+            }
+            refreshStatusSnapshot()
+            syncGroupDao.getActiveSyncGroup() ?: added
+        }
+
+    override fun updateActiveChannel(channel: ActivePeerChannel) {
+        activeChannelsMap[channel.deviceId] = channel
+        val current = _status.value ?: return
+        _status.value = current.copy(activeChannels = activeChannelsMap.toMap())
+    }
+
+    override fun refreshStatusSnapshot() {
+        val current = _status.value ?: return
+        _status.value = current.copy(activeChannels = activeChannelsMap.toMap())
+    }
+
+    /**
+     * Suspends and reloads full [SyncGroupStatusSnapshot] from SQLite (including legacy peers).
+     */
+    suspend fun reloadStatusSnapshot(): SyncGroupStatusSnapshot? =
+        mutex.withLock {
+            val group = syncGroupDao.getActiveSyncGroup() ?: return@withLock null
+            publishSnapshotLocked(group)
+        }
+
+    /**
+     * Signs a `GROUP_MERGE` co-signature preimage using the local admin's Ed25519 key.
+     */
+    suspend fun signMergeCoSignature(
+        winnerGroupId: String,
+        loserGroupId: String,
+        winnerHeadHashes: List<String>,
+        loserHeadHashes: List<String>,
+        importedMembersJson: JsonArray,
+        importedRevokedIds: List<String>,
+        explicitWinnerGroupId: String? = null,
+    ): Result<String> =
+        runCatching {
+            val identity = getLocalIdentity()
+            val sel =
+                if (!explicitWinnerGroupId.isNullOrBlank()) {
+                    buildJsonObject {
+                        put("mode", "EXPLICIT_DUAL_ADMIN_CHOICE")
+                        put("winnerGroupId", explicitWinnerGroupId)
+                    }
+                } else {
+                    buildJsonObject { put("mode", "NON_INTERACTIVE_GENESIS_ASC") }
+                }
+            val resp =
+                crypto
+                    .signGroupMergeCosig(
+                        buildJsonObject {
+                            put("coSignerSignSecretB64", identity.signSecretKeyB64)
+                            put("winnerGroupId", winnerGroupId)
+                            put("loserGroupId", loserGroupId)
+                            put("winnerHeadHashes", buildJsonArray { winnerHeadHashes.sorted().forEach { add(it) } })
+                            put("loserHeadHashes", buildJsonArray { loserHeadHashes.sorted().forEach { add(it) } })
+                            put("importedMembers", importedMembersJson)
+                            put(
+                                "importedRevokedIds",
+                                buildJsonArray { importedRevokedIds.sorted().forEach { add(it) } },
+                            )
+                            put("winnerSelection", sel)
+                        }.toString(),
+                    ).getOrThrow()
+            resp["coSignatureB64"]!!.jsonPrimitive.content
+        }
+
+    private suspend fun requireActiveGroupLocked(): SyncGroupRecord =
+        syncGroupDao.getActiveSyncGroup()
+            ?: error("SyncGroup is not initialized; call ensureInitialized() first")
+
+    private suspend fun getOrCreateIdentityLocked(): LocalV4Identity {
+        cachedIdentity?.let { return it }
+
+        // 1. Check active SyncGroup's sealed vault first.
+        val activeGroup = syncGroupDao.getActiveSyncGroup()
+        if (activeGroup != null && activeGroup.activeGskEnc.isNotEmpty()) {
+            val decoded = runCatching { openVaultPayload(activeGroup.activeGskEnc) }.getOrNull()
+            if (decoded?.localIdentity != null) {
+                cachedIdentity = decoded.localIdentity
+                gskVault.replaceAll(decoded.entries)
+                return decoded.localIdentity
+            }
+        }
+
+        // 2. Check optional SecureIO mirror.
+        val storedInSecureIo =
+            secureIO?.serializedPublicKey(LOCAL_V4_IDENTITY_STORAGE_KEY)?.let { enc ->
+                runCatching {
+                    val plain = secretBox.open(enc).decodeToString()
+                    json.decodeFromString<LocalV4Identity>(plain)
+                }.getOrNull()
+            }
+        if (storedInSecureIo != null) {
+            cachedIdentity = storedInSecureIo
+            return storedInSecureIo
+        }
+
+        // 3. Generate fresh Ed25519 + X25519 + self-certifying `npd_...` identity in Rust.
+        val generated = crypto.generateIdentity().getOrThrow()
+        val identity =
+            LocalV4Identity(
+                deviceId = generated["deviceId"]!!.jsonPrimitive.content,
+                signPublicKeyB64 = generated["signPublicKeyB64"]!!.jsonPrimitive.content,
+                kxPublicKeyB64 = generated["kxPublicKeyB64"]!!.jsonPrimitive.content,
+                signSecretKeyB64 = generated["signSecretKeyB64"]!!.jsonPrimitive.content,
+                kxSecretKeyB64 = generated["kxSecretKeyB64"]!!.jsonPrimitive.content,
+            )
+        cachedIdentity = identity
+        persistIdentityMirrorLocked(identity)
+        return identity
+    }
+
+    private suspend fun persistIdentityMirrorLocked(identity: LocalV4Identity) {
+        secureIO?.let { io ->
+            runCatching {
+                val sealed = secretBox.seal(json.encodeToString(identity).encodeToByteArray())
+                io.saveCryptPublicKey(LOCAL_V4_IDENTITY_STORAGE_KEY, sealed)
+            }.onFailure {
+                logger.warn(it) { "Failed to mirror encrypted LocalV4Identity in SecureIO" }
+            }
+        }
+    }
+
+    private suspend fun loadVaultFromGroupLocked(group: SyncGroupRecord) {
+        if (group.activeGskEnc.isEmpty()) return
+        val payload = runCatching { openVaultPayload(group.activeGskEnc) }.getOrNull() ?: return
+        if (payload.localIdentity != null && cachedIdentity == null) {
+            cachedIdentity = payload.localIdentity
+        }
+        gskVault.replaceAll(payload.entries)
+    }
+
+    private suspend fun openVaultPayload(ciphertext: ByteArray): SealedGskVaultPayload {
+        val plaintext = secretBox.open(ciphertext).decodeToString()
+        return json.decodeFromString<SealedGskVaultPayload>(plaintext)
+    }
+
+    private suspend fun sealVaultLocked(identity: LocalV4Identity): ByteArray {
+        persistIdentityMirrorLocked(identity)
+        val payload =
+            SealedGskVaultPayload(
+                version = 1,
+                localIdentity = identity,
+                entries = gskVault.snapshot(),
+            )
+        return secretBox.seal(json.encodeToString(payload).encodeToByteArray())
+    }
+
+    private fun computeLocalMachineHintOrNull(groupHintKeyB64: String): String? {
+        val rawHwUuid = localHardwareUuidProvider()?.takeIf { it.isNotEmpty() } ?: return null
+        val hwUuidB64 = codecs.base64Encode(rawHwUuid)
+        rawHwUuid.fill(0)
+        return crypto.computeMachineHint(groupHintKeyB64, hwUuidB64).getOrNull()
+    }
+
+    private suspend fun loadRosterEventObjectsLocked(groupId: String): List<JsonObject> =
+        syncGroupDao
+            .getRosterEventsByGroupId(groupId)
+            .map { rec -> json.parseToJsonElement(rec.eventBytes.decodeToString()).jsonObject }
+
+    private fun wrapGskForRecipients(
+        groupId: String,
+        newKeyEpoch: Long,
+        eventHeight: Long,
+        parentEventIds: List<String>,
+        actorDeviceId: String,
+        recipients: Map<String, String>,
+    ): JsonObject =
+        crypto
+            .wrapGskBatch(
+                buildJsonObject {
+                    put("groupId", groupId)
+                    put("newKeyEpoch", newKeyEpoch)
+                    put("eventHeight", eventHeight)
+                    put("parentEventIds", buildJsonArray { parentEventIds.sorted().forEach { add(it) } })
+                    put("actorDeviceId", actorDeviceId)
+                    put(
+                        "recipients",
+                        buildJsonArray {
+                            recipients.entries.sortedBy { it.key }.forEach { (devId, kxPubB64) ->
+                                add(
+                                    buildJsonObject {
+                                        put("deviceId", devId)
+                                        put("kxPubB64", kxPubB64)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }.toString(),
+            ).getOrThrow()
+
+    private fun buildSignedEvent(
+        groupId: String,
+        height: Long,
+        parentEventIds: List<String>,
+        identity: LocalV4Identity,
+        displayTimestampMs: Long,
+        op: JsonObject,
+    ): JsonObject {
+        val built =
+            crypto
+                .buildAndSignRosterEvent(
+                    buildJsonObject {
+                        put("groupId", groupId)
+                        put("height", height)
+                        put("parentEventIds", buildJsonArray { parentEventIds.distinct().sorted().forEach { add(it) } })
+                        put("actorDeviceId", identity.deviceId)
+                        put("actorSignSecretB64", identity.signSecretKeyB64)
+                        put("displayTimestampMs", displayTimestampMs)
+                        put("op", op)
+                    }.toString(),
+                ).getOrThrow()
+        return built["event"]!!.jsonObject
+    }
+
+    private fun compileEventsOrThrow(
+        events: List<JsonObject>,
+        loserProofs: Map<String, List<JsonObject>>,
+    ): ParsedCompiledRoster {
+        val req =
+            buildJsonObject {
+                put("events", JsonArray(events))
+                if (loserProofs.isNotEmpty()) {
+                    put(
+                        "loserProofs",
+                        buildJsonObject {
+                            loserProofs.forEach { (hash, list) ->
+                                put(hash, JsonArray(list))
+                            }
+                        },
+                    )
+                }
+            }.toString()
+        val compiledObj = crypto.compileRoster(req).getOrThrow()
+        return parseCompiledRoster(compiledObj)
+    }
+
+    private fun unwrapAllValidRotationsForLocalLocked(
+        groupId: String,
+        identity: LocalV4Identity,
+        compiled: ParsedCompiledRoster,
+        now: Long,
+    ) {
+        for (rot in compiled.validKeyRotations) {
+            if (gskVault.get(rot.keyEpoch, rot.keyEventId) != null) continue
+            val wrappedEntry = rot.wrappedGskByDevice[identity.deviceId] ?: continue
+            val unwrapped =
+                crypto.unwrapGsk(
+                    buildJsonObject {
+                        put("recipientKxSecretB64", identity.kxSecretKeyB64)
+                        put("groupId", groupId)
+                        put("newKeyEpoch", rot.keyEpoch)
+                        put("eventHeight", rot.height)
+                        put("parentEventIds", buildJsonArray { rot.parentEventIds.forEach { add(it) } })
+                        put("recipientDeviceId", identity.deviceId)
+                        put("actorDeviceId", rot.actorDeviceId)
+                        put("wrappedEntry", wrappedEntry)
+                    }.toString(),
+                )
+            unwrapped
+                .onSuccess { res ->
+                    val gskB64 = res["gskB64"]!!.jsonPrimitive.content
+                    gskVault.put(rot.keyEpoch, rot.keyEventId, gskB64, rot.actorDeviceId, now)
+                }.onFailure { err ->
+                    logger.warn(err) {
+                        "Failed to unwrap GSK for epoch=${rot.keyEpoch} event=${rot.keyEventId}"
+                    }
+                }
+        }
+    }
+
+    private suspend fun commitCompiledUpdateLocked(
+        existingGroup: SyncGroupRecord,
+        identity: LocalV4Identity,
+        compiled: ParsedCompiledRoster,
+        newEvents: List<JsonObject>,
+        now: Long,
+    ): SyncGroupRecord {
+        val sealedVault = sealVaultLocked(identity)
+        val updatedGroup =
+            buildGroupRecord(
+                compiled = compiled,
+                groupNameOverride = existingGroup.groupName.ifBlank { compiled.groupName },
+                localDeviceId = identity.deviceId,
+                activeGskEnc = sealedVault,
+                groupHintKeyEnc = existingGroup.groupHintKeyEnc,
+                now = now,
+            )
+        val existingMembers = syncGroupDao.getMembersByGroupId(existingGroup.groupId).associateBy { it.deviceId }
+        val updatedMembers = mapCompiledMembers(existingGroup.groupId, compiled, existingMembers, now)
+        val newEventRecords =
+            newEvents.map { ev ->
+                GroupRosterEventRecord(
+                    eventId = ev["eventId"]!!.jsonPrimitive.content,
+                    groupId = existingGroup.groupId,
+                    height = ev["height"]!!.jsonPrimitive.long,
+                    eventBytes = ev.toString().encodeToByteArray(),
+                    receivedAt = now,
+                )
+            }
+        syncGroupDao.commitCompiledRosterAtomically(updatedGroup, updatedMembers, newEventRecords)
+        publishSnapshotLocked(updatedGroup)
+        return updatedGroup
+    }
+
+    private fun buildGroupRecord(
+        compiled: ParsedCompiledRoster,
+        groupNameOverride: String,
+        localDeviceId: String,
+        activeGskEnc: ByteArray,
+        groupHintKeyEnc: ByteArray,
+        now: Long,
+    ): SyncGroupRecord =
+        SyncGroupRecord(
+            groupId = compiled.groupId,
+            groupName = groupNameOverride.ifBlank { compiled.groupName },
+            localDeviceId = localDeviceId,
+            epoch = compiled.epoch,
+            activeKeyEpoch = compiled.activeKeyEpoch,
+            activeKeyEventId = compiled.activeKeyEventId,
+            headHashesJson = json.encodeToString(compiled.headHashes),
+            compileStatus = compiled.compileStatus,
+            activeGskEnc = activeGskEnc,
+            groupHintKeyEnc = groupHintKeyEnc,
+            compiledRosterJson = compiled.rawJson.toString(),
+            updatedAt = now,
+        )
+
+    private fun mapCompiledMembers(
+        groupId: String,
+        compiled: ParsedCompiledRoster,
+        existingByDeviceId: Map<String, GroupMemberRecord>,
+        now: Long,
+    ): List<GroupMemberRecord> {
+        val out = LinkedHashMap<String, GroupMemberRecord>()
+        for (m in compiled.activeMembers) {
+            val prev = existingByDeviceId[m.deviceId]
+            out[m.deviceId] =
+                GroupMemberRecord(
+                    groupId = groupId,
+                    deviceId = m.deviceId,
+                    legacyAppInstanceId = prev?.legacyAppInstanceId,
+                    migratedToV4 = prev?.migratedToV4 ?: false,
+                    displayName = m.displayName,
+                    noteName = prev?.noteName,
+                    platform = m.platform,
+                    role = m.role,
+                    state = GroupMemberRecord.STATE_ACTIVE,
+                    signPublicKey = m.signPublicKey,
+                    kxPublicKey = m.kxPublicKey,
+                    machineHint = m.machineHint,
+                    addEventId = m.addEventId,
+                    endorsementsJson = JsonArray(m.endorsements).toString(),
+                    allowSend = prev?.allowSend ?: true,
+                    allowReceive = prev?.allowReceive ?: true,
+                    updatedAt = now,
+                )
+        }
+        for (q in compiled.quarantinedMembers) {
+            if (q.deviceId in out) continue
+            val prev = existingByDeviceId[q.deviceId]
+            out[q.deviceId] =
+                GroupMemberRecord(
+                    groupId = groupId,
+                    deviceId = q.deviceId,
+                    legacyAppInstanceId = prev?.legacyAppInstanceId,
+                    migratedToV4 = prev?.migratedToV4 ?: false,
+                    displayName = prev?.displayName ?: q.deviceId,
+                    noteName = prev?.noteName,
+                    platform = prev?.platform ?: "Unknown",
+                    role = prev?.role ?: GroupMemberRecord.ROLE_MEMBER,
+                    state = GroupMemberRecord.STATE_QUARANTINED,
+                    signPublicKey = prev?.signPublicKey ?: ByteArray(0),
+                    kxPublicKey = prev?.kxPublicKey ?: ByteArray(0),
+                    machineHint = prev?.machineHint,
+                    addEventId = q.addEventId,
+                    endorsementsJson = "[]",
+                    allowSend = false,
+                    allowReceive = false,
+                    updatedAt = now,
+                )
+        }
+        for (r in compiled.revokedMembers) {
+            if (r.deviceId in out) continue
+            val prev = existingByDeviceId[r.deviceId]
+            out[r.deviceId] =
+                GroupMemberRecord(
+                    groupId = groupId,
+                    deviceId = r.deviceId,
+                    legacyAppInstanceId = prev?.legacyAppInstanceId,
+                    migratedToV4 = prev?.migratedToV4 ?: false,
+                    displayName = prev?.displayName ?: r.deviceId,
+                    noteName = prev?.noteName,
+                    platform = prev?.platform ?: "Unknown",
+                    role = prev?.role ?: GroupMemberRecord.ROLE_MEMBER,
+                    state = GroupMemberRecord.STATE_REVOKED,
+                    signPublicKey = prev?.signPublicKey ?: ByteArray(0),
+                    kxPublicKey = prev?.kxPublicKey ?: ByteArray(0),
+                    machineHint = prev?.machineHint,
+                    addEventId = r.revokeEventId,
+                    endorsementsJson = "[]",
+                    allowSend = false,
+                    allowReceive = false,
+                    updatedAt = now,
+                )
+        }
+        return out.values.toList()
+    }
+
+    private suspend fun publishSnapshotLocked(group: SyncGroupRecord): SyncGroupStatusSnapshot {
+        val members = syncGroupDao.getMembersByGroupId(group.groupId)
+        val localRole =
+            members.firstOrNull { it.deviceId == group.localDeviceId }?.role
+                ?: GroupMemberRecord.ROLE_ADMIN
+        val headHashes =
+            runCatching { json.decodeFromString<List<String>>(group.headHashesJson) }.getOrDefault(emptyList())
+        val conflictInfo =
+            runCatching {
+                val obj = json.parseToJsonElement(group.compiledRosterJson).jsonObject
+                obj["conflictDetail"]
+                    ?.takeIf { it !is JsonNull }
+                    ?.jsonObject
+                    ?.let { cd ->
+                        SyncGroupConflictInfo(
+                            revokeAByBEventId = cd["eventBId"]!!.jsonPrimitive.content,
+                            revokeBByAEventId = cd["eventAId"]!!.jsonPrimitive.content,
+                            adminADeviceId = cd["actorA"]!!.jsonPrimitive.content,
+                            adminBDeviceId = cd["actorB"]!!.jsonPrimitive.content,
+                        )
+                    }
+            }.getOrNull()
+
+        val legacyPeers =
+            legacySyncRuntimeInfoDao
+                ?.getAllSyncRuntimeInfos()
+                ?.map { legacy ->
+                    val migrated = syncGroupDao.isLegacyAppInstanceMigratedToV4(legacy.appInstanceId)
+                    LegacyBridgePeerView(
+                        appInstanceId = legacy.appInstanceId,
+                        deviceName = legacy.getDeviceDisplayName(),
+                        platform = legacy.platform.name,
+                        migratedToV4 = migrated,
+                        supportsV4Upgrade = !migrated,
+                        endpoint =
+                            legacy.connectHostAddress?.takeIf { it.isNotBlank() && legacy.port > 0 }?.let {
+                                "$it:${legacy.port}"
+                            },
+                    )
+                }.orEmpty()
+
+        val snapshot =
+            SyncGroupStatusSnapshot(
+                groupId = group.groupId,
+                groupName = group.groupName,
+                localDeviceId = group.localDeviceId,
+                localRole = localRole,
+                compileStatus = group.compileStatus,
+                epoch = group.epoch,
+                activeKeyEpoch = group.activeKeyEpoch,
+                activeKeyEventId = group.activeKeyEventId,
+                headHashes = headHashes,
+                members = members,
+                activeChannels = activeChannelsMap.toMap(),
+                conflict = conflictInfo,
+                legacyPeers = legacyPeers,
+            )
+        _status.value = snapshot
+        return snapshot
+    }
+
+    private fun extractValidKeyEventIdsFromCompiledJson(compiledJson: String): Set<String> =
+        runCatching {
+            val obj = json.parseToJsonElement(compiledJson).jsonObject
+            obj["validKeyRotations"]
+                ?.jsonArray
+                ?.mapNotNull { it.jsonObject["keyEventId"]?.jsonPrimitive?.contentOrNull }
+                ?.toSet()
+                .orEmpty()
+        }.getOrDefault(emptySet())
+
+    private fun computeNextHeight(
+        parents: List<String>,
+        existingEvents: List<JsonObject>,
+        fallbackEpoch: Long,
+    ): Long {
+        if (parents.isEmpty()) return 1L
+        val heightById =
+            existingEvents.associate {
+                it["eventId"]!!.jsonPrimitive.content to it["height"]!!.jsonPrimitive.long
+            }
+        val maxParentHeight = parents.maxOfOrNull { heightById[it] ?: fallbackEpoch } ?: fallbackEpoch
+        return maxParentHeight + 1L
+    }
+
+    private fun collectDescendantsIncludingRoot(
+        rootEventId: String,
+        events: List<JsonObject>,
+    ): Set<String> {
+        val childrenByParent = HashMap<String, MutableList<String>>()
+        for (ev in events) {
+            val id = ev["eventId"]!!.jsonPrimitive.content
+            val parents = ev["parentEventIds"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+            for (p in parents) {
+                childrenByParent.getOrPut(p) { mutableListOf() }.add(id)
+            }
+        }
+        val visited = LinkedHashSet<String>()
+        val queue = ArrayDeque<String>()
+        visited.add(rootEventId)
+        queue.addLast(rootEventId)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (child in childrenByParent[cur].orEmpty()) {
+                if (visited.add(child)) {
+                    queue.addLast(child)
+                }
+            }
+        }
+        return visited
+    }
+
+    private data class ParsedMember(
+        val deviceId: String,
+        val displayName: String,
+        val platform: String,
+        val role: String,
+        val signPublicKey: ByteArray,
+        val kxPublicKey: ByteArray,
+        val machineHint: String?,
+        val addEventId: String,
+        val addedBy: String,
+        val endorsements: List<JsonObject>,
+    )
+
+    private data class ParsedQuarantined(
+        val deviceId: String,
+        val addEventId: String,
+        val addedBy: String,
+        val reason: String,
+    )
+
+    private data class ParsedRevoked(
+        val deviceId: String,
+        val revokeEventId: String,
+        val revokedBy: String,
+        val reason: String,
+    )
+
+    private data class ParsedConflict(
+        val eventAId: String,
+        val actorA: String,
+        val targetA: String,
+        val eventBId: String,
+        val actorB: String,
+        val targetB: String,
+    )
+
+    private data class ParsedKeyRotation(
+        val keyEpoch: Long,
+        val keyEventId: String,
+        val actorDeviceId: String,
+        val height: Long,
+        val parentEventIds: List<String>,
+        val wrappedGskByDevice: Map<String, JsonObject>,
+    )
+
+    private data class ParsedCompiledRoster(
+        val rawJson: JsonObject,
+        val groupId: String,
+        val groupName: String,
+        val genesisEventId: String?,
+        val compileStatus: String,
+        val epoch: Long,
+        val activeKeyEpoch: Long,
+        val activeKeyEventId: String,
+        val headHashes: List<String>,
+        val rawMembersArray: JsonArray,
+        val activeMembers: List<ParsedMember>,
+        val quarantinedMembers: List<ParsedQuarantined>,
+        val revokedMembers: List<ParsedRevoked>,
+        val conflictDetail: ParsedConflict?,
+        val validKeyRotations: List<ParsedKeyRotation>,
+        val needsConvergenceRotation: Boolean,
+    ) {
+        val validKeyEventIds: Set<String> = validKeyRotations.map { it.keyEventId }.toSet()
+    }
+
+    private fun parseCompiledRoster(obj: JsonObject): ParsedCompiledRoster {
+        val rawMembers = obj["members"]?.jsonArray ?: JsonArray(emptyList())
+        val activeMembers =
+            rawMembers.map { elem ->
+                val m = elem.jsonObject
+                ParsedMember(
+                    deviceId = m["deviceId"]!!.jsonPrimitive.content,
+                    displayName = m["displayName"]!!.jsonPrimitive.content,
+                    platform = m["platform"]!!.jsonPrimitive.content,
+                    role = m["role"]!!.jsonPrimitive.content,
+                    signPublicKey = m["signPublicKey"]!!.jsonArray.toByteArrayFromUnsigned(),
+                    kxPublicKey = m["kxPublicKey"]!!.jsonArray.toByteArrayFromUnsigned(),
+                    machineHint = m["machineHint"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull,
+                    addEventId = m["addEventId"]!!.jsonPrimitive.content,
+                    addedBy = m["addedBy"]!!.jsonPrimitive.content,
+                    endorsements = m["endorsements"]?.jsonArray?.map { it.jsonObject }.orEmpty(),
+                )
+            }
+        val quarantined =
+            obj["quarantined"]?.jsonArray.orEmpty().map { elem ->
+                val q = elem.jsonObject
+                ParsedQuarantined(
+                    deviceId = q["deviceId"]!!.jsonPrimitive.content,
+                    addEventId = q["addEventId"]!!.jsonPrimitive.content,
+                    addedBy = q["addedBy"]!!.jsonPrimitive.content,
+                    reason = q["reason"]!!.jsonPrimitive.content,
+                )
+            }
+        val revoked =
+            obj["revoked"]?.jsonArray.orEmpty().map { elem ->
+                val r = elem.jsonObject
+                ParsedRevoked(
+                    deviceId = r["deviceId"]!!.jsonPrimitive.content,
+                    revokeEventId = r["revokeEventId"]!!.jsonPrimitive.content,
+                    revokedBy = r["revokedBy"]!!.jsonPrimitive.content,
+                    reason = r["reason"]!!.jsonPrimitive.content,
+                )
+            }
+        val conflict =
+            obj["conflictDetail"]?.takeIf { it !is JsonNull }?.jsonObject?.let { cd ->
+                ParsedConflict(
+                    eventAId = cd["eventAId"]!!.jsonPrimitive.content,
+                    actorA = cd["actorA"]!!.jsonPrimitive.content,
+                    targetA = cd["targetA"]!!.jsonPrimitive.content,
+                    eventBId = cd["eventBId"]!!.jsonPrimitive.content,
+                    actorB = cd["actorB"]!!.jsonPrimitive.content,
+                    targetB = cd["targetB"]!!.jsonPrimitive.content,
+                )
+            }
+        val validRotations =
+            obj["validKeyRotations"]?.jsonArray.orEmpty().map { elem ->
+                val kr = elem.jsonObject
+                val wrappedMap =
+                    kr["wrappedGskByDevice"]
+                        ?.jsonObject
+                        ?.mapValues { (_, v) -> v.jsonObject }
+                        .orEmpty()
+                ParsedKeyRotation(
+                    keyEpoch = kr["keyEpoch"]!!.jsonPrimitive.long,
+                    keyEventId = kr["keyEventId"]!!.jsonPrimitive.content,
+                    actorDeviceId = kr["actorDeviceId"]!!.jsonPrimitive.content,
+                    height = kr["height"]!!.jsonPrimitive.long,
+                    parentEventIds = kr["parentEventIds"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                    wrappedGskByDevice = wrappedMap,
+                )
+            }
+
+        return ParsedCompiledRoster(
+            rawJson = obj,
+            groupId = obj["groupId"]!!.jsonPrimitive.content,
+            groupName = obj["groupName"]!!.jsonPrimitive.content,
+            genesisEventId = obj["genesisEventId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull,
+            compileStatus = obj["compileStatus"]!!.jsonPrimitive.content,
+            epoch = obj["epoch"]!!.jsonPrimitive.longOrNull ?: 1L,
+            activeKeyEpoch = obj["activeKeyEpoch"]!!.jsonPrimitive.long,
+            activeKeyEventId = obj["activeKeyEventId"]!!.jsonPrimitive.content,
+            headHashes = obj["headHashes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+            rawMembersArray = rawMembers,
+            activeMembers = activeMembers,
+            quarantinedMembers = quarantined,
+            revokedMembers = revoked,
+            conflictDetail = conflict,
+            validKeyRotations = validRotations,
+            needsConvergenceRotation = obj["needsConvergenceRotation"]?.jsonPrimitive?.content == "true",
+        )
+    }
+
+    companion object {
+        private const val LOCAL_V4_IDENTITY_STORAGE_KEY = "__syncgroup_v4_local_identity__"
+
+        internal fun ByteArray.toUnsignedJsonArray(): JsonArray =
+            buildJsonArray {
+                for (b in this@toUnsignedJsonArray) {
+                    add(JsonPrimitive(b.toInt() and 0xFF))
+                }
+            }
+
+        internal fun JsonArray.toByteArrayFromUnsigned(): ByteArray =
+            ByteArray(size) { i ->
+                (this[i].jsonPrimitive.int and 0xFF).toByte()
+            }
+    }
+}
