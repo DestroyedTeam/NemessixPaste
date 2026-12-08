@@ -1,8 +1,11 @@
 package com.destroyedteam.nemessixpaste.core.nativecore
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.io.File
 import java.util.Base64
 import kotlin.test.Test
@@ -207,6 +210,44 @@ class NemessixCoreSyncM1ASmokeTest {
         assertEquals(
             inviteExpected["redactedUri"]!!.jsonPrimitive.content,
             NemessixCoreBridge.syncRedactInviteUris(uri).getOrThrow(),
+        )
+
+        // Verify positive roster_dag_canonical compilation bit-for-bit across JVM JNA (M1A-CG-14)
+        val rosterVec = root["roster_dag_canonical"]!!.jsonObject
+        val rosterEvents = rosterVec["events"]!!.jsonArray
+        val rosterExpected = rosterVec["expected"]!!.jsonObject
+        val compileReq = """{"events":$rosterEvents}"""
+        val compileRespRaw = NemessixCoreBridge.syncCompileRosterRawJson(compileReq).getOrThrow()
+        val compileEnvelope = Json.parseToJsonElement(compileRespRaw).jsonObject
+        assertTrue(
+            compileEnvelope["ok"]!!.jsonPrimitive.boolean,
+            "roster_dag_canonical compilation must succeed: $compileRespRaw",
+        )
+        val compiled = compileEnvelope["data"]!!.jsonObject
+        assertEquals("CONVERGED", compiled["compileStatus"]!!.jsonPrimitive.content)
+        assertEquals(
+            rosterExpected["compiledStateHash"]!!.jsonPrimitive.content,
+            compiled["compiledStateHash"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            rosterExpected["activeKeyEpoch"]!!.jsonPrimitive.long,
+            compiled["activeKeyEpoch"]!!.jsonPrimitive.long,
+        )
+        assertEquals(
+            rosterExpected["activeKeyEventId"]!!.jsonPrimitive.content,
+            compiled["activeKeyEventId"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            rosterExpected["headHashes"]!!.jsonArray.map { it.jsonPrimitive.content },
+            compiled["headHashes"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            rosterExpected["activeMemberIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            compiled["members"]!!.jsonArray.map { it.jsonObject["deviceId"]!!.jsonPrimitive.content },
+        )
+        assertEquals(
+            rosterExpected["revokedDeviceIds"]!!.jsonArray.map { it.jsonPrimitive.content },
+            compiled["revoked"]!!.jsonArray.map { it.jsonObject["deviceId"]!!.jsonPrimitive.content },
         )
     }
 }

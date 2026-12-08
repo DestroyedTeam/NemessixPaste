@@ -1,7 +1,8 @@
 #![cfg(feature = "sync-core")]
 
-//! Comprehensive Adversarial Property-Based Test Suite (`proptest`, >= 1000 cases)
-//! covering all 6 `G6-SG-16` security invariants from RFC-004 v2.1:
+//! Comprehensive Adversarial Property-Based Test Suite (`proptest`, 2,780 cases across 20
+//! proptests + 3 deterministic adversarial tests) covering all 6 `G6-SG-16` security invariants
+//! from RFC-004 v2.1 AND all M1A Crypto Gate R1 hardening invariants (`M1A-CG-01..14`):
 //!
 //! 1. Compromised ADMIN offline forged high-`height` branch + tampered `displayTimestampMs`
 //!    (Revocation Causal Cut + permutation & timestamp invariance).
@@ -17,21 +18,25 @@
 //!    stale `channelGeneration -> 409`, and `ephemeralJoinToken` 3-state anti-pre-consumption (`429`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use p256::elliptic_curve::PrimeField;
 use p256::{FieldBytes, Scalar};
 use proptest::prelude::*;
 
-use nemessix_core::canonical::sha256_bytes;
+use nemessix_core::canonical::{sha256_bytes, sha256_hex};
 use nemessix_core::crypto::aead::{
     derive_http_req_key, open_manifest_chunk, seal_http_stream_blocks, seal_manifest_chunk,
     unwrap_cek, verify_and_open_http_response, wrap_cek_with_nonce,
     wrap_gsk_for_recipient_with_ephemeral, AeadError, GskGraceCache, HttpBlockContext,
     HttpRequestMeta, HttpResponseEnvelope, HTTP_DIR_RESPONSE,
 };
-use nemessix_core::crypto::identity::{group_id_from_bytes, DeviceIdentity};
+use nemessix_core::crypto::identity::{
+    ed25519_verify, ed25519_verify_strict, group_id_from_bytes, DeviceIdentity, IdentityError,
+};
 use nemessix_core::crypto::noise_xx::{
     build_l1_prologue, sign_l1_identity_bind, verify_l1_identity_bind, L1HandshakeInitiator,
     L1HandshakeResponder, L1IdentityBind, NoiseError, NoiseXxHandshake, PeerRosterKey,
@@ -39,20 +44,35 @@ use nemessix_core::crypto::noise_xx::{
 use nemessix_core::crypto::spake2::{
     compute_token_commitment, decode_and_verify_invite, derive_spake2_w, encode_signed_invite,
     redact_invite_uris, EphemeralTokenStateMachine, HelloAckPayload, JoinIntent, JoinMode,
-    MemberRole, SignedInvite, Spake2Acceptor, Spake2Error, Spake2Initiator, TokenConsumeReason,
-    TokenError, TokenState, DEFAULT_APPROVAL_TIMEOUT_MS, INVITE_URI_PREFIX,
+    LivePairingSessionContext, MemberRole, SignedInvite, Spake2Acceptor, Spake2Error,
+    Spake2Initiator, TokenConsumeReason, TokenError, TokenState, DEFAULT_APPROVAL_TIMEOUT_MS,
+    INVITE_URI_PREFIX,
+};
+use nemessix_core::ffi::{
+    nemessix_core_free_string, nemessix_core_sync_advance_watermark,
+    nemessix_core_sync_classify_local_route, nemessix_core_sync_compile_roster,
+    nemessix_core_sync_compute_machine_hint, nemessix_core_sync_decode_verify_invite,
+    nemessix_core_sync_derive_device_id, nemessix_core_sync_encode_invite,
+    nemessix_core_sync_generate_identity, nemessix_core_sync_redact_invite_uris,
 };
 use nemessix_core::group::roster::{
-    build_and_sign_event, canonical_checkpoint_preimage, canonical_group_merge_preimage,
-    checkpoint_quorum_threshold, choose_merge_winner, compile_roster, compile_roster_with_context,
+    build_and_sign_event, canonical_checkpoint_preimage, canonical_event_sig_preimage,
+    canonical_group_merge_preimage, checkpoint_quorum_threshold, compile_roster,
+    compile_roster_with_context, compute_compiled_state_hash, compute_event_id,
     compute_roster_proof_hash, CheckpointSignature, CheckpointSpec, CompileStatus, EndorseSpec,
-    KeyRotationSpec, MergeDirection, MergeSpec, RevokeReason, RevokeSpec, RosterError, RosterOp,
+    KeyRotationSpec, MergeDirection, MergeSpec, MergeWinnerSelection, RevokeReason, RevokeSpec,
+    RosterError, RosterEvent, RosterOp, TrustedAnchorAdmin, ROSTER_SCHEMA_VERSION,
 };
 use nemessix_core::net::routing::{
-    ChannelError, ChannelGenerationArbiter, GenerationSlot, RouteTier, DRAIN_TIMEOUT_MS,
-    STALE_CHANNEL_GEN_CODE, STALE_CHANNEL_GEN_STATUS,
+    ChannelError, ChannelGenerationArbiter, DeviceClass, GenerationSlot, IncomingFrameKind,
+    RouteTier, DRAIN_TIMEOUT_MS, STALE_CHANNEL_GEN_CODE, STALE_CHANNEL_GEN_STATUS,
 };
-use nemessix_core::sync::dedup::{OriginWatermark, OriginWatermarkStore, WatermarkVerdict};
+use nemessix_core::sync::dedup::{
+    validate_hop_path, ContentManifest, DedupError, HopVerdict, ManifestFileEntry,
+    ManifestFileVerifier, OriginWatermark, OriginWatermarkStore, WatermarkVerdict,
+    MAX_MANIFEST_CHUNKS_PER_FILE, MAX_MANIFEST_CHUNK_SIZE, MAX_MANIFEST_FILES,
+    MAX_MANIFEST_TOTAL_CHUNKS, MAX_MANIFEST_TOTAL_SIZE,
+};
 
 // ============================================================================
 // Shared Deterministic Helpers
@@ -857,7 +877,7 @@ proptest! {
         let pin = format!("{pin_num:06}");
         let group_id = "npg_cat4spake2test000000000000";
 
-        let w = derive_spake2_w(pin.as_bytes(), &session_id, alice.device_id());
+        let w = derive_spake2_w(pin.as_bytes(), &session_id, alice.device_id()).unwrap();
         let x = nonzero_p256_scalar(x_seed);
         let y = nonzero_p256_scalar(y_seed);
 
@@ -975,11 +995,29 @@ proptest! {
             member_acceptance_sig: Vec::new(),
         };
         ji.sign(bob.sign_secret()).unwrap();
-        prop_assert!(ji.verify().is_ok());
+        prop_assert!(ji.verify_historical_signature_only().is_ok());
+        let live_ctx = LivePairingSessionContext {
+            expected_group_id: group_id,
+            expected_inviter_device_id: alice.device_id(),
+            expected_inviter_sign_pub: alice.sign_public(),
+            expected_session_id: &session_id,
+            expected_nonce_a: &nonce_a,
+            expected_nonce_b: &nonce_b,
+            expected_spake_transcript_hash: keys_b.spake_transcript_hash(),
+            now_ms: 1_899_999_999_999,
+        };
+        prop_assert!(ji.verify_against_session(&live_ctx).is_ok());
 
         let mut bad_ji = ji.clone();
         bad_ji.spake_transcript_hash[flip_idx_32] ^= flip_mask;
-        prop_assert_eq!(bad_ji.verify().unwrap_err(), Spake2Error::SignatureVerificationFailed);
+        prop_assert_eq!(
+            bad_ji.verify_historical_signature_only().unwrap_err(),
+            Spake2Error::SignatureVerificationFailed
+        );
+        prop_assert_eq!(
+            bad_ji.verify_against_session(&live_ctx).unwrap_err(),
+            Spake2Error::SignatureVerificationFailed
+        );
     }
 }
 
@@ -1146,6 +1184,8 @@ proptest! {
             gid,
             cp_height,
             &pre.compiled_state_hash,
+            pre.active_key_epoch,
+            &pre.active_key_event_id,
             &pre.head_hashes,
             &pre.members,
             &[],
@@ -1171,6 +1211,8 @@ proptest! {
             RosterOp::Checkpoint {
                 checkpoint_spec: CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: valid_sigs.clone(),
                     snapshot_active_members: pre.members.clone(),
@@ -1191,6 +1233,8 @@ proptest! {
                 let sig0 = admins[0].sign(&preimage).to_vec();
                 CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: (0..required_quorum)
                         .map(|_| CheckpointSignature {
@@ -1211,6 +1255,8 @@ proptest! {
                 };
                 CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: sigs,
                     snapshot_active_members: pre.members.clone(),
@@ -1225,6 +1271,8 @@ proptest! {
                     gid,
                     cp_height,
                     &bad_hash,
+                    pre.active_key_epoch,
+                    &pre.active_key_event_id,
                     &pre.head_hashes,
                     &pre.members,
                     &[],
@@ -1240,6 +1288,8 @@ proptest! {
                     .collect();
                 CheckpointSpec {
                     compiled_state_hash: bad_hash,
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: bad_sigs,
                     snapshot_active_members: pre.members.clone(),
@@ -1250,6 +1300,8 @@ proptest! {
                 // Insufficient quorum (required_quorum - 1 distinct admins)
                 CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: valid_sigs[..required_quorum - 1].to_vec(),
                     snapshot_active_members: pre.members.clone(),
@@ -1262,6 +1314,8 @@ proptest! {
                 sigs[0].signature[flip_idx] ^= flip_mask;
                 CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: sigs,
                     snapshot_active_members: pre.members.clone(),
@@ -1298,9 +1352,9 @@ proptest! {
     fn g6_cat5b_group_merge_forged_proof_resurrection_block_and_anti_sybil(
         revoked_count in 1usize..=3,
         attack_kind in 0u8..4,
-        sybil_count in 10usize..=100,
-        gen_a_bytes in any::<[u8; 16]>(),
-        gen_b_bytes in any::<[u8; 16]>(),
+        sybil_count in 2usize..=12,
+        sybil_group_seed in any::<[u8; 16]>(),
+        honest_group_seed in any::<[u8; 16]>(),
     ) {
         let w_admin = identity_from_u8(70);
         let l_admin = identity_from_u8(71);
@@ -1403,6 +1457,9 @@ proptest! {
         let loser_compiled = compile_roster(&loser_events).unwrap();
         let proof_hash = compute_roster_proof_hash(&loser_events).unwrap();
         let all_revoked_ids: Vec<String> = loser_compiled.revoked.iter().map(|r| r.device_id.clone()).collect();
+        let explicit_sel = MergeWinnerSelection::ExplicitDualAdminChoice {
+            winner_group_id: gid_w.to_string(),
+        };
 
         // 1. Valid merge with complete loserRosterProof & revocation union passes
         let good_pre = canonical_group_merge_preimage(
@@ -1412,6 +1469,7 @@ proptest! {
             &loser_compiled.head_hashes,
             &loser_compiled.members,
             &all_revoked_ids,
+            &explicit_sel,
         )
         .unwrap();
         let w_kr2 = make_key_rotation_det(gid_w, 2, 2, std::slice::from_ref(&w1.event_id), &w_admin, &[&w_admin, &l_admin], &[0x44; 32], 4);
@@ -1432,6 +1490,8 @@ proptest! {
                     co_signer_sign_pub: *l_admin.sign_public(),
                     co_signature: l_admin.sign(&good_pre).to_vec(),
                     loser_roster_proof_hash: proof_hash.clone(),
+                    winner_roster_proof_hash: None,
+                    winner_selection: explicit_sel.clone(),
                     imported_members: loser_compiled.members.clone(),
                     imported_revoked_ids: all_revoked_ids.clone(),
                 },
@@ -1453,7 +1513,7 @@ proptest! {
         match attack_kind {
             0 => {
                 // Missing loserRosterProof map entry
-                let empty_proofs: HashMap<String, Vec<nemessix_core::group::roster::RosterEvent>> = HashMap::new();
+                let empty_proofs: HashMap<String, Vec<RosterEvent>> = HashMap::new();
                 prop_assert!(matches!(
                     compile_roster_with_context(&[w1.clone(), good_merge], &empty_proofs, None),
                     Err(RosterError::InvalidMergeProof(_))
@@ -1478,6 +1538,7 @@ proptest! {
                     &loser_compiled.head_hashes,
                     &loser_compiled.members,
                     &partial_revoked,
+                    &explicit_sel,
                 )
                 .unwrap();
                 let bad_merge = build_and_sign_event(
@@ -1497,6 +1558,8 @@ proptest! {
                             co_signer_sign_pub: *l_admin.sign_public(),
                             co_signature: l_admin.sign(&bad_pre).to_vec(),
                             loser_roster_proof_hash: proof_hash.clone(),
+                            winner_roster_proof_hash: None,
+                            winner_selection: explicit_sel.clone(),
                             imported_members: loser_compiled.members.clone(),
                             imported_revoked_ids: partial_revoked,
                         },
@@ -1524,6 +1587,7 @@ proptest! {
                     &loser_compiled.head_hashes,
                     &forged_members,
                     &all_revoked_ids,
+                    &explicit_sel,
                 )
                 .unwrap();
                 let bad_merge = build_and_sign_event(
@@ -1543,6 +1607,8 @@ proptest! {
                             co_signer_sign_pub: *l_admin.sign_public(),
                             co_signature: l_admin.sign(&bad_pre).to_vec(),
                             loser_roster_proof_hash: proof_hash.clone(),
+                            winner_roster_proof_hash: None,
+                            winner_selection: explicit_sel,
                             imported_members: forged_members,
                             imported_revoked_ids: all_revoked_ids,
                         },
@@ -1557,13 +1623,197 @@ proptest! {
             }
         }
 
-        // 3. Anti-Sybil non-interactive fallback: genesisEventId ASC ALWAYS wins regardless of Sybil count!
-        let _sybil_group_size = sybil_count;
-        let gen_a = hex::encode(gen_a_bytes);
-        let gen_b = hex::encode(gen_b_bytes);
-        let winner = choose_merge_winner("npg_small_honest", &gen_a, "npg_large_sybil", &gen_b, None).unwrap();
-        let expected = if gen_a <= gen_b { "npg_small_honest" } else { "npg_large_sybil" };
-        prop_assert_eq!(winner, expected);
+        // 3. Real Sybil multi-member group anti-Sybil enforcement in `compile_roster_with_context`:
+        // Construct two real signed groups, inflate the lexicographically-larger-genesis group with
+        // `sybil_count` (2..=12) signed ADD_MEMBERs, and prove NonInteractiveGenesisAsc strictly
+        // rejects the larger Sybil group as winner while accepting the smaller honest group!
+        let seed_a = honest_group_seed;
+        let mut seed_b = sybil_group_seed;
+        if seed_a == seed_b {
+            seed_b[0] ^= 0x01;
+        }
+        let gid_a = group_id_from_bytes(&seed_a);
+        let gid_b = group_id_from_bytes(&seed_b);
+        let adm_a = identity_from_u8(90);
+        let adm_b = identity_from_u8(91);
+
+        let kr_a = make_key_rotation_det(&gid_a, 1, 1, &[], &adm_a, &[&adm_a], &[0x51; 32], 51);
+        let gen_a = build_and_sign_event(
+            &gid_a,
+            1,
+            vec![],
+            adm_a.device_id(),
+            adm_a.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "GroupA".into(),
+                creator_display_name: "A".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *adm_a.sign_public(),
+                creator_kx_pub: *adm_a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr_a,
+            },
+        )
+        .unwrap();
+        let kr_b = make_key_rotation_det(&gid_b, 1, 1, &[], &adm_b, &[&adm_b], &[0x52; 32], 52);
+        let gen_b = build_and_sign_event(
+            &gid_b,
+            1,
+            vec![],
+            adm_b.device_id(),
+            adm_b.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "GroupB".into(),
+                creator_display_name: "B".into(),
+                creator_platform: "LINUX".into(),
+                creator_sign_pub: *adm_b.sign_public(),
+                creator_kx_pub: *adm_b.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr_b,
+            },
+        )
+        .unwrap();
+
+        // Assign honest_small = smaller genesisEventId, sybil_large = larger genesisEventId
+        let (honest_gid, honest_adm, honest_gen, sybil_gid, sybil_adm, sybil_gen) =
+            if gen_a.event_id < gen_b.event_id {
+                (gid_a, adm_a, gen_a, gid_b, adm_b, gen_b)
+            } else {
+                (gid_b, adm_b, gen_b, gid_a, adm_a, gen_a)
+            };
+
+        // Inflate sybil_large with `sybil_count` real signed ADD_MEMBER devices
+        let mut sybil_events = vec![sybil_gen.clone()];
+        let mut sybil_prev = sybil_gen.event_id.clone();
+        for idx in 0..sybil_count {
+            let sybil_dev = identity_from_u8(120 + idx as u8);
+            let height = (idx as u64) + 2;
+            let ji = make_signed_join_intent(
+                &sybil_gid,
+                &sybil_adm,
+                &sybil_dev,
+                MemberRole::Member,
+                vec![sybil_prev.clone()],
+                &format!("Sybil{idx}"),
+                120 + idx as u8,
+            );
+            let ev = build_and_sign_event(
+                &sybil_gid,
+                height,
+                vec![sybil_prev.clone()],
+                sybil_adm.device_id(),
+                sybil_adm.sign_secret(),
+                100 + height,
+                RosterOp::AddMember {
+                    join_intent: ji,
+                    computed_machine_hint: None,
+                    key_rotation: None,
+                },
+            )
+            .unwrap();
+            sybil_prev = ev.event_id.clone();
+            sybil_events.push(ev);
+        }
+        let sybil_compiled = compile_roster(&sybil_events).unwrap();
+        prop_assert_eq!(sybil_compiled.members.len(), 1 + sybil_count);
+
+        let honest_events = vec![honest_gen.clone()];
+        let honest_compiled = compile_roster(&honest_events).unwrap();
+        prop_assert_eq!(honest_compiled.members.len(), 1);
+
+        let honest_proof_hash = compute_roster_proof_hash(&honest_events).unwrap();
+        let sybil_proof_hash = compute_roster_proof_hash(&sybil_events).unwrap();
+        let mut anti_sybil_proofs = HashMap::new();
+        anti_sybil_proofs.insert(honest_proof_hash.clone(), honest_events.clone());
+        anti_sybil_proofs.insert(sybil_proof_hash.clone(), sybil_events.clone());
+
+        // 3a. Larger Sybil group attempting to absorb smaller honest group under NonInteractiveGenesisAsc MUST FAIL!
+        let sybil_pre = canonical_group_merge_preimage(
+            &sybil_gid,
+            &honest_gid,
+            &sybil_compiled.head_hashes,
+            &honest_compiled.head_hashes,
+            &honest_compiled.members,
+            &[],
+            &MergeWinnerSelection::NonInteractiveGenesisAsc,
+        )
+        .unwrap();
+        let sybil_takeover = build_and_sign_event(
+            &sybil_gid,
+            (sybil_count as u64) + 2,
+            sybil_compiled.head_hashes.clone(),
+            sybil_adm.device_id(),
+            sybil_adm.sign_secret(),
+            500,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::AbsorbLoser,
+                    peer_group_id: honest_gid.clone(),
+                    peer_genesis_hash: honest_gen.event_id.clone(),
+                    peer_head_hashes: honest_compiled.head_hashes.clone(),
+                    co_signer_device_id: honest_adm.device_id().to_string(),
+                    co_signer_sign_pub: *honest_adm.sign_public(),
+                    co_signature: honest_adm.sign(&sybil_pre).to_vec(),
+                    loser_roster_proof_hash: honest_proof_hash,
+                    winner_roster_proof_hash: None,
+                    winner_selection: MergeWinnerSelection::NonInteractiveGenesisAsc,
+                    imported_members: honest_compiled.members.clone(),
+                    imported_revoked_ids: vec![],
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        let mut sybil_attempt_dag = sybil_events;
+        sybil_attempt_dag.push(sybil_takeover);
+        prop_assert!(matches!(
+            compile_roster_with_context(&sybil_attempt_dag, &anti_sybil_proofs, None),
+            Err(RosterError::InvalidMergeProof(_))
+        ));
+
+        // 3b. Smaller honest group (smaller genesisEventId) absorbing larger Sybil group under NonInteractiveGenesisAsc SUCCEEDS!
+        let honest_pre = canonical_group_merge_preimage(
+            &honest_gid,
+            &sybil_gid,
+            &honest_compiled.head_hashes,
+            &sybil_compiled.head_hashes,
+            &sybil_compiled.members,
+            &[],
+            &MergeWinnerSelection::NonInteractiveGenesisAsc,
+        )
+        .unwrap();
+        let honest_absorb = build_and_sign_event(
+            &honest_gid,
+            2,
+            honest_compiled.head_hashes.clone(),
+            honest_adm.device_id(),
+            honest_adm.sign_secret(),
+            501,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::AbsorbLoser,
+                    peer_group_id: sybil_gid,
+                    peer_genesis_hash: sybil_gen.event_id,
+                    peer_head_hashes: sybil_compiled.head_hashes.clone(),
+                    co_signer_device_id: sybil_adm.device_id().to_string(),
+                    co_signer_sign_pub: *sybil_adm.sign_public(),
+                    co_signature: sybil_adm.sign(&honest_pre).to_vec(),
+                    loser_roster_proof_hash: sybil_proof_hash,
+                    winner_roster_proof_hash: None,
+                    winner_selection: MergeWinnerSelection::NonInteractiveGenesisAsc,
+                    imported_members: sybil_compiled.members.clone(),
+                    imported_revoked_ids: vec![],
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        let merged_honest =
+            compile_roster_with_context(&[honest_gen, honest_absorb], &anti_sybil_proofs, None)
+                .unwrap();
+        prop_assert_eq!(merged_honest.members.len(), 2 + sybil_count);
     }
 }
 
@@ -1660,6 +1910,10 @@ proptest! {
     ) {
         let mut now = start_time;
         let mut arbiter = ChannelGenerationArbiter::with_initial_primary(
+            "npd_local_owner",
+            DeviceClass::Extension,
+            "npd_remote_peer",
+            DeviceClass::Desktop,
             1,
             RouteTier::Tier2,
             "10.0.0.1:49321",
@@ -1670,15 +1924,27 @@ proptest! {
         let mut prev_primary_gen = 1u64;
         for step in 0..promotions {
             now = now.saturating_add(step_ms);
-            let cand_gen = arbiter.allocate_next_generation();
+            let cand_gen = arbiter.allocate_next_generation().unwrap();
             let tier = if step % 2 == 0 { RouteTier::Tier1B } else { RouteTier::Tier1A };
             let ep = format!("192.168.1.{}:49321", (step % 200) + 10);
 
             arbiter.stage_candidate(cand_gen, tier, &ep, now).unwrap();
             prop_assert_eq!(
-                arbiter.validate_incoming_generation(cand_gen, false, now).unwrap(),
+                arbiter
+                    .validate_incoming_generation(cand_gen, IncomingFrameKind::HandshakeOrControl, now)
+                    .unwrap(),
                 GenerationSlot::Candidate
             );
+            // Unpromoted candidate MUST reject Data frames!
+            prop_assert_eq!(
+                arbiter
+                    .validate_incoming_generation(cand_gen, IncomingFrameKind::Data, now)
+                    .unwrap_err(),
+                ChannelError::CandidateNotPromoted {
+                    candidate_gen: cand_gen,
+                }
+            );
+            arbiter.mark_candidate_authenticated(cand_gen).unwrap();
 
             let outcome = arbiter
                 .promote_candidate_with_in_flight(cand_gen, prev_primary_gen, tier, &ep, in_flight, now)
@@ -1687,18 +1953,28 @@ proptest! {
             let draining = outcome.draining.unwrap();
             prop_assert_eq!(draining.generation, prev_primary_gen);
 
-            // Primary slot accepts normal frames
+            // Primary slot accepts normal Data frames
             prop_assert_eq!(
-                arbiter.validate_incoming_generation(cand_gen, false, now).unwrap(),
+                arbiter
+                    .validate_incoming_generation(cand_gen, IncomingFrameKind::Data, now)
+                    .unwrap(),
                 GenerationSlot::Primary
             );
-            // Draining slot accepts in-flight responses within DRAIN_TIMEOUT_MS, rejects new requests with 409!
+            // Draining slot accepts in-flight responses within DRAIN_TIMEOUT_MS, rejects Data frames with 409!
             prop_assert_eq!(
-                arbiter.validate_incoming_generation(prev_primary_gen, true, now + DRAIN_TIMEOUT_MS).unwrap(),
+                arbiter
+                    .validate_incoming_generation(
+                        prev_primary_gen,
+                        IncomingFrameKind::InFlightResponse,
+                        now + DRAIN_TIMEOUT_MS,
+                    )
+                    .unwrap(),
                 GenerationSlot::DrainingResponse
             );
             prop_assert_eq!(
-                arbiter.validate_incoming_generation(prev_primary_gen, false, now).unwrap_err(),
+                arbiter
+                    .validate_incoming_generation(prev_primary_gen, IncomingFrameKind::Data, now)
+                    .unwrap_err(),
                 ChannelError::StaleChannelGeneration {
                     status_code: STALE_CHANNEL_GEN_STATUS,
                     code: STALE_CHANNEL_GEN_CODE,
@@ -1708,7 +1984,13 @@ proptest! {
             );
             // Past DRAIN_TIMEOUT_MS, even in-flight responses on draining gen return 409!
             prop_assert_eq!(
-                arbiter.validate_incoming_generation(prev_primary_gen, true, now + DRAIN_TIMEOUT_MS + 1).unwrap_err(),
+                arbiter
+                    .validate_incoming_generation(
+                        prev_primary_gen,
+                        IncomingFrameKind::InFlightResponse,
+                        now + DRAIN_TIMEOUT_MS + 1,
+                    )
+                    .unwrap_err(),
                 ChannelError::StaleChannelGeneration {
                     status_code: STALE_CHANNEL_GEN_STATUS,
                     code: STALE_CHANNEL_GEN_CODE,
@@ -1716,11 +1998,13 @@ proptest! {
                     current_primary_gen: cand_gen,
                 }
             );
-            // Any strictly older generation (< prev_primary_gen) ALWAYS returns 409 L1_STALE_CHANNEL_GEN!
+            // Any strictly older generation (< prev_primary_gen) ALWAYS rejects Data frames with 409 L1_STALE_CHANNEL_GEN!
             if prev_primary_gen > 1 {
                 let stale = prev_primary_gen - 1;
                 prop_assert_eq!(
-                    arbiter.validate_incoming_generation(stale, true, now).unwrap_err(),
+                    arbiter
+                        .validate_incoming_generation(stale, IncomingFrameKind::Data, now)
+                        .unwrap_err(),
                     ChannelError::StaleChannelGeneration {
                         status_code: STALE_CHANNEL_GEN_STATUS,
                         code: STALE_CHANNEL_GEN_CODE,
@@ -1813,5 +2097,2409 @@ proptest! {
                 prop_assert_eq!(err, TokenError::InviteConsumed);
             }
         }
+    }
+}
+
+// ============================================================================
+// R1 Adversarial Suite (M1A-CG-01..14) — Closing ALL M1A-CG-10 Blind Spots
+// ============================================================================
+
+/// Helper for constructing raw manually-signed events bypassing `build_and_sign_event`'s
+/// automatic parent sorting/deduplication so malformed DAG inputs can be tested directly.
+#[allow(clippy::too_many_arguments)]
+fn build_raw_event_without_parent_normalization(
+    group_id: &str,
+    height: u64,
+    parent_event_ids: Vec<String>,
+    actor: &DeviceIdentity,
+    display_timestamp_ms: u64,
+    op: RosterOp,
+) -> RosterEvent {
+    let mut ev = RosterEvent {
+        schema_version: ROSTER_SCHEMA_VERSION,
+        event_id: String::new(),
+        group_id: group_id.to_string(),
+        height,
+        parent_event_ids,
+        actor_device_id: actor.device_id().to_string(),
+        display_timestamp_ms,
+        op,
+        actor_signature: Vec::new(),
+    };
+    ev.event_id = compute_event_id(&ev).expect("compute event id");
+    let preimage = canonical_event_sig_preimage(&ev.event_id).expect("sig preimage");
+    ev.actor_signature = actor.sign(&preimage).to_vec();
+    ev
+}
+
+// ----------------------------------------------------------------------------
+// R1-A (100 cases): GROUP_MERGE REDIRECT_TO_WINNER adversarial tests (M1A-CG-01)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn m1a_cg01_group_merge_redirect_to_winner_adversarial(
+        seed_a in any::<[u8; 16]>(),
+        mut seed_b in any::<[u8; 16]>(),
+        attack_kind in 0u8..7,
+        use_explicit_choice in any::<bool>(),
+    ) {
+        if seed_a == seed_b {
+            seed_b[0] ^= 0xFF;
+        }
+        let gid_a = group_id_from_bytes(&seed_a);
+        let gid_b = group_id_from_bytes(&seed_b);
+
+        let adm_a = identity_from_u8(140);
+        let adm_b = identity_from_u8(141);
+        let non_admin_w = identity_from_u8(142);
+        let revoked_l = identity_from_u8(143);
+
+        let kr_a = make_key_rotation_det(&gid_a, 1, 1, &[], &adm_a, &[&adm_a], &[0xA1; 32], 11);
+        let gen_a = build_and_sign_event(
+            &gid_a,
+            1,
+            vec![],
+            adm_a.device_id(),
+            adm_a.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "Alpha".into(),
+                creator_display_name: "AdmA".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *adm_a.sign_public(),
+                creator_kx_pub: *adm_a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr_a,
+            },
+        )
+        .unwrap();
+
+        let kr_b = make_key_rotation_det(&gid_b, 1, 1, &[], &adm_b, &[&adm_b], &[0xB1; 32], 12);
+        let gen_b = build_and_sign_event(
+            &gid_b,
+            1,
+            vec![],
+            adm_b.device_id(),
+            adm_b.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "Beta".into(),
+                creator_display_name: "AdmB".into(),
+                creator_platform: "WINDOWS".into(),
+                creator_sign_pub: *adm_b.sign_public(),
+                creator_kx_pub: *adm_b.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr_b,
+            },
+        )
+        .unwrap();
+
+        // Pick winner = smaller genesisEventId, loser = larger genesisEventId
+        let (w_gid, w_adm, w_gen, l_gid, l_adm, l_gen) = if gen_a.event_id < gen_b.event_id {
+            (gid_a, adm_a, gen_a, gid_b, adm_b, gen_b)
+        } else {
+            (gid_b, adm_b, gen_b, gid_a, adm_a, gen_a)
+        };
+
+        // Add a non-admin MEMBER to winner group (for non-admin co-signer attack)
+        let ji_non_adm = make_signed_join_intent(
+            &w_gid,
+            &w_adm,
+            &non_admin_w,
+            MemberRole::Member,
+            vec![w_gen.event_id.clone()],
+            "NonAdmW",
+            142,
+        );
+        let w_add_member = build_and_sign_event(
+            &w_gid,
+            2,
+            vec![w_gen.event_id.clone()],
+            w_adm.device_id(),
+            w_adm.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_non_adm,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        let winner_events = vec![w_gen.clone(), w_add_member];
+        let winner_compiled = compile_roster(&winner_events).unwrap();
+        let winner_proof_hash = compute_roster_proof_hash(&winner_events).unwrap();
+
+        // Add and revoke a member in loser group (for omitted importedRevokedIds attack)
+        let ji_rev = make_signed_join_intent(
+            &l_gid,
+            &l_adm,
+            &revoked_l,
+            MemberRole::Member,
+            vec![l_gen.event_id.clone()],
+            "RevL",
+            143,
+        );
+        let l_add = build_and_sign_event(
+            &l_gid,
+            2,
+            vec![l_gen.event_id.clone()],
+            l_adm.device_id(),
+            l_adm.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_rev,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        let l_kr2 = make_key_rotation_det(
+            &l_gid,
+            2,
+            3,
+            std::slice::from_ref(&l_add.event_id),
+            &l_adm,
+            &[&l_adm],
+            &[0xC2; 32],
+            22,
+        );
+        let l_rev = build_and_sign_event(
+            &l_gid,
+            3,
+            vec![l_add.event_id.clone()],
+            l_adm.device_id(),
+            l_adm.sign_secret(),
+            102,
+            RosterOp::RevokeMember {
+                revoke_spec: RevokeSpec {
+                    target_device_id: revoked_l.device_id().to_string(),
+                    reason: RevokeReason::Compromised,
+                    replacement_device_id: None,
+                },
+                key_rotation: l_kr2,
+            },
+        )
+        .unwrap();
+        let loser_base = vec![l_gen.clone(), l_add, l_rev];
+        let loser_compiled = compile_roster(&loser_base).unwrap();
+        let loser_proof_hash = compute_roster_proof_hash(&loser_base).unwrap();
+        let loser_revoked_ids: Vec<String> =
+            loser_compiled.revoked.iter().map(|r| r.device_id.clone()).collect();
+
+        let sel = if use_explicit_choice {
+            MergeWinnerSelection::ExplicitDualAdminChoice {
+                winner_group_id: w_gid.clone(),
+            }
+        } else {
+            MergeWinnerSelection::NonInteractiveGenesisAsc
+        };
+
+        let valid_pre = canonical_group_merge_preimage(
+            &w_gid,
+            &l_gid,
+            &winner_compiled.head_hashes,
+            &loser_compiled.head_hashes,
+            &loser_compiled.members,
+            &loser_revoked_ids,
+            &sel,
+        )
+        .unwrap();
+
+        let valid_redirect = build_and_sign_event(
+            &l_gid,
+            4,
+            loser_compiled.head_hashes.clone(),
+            l_adm.device_id(),
+            l_adm.sign_secret(),
+            200,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::RedirectToWinner,
+                    peer_group_id: w_gid.clone(),
+                    peer_genesis_hash: w_gen.event_id.clone(),
+                    peer_head_hashes: winner_compiled.head_hashes.clone(),
+                    co_signer_device_id: w_adm.device_id().to_string(),
+                    co_signer_sign_pub: *w_adm.sign_public(),
+                    co_signature: w_adm.sign(&valid_pre).to_vec(),
+                    loser_roster_proof_hash: loser_proof_hash.clone(),
+                    winner_roster_proof_hash: Some(winner_proof_hash.clone()),
+                    winner_selection: sel.clone(),
+                    imported_members: loser_compiled.members.clone(),
+                    imported_revoked_ids: loser_revoked_ids.clone(),
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        let mut proofs = HashMap::new();
+        proofs.insert(winner_proof_hash.clone(), winner_events.clone());
+        proofs.insert(loser_proof_hash.clone(), loser_base.clone());
+
+        // 1. Valid co-signed REDIRECT_TO_WINNER with verified winner proof SUCCEEDS!
+        let mut valid_dag = loser_base.clone();
+        valid_dag.push(valid_redirect.clone());
+        let ok = compile_roster_with_context(&valid_dag, &proofs, None).unwrap();
+        prop_assert_eq!(ok.compile_status, CompileStatus::Converged);
+
+        // 2. Adversarial REDIRECT_TO_WINNER cases MUST fail with InvalidMergeProof!
+        match attack_kind {
+            0 => {
+                // Missing winnerRosterProofHash (None)
+                let bad_ev = build_and_sign_event(
+                    &l_gid,
+                    4,
+                    loser_compiled.head_hashes.clone(),
+                    l_adm.device_id(),
+                    l_adm.sign_secret(),
+                    201,
+                    RosterOp::GroupMerge {
+                        merge_spec: MergeSpec {
+                            direction: MergeDirection::RedirectToWinner,
+                            peer_group_id: w_gid.clone(),
+                            peer_genesis_hash: w_gen.event_id.clone(),
+                            peer_head_hashes: winner_compiled.head_hashes.clone(),
+                            co_signer_device_id: w_adm.device_id().to_string(),
+                            co_signer_sign_pub: *w_adm.sign_public(),
+                            co_signature: w_adm.sign(&valid_pre).to_vec(),
+                            loser_roster_proof_hash: loser_proof_hash.clone(),
+                            winner_roster_proof_hash: None,
+                            winner_selection: sel,
+                            imported_members: loser_compiled.members.clone(),
+                            imported_revoked_ids: loser_revoked_ids,
+                        },
+                        key_rotation: None,
+                    },
+                )
+                .unwrap();
+                let mut dag = loser_base;
+                dag.push(bad_ev);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&dag, &proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            1 => {
+                // Empty string winnerRosterProofHash
+                let bad_ev = build_and_sign_event(
+                    &l_gid,
+                    4,
+                    loser_compiled.head_hashes.clone(),
+                    l_adm.device_id(),
+                    l_adm.sign_secret(),
+                    202,
+                    RosterOp::GroupMerge {
+                        merge_spec: MergeSpec {
+                            direction: MergeDirection::RedirectToWinner,
+                            peer_group_id: w_gid.clone(),
+                            peer_genesis_hash: w_gen.event_id.clone(),
+                            peer_head_hashes: winner_compiled.head_hashes.clone(),
+                            co_signer_device_id: w_adm.device_id().to_string(),
+                            co_signer_sign_pub: *w_adm.sign_public(),
+                            co_signature: w_adm.sign(&valid_pre).to_vec(),
+                            loser_roster_proof_hash: loser_proof_hash.clone(),
+                            winner_roster_proof_hash: Some(String::new()),
+                            winner_selection: sel,
+                            imported_members: loser_compiled.members.clone(),
+                            imported_revoked_ids: loser_revoked_ids,
+                        },
+                        key_rotation: None,
+                    },
+                )
+                .unwrap();
+                let mut dag = loser_base;
+                dag.push(bad_ev);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&dag, &proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            2 => {
+                // Winner proof missing from context map
+                let empty_proofs: HashMap<String, Vec<RosterEvent>> = HashMap::new();
+                prop_assert!(matches!(
+                    compile_roster_with_context(&valid_dag, &empty_proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            3 => {
+                // Corrupted winner proof (truncated winner DAG under winner_proof_hash key)
+                let mut corrupted = HashMap::new();
+                corrupted.insert(winner_proof_hash.clone(), vec![w_gen]);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&valid_dag, &corrupted, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            4 => {
+                // Non-admin MEMBER in winner group co-signs REDIRECT_TO_WINNER -> REJECTED!
+                let bad_ev = build_and_sign_event(
+                    &l_gid,
+                    4,
+                    loser_compiled.head_hashes.clone(),
+                    l_adm.device_id(),
+                    l_adm.sign_secret(),
+                    203,
+                    RosterOp::GroupMerge {
+                        merge_spec: MergeSpec {
+                            direction: MergeDirection::RedirectToWinner,
+                            peer_group_id: w_gid.clone(),
+                            peer_genesis_hash: w_gen.event_id.clone(),
+                            peer_head_hashes: winner_compiled.head_hashes.clone(),
+                            co_signer_device_id: non_admin_w.device_id().to_string(),
+                            co_signer_sign_pub: *non_admin_w.sign_public(),
+                            co_signature: non_admin_w.sign(&valid_pre).to_vec(),
+                            loser_roster_proof_hash: loser_proof_hash.clone(),
+                            winner_roster_proof_hash: Some(winner_proof_hash),
+                            winner_selection: sel,
+                            imported_members: loser_compiled.members.clone(),
+                            imported_revoked_ids: loser_revoked_ids,
+                        },
+                        key_rotation: None,
+                    },
+                )
+                .unwrap();
+                let mut dag = loser_base;
+                dag.push(bad_ev);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&dag, &proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            5 => {
+                // Conflicting NonInteractiveGenesisAsc winner rule:
+                // Winner (smaller genesis) tries to REDIRECT_TO_WINNER toward loser (larger genesis)
+                // under NonInteractiveGenesisAsc -> MUST be rejected!
+                let bad_pre = canonical_group_merge_preimage(
+                    &l_gid,
+                    &w_gid,
+                    &loser_compiled.head_hashes,
+                    &winner_compiled.head_hashes,
+                    &winner_compiled.members,
+                    &[],
+                    &MergeWinnerSelection::NonInteractiveGenesisAsc,
+                )
+                .unwrap();
+                let bad_ev = build_and_sign_event(
+                    &w_gid,
+                    3,
+                    winner_compiled.head_hashes.clone(),
+                    w_adm.device_id(),
+                    w_adm.sign_secret(),
+                    204,
+                    RosterOp::GroupMerge {
+                        merge_spec: MergeSpec {
+                            direction: MergeDirection::RedirectToWinner,
+                            peer_group_id: l_gid,
+                            peer_genesis_hash: l_gen.event_id,
+                            peer_head_hashes: loser_compiled.head_hashes.clone(),
+                            co_signer_device_id: l_adm.device_id().to_string(),
+                            co_signer_sign_pub: *l_adm.sign_public(),
+                            co_signature: l_adm.sign(&bad_pre).to_vec(),
+                            loser_roster_proof_hash: winner_proof_hash,
+                            winner_roster_proof_hash: Some(loser_proof_hash),
+                            winner_selection: MergeWinnerSelection::NonInteractiveGenesisAsc,
+                            imported_members: winner_compiled.members.clone(),
+                            imported_revoked_ids: vec![],
+                        },
+                        key_rotation: None,
+                    },
+                )
+                .unwrap();
+                let mut dag = winner_events;
+                dag.push(bad_ev);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&dag, &proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+            _ => {
+                // Omitted loser revoked member in importedRevokedIds on REDIRECT_TO_WINNER -> REJECTED!
+                let bad_pre = canonical_group_merge_preimage(
+                    &w_gid,
+                    &l_gid,
+                    &winner_compiled.head_hashes,
+                    &loser_compiled.head_hashes,
+                    &loser_compiled.members,
+                    &[],
+                    &sel,
+                )
+                .unwrap();
+                let bad_ev = build_and_sign_event(
+                    &l_gid,
+                    4,
+                    loser_compiled.head_hashes.clone(),
+                    l_adm.device_id(),
+                    l_adm.sign_secret(),
+                    205,
+                    RosterOp::GroupMerge {
+                        merge_spec: MergeSpec {
+                            direction: MergeDirection::RedirectToWinner,
+                            peer_group_id: w_gid,
+                            peer_genesis_hash: w_gen.event_id,
+                            peer_head_hashes: winner_compiled.head_hashes.clone(),
+                            co_signer_device_id: w_adm.device_id().to_string(),
+                            co_signer_sign_pub: *w_adm.sign_public(),
+                            co_signature: w_adm.sign(&bad_pre).to_vec(),
+                            loser_roster_proof_hash: loser_proof_hash,
+                            winner_roster_proof_hash: Some(winner_proof_hash),
+                            winner_selection: sel,
+                            imported_members: loser_compiled.members.clone(),
+                            imported_revoked_ids: vec![],
+                        },
+                        key_rotation: None,
+                    },
+                )
+                .unwrap();
+                let mut dag = loser_base;
+                dag.push(bad_ev);
+                prop_assert!(matches!(
+                    compile_roster_with_context(&dag, &proofs, None),
+                    Err(RosterError::InvalidMergeProof(_))
+                ));
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-B (100 cases): Malformed DAG & parent/delivery permutation invariance (M1A-CG-10)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn m1a_cg10_malformed_dag_and_permutation_invariance(
+        shuffle_seed_a in any::<u64>(),
+        shuffle_seed_b in any::<u64>(),
+        bad_height_mode in 0u8..4,
+        malformed_case in 0u8..6,
+    ) {
+        let g = identity_from_u8(150);
+        let a2 = identity_from_u8(151);
+        let m1 = identity_from_u8(152);
+        let m2 = identity_from_u8(153);
+        let gid = "npg_malformeddagtest0000000000";
+
+        let kr1 = make_key_rotation_det(gid, 1, 1, &[], &g, &[&g], &[0x11; 32], 1);
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            g.device_id(),
+            g.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "DagTest".into(),
+                creator_display_name: "G".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *g.sign_public(),
+                creator_kx_pub: *g.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr1,
+            },
+        )
+        .unwrap();
+
+        let ji_a2 = make_signed_join_intent(gid, &g, &a2, MemberRole::Admin, vec![e1.event_id.clone()], "A2", 151);
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            g.device_id(),
+            g.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_a2,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        // Two concurrent branches from e2 (diamond DAG)
+        let ji_m1 = make_signed_join_intent(gid, &g, &m1, MemberRole::Member, vec![e2.event_id.clone()], "M1", 152);
+        let e3a = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            g.device_id(),
+            g.sign_secret(),
+            102,
+            RosterOp::AddMember {
+                join_intent: ji_m1,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        let ji_m2 = make_signed_join_intent(gid, &a2, &m2, MemberRole::Member, vec![e2.event_id.clone()], "M2", 153);
+        let e3b = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            a2.device_id(),
+            a2.sign_secret(),
+            103,
+            RosterOp::AddMember {
+                join_intent: ji_m2,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        // 1. Parent-order invariance in build_and_sign_event & delivery-order permutation invariance
+        let parents_ab = vec![e3a.event_id.clone(), e3b.event_id.clone()];
+        let parents_ba = vec![e3b.event_id.clone(), e3a.event_id.clone()];
+        let kr_join_ab = make_key_rotation_det(gid, 2, 4, &parents_ab, &g, &[&g, &a2, &m1, &m2], &[0x44; 32], 44);
+        let kr_join_ba = make_key_rotation_det(gid, 2, 4, &parents_ba, &g, &[&g, &a2, &m1, &m2], &[0x44; 32], 44);
+        let e4_ab = build_and_sign_event(
+            gid,
+            4,
+            parents_ab,
+            g.device_id(),
+            g.sign_secret(),
+            104,
+            RosterOp::RotateKey { key_rotation: kr_join_ab },
+        )
+        .unwrap();
+        let e4_ba = build_and_sign_event(
+            gid,
+            4,
+            parents_ba,
+            g.device_id(),
+            g.sign_secret(),
+            104,
+            RosterOp::RotateKey { key_rotation: kr_join_ba },
+        )
+        .unwrap();
+        prop_assert_eq!(&e4_ab.event_id, &e4_ba.event_id);
+        prop_assert_eq!(&e4_ab.parent_event_ids, &e4_ba.parent_event_ids);
+
+        let diamond = vec![e1.clone(), e2.clone(), e3a.clone(), e3b.clone(), e4_ab];
+        let mut perm_a = diamond.clone();
+        let mut perm_b = diamond.clone();
+        deterministic_shuffle(&mut perm_a, shuffle_seed_a);
+        deterministic_shuffle(&mut perm_b, shuffle_seed_b);
+        let compiled_orig = compile_roster(&diamond).unwrap();
+        let compiled_a = compile_roster(&perm_a).unwrap();
+        let compiled_b = compile_roster(&perm_b).unwrap();
+        prop_assert_eq!(&compiled_a, &compiled_orig);
+        prop_assert_eq!(&compiled_b, &compiled_orig);
+
+        // 2. Malformed DAG cases MUST ALL be rejected!
+        match malformed_case {
+            0 => {
+                // Missing parent
+                let kr = make_key_rotation_det(gid, 2, 3, &["0".repeat(64)], &g, &[&g], &[0x55; 32], 5);
+                let orphan = build_and_sign_event(
+                    gid,
+                    3,
+                    vec!["0".repeat(64)],
+                    g.device_id(),
+                    g.sign_secret(),
+                    200,
+                    RosterOp::RotateKey { key_rotation: kr },
+                )
+                .unwrap();
+                let is_missing_parent = matches!(
+                    compile_roster(&[e1, e2, orphan]),
+                    Err(RosterError::MissingParent { .. })
+                );
+                prop_assert!(is_missing_parent);
+            }
+            1 => {
+                // Multiple GENESIS events
+                let kr_g2 = make_key_rotation_det(gid, 1, 1, &[], &a2, &[&a2], &[0x66; 32], 6);
+                let e1_dup = build_and_sign_event(
+                    gid,
+                    1,
+                    vec![],
+                    a2.device_id(),
+                    a2.sign_secret(),
+                    105,
+                    RosterOp::Genesis {
+                        group_name: "SecondGenesis".into(),
+                        creator_display_name: "A2".into(),
+                        creator_platform: "LINUX".into(),
+                        creator_sign_pub: *a2.sign_public(),
+                        creator_kx_pub: *a2.kx_public(),
+                        computed_machine_hint: None,
+                        key_rotation: kr_g2,
+                    },
+                )
+                .unwrap();
+                prop_assert_eq!(
+                    compile_roster(&[e1, e1_dup]).unwrap_err(),
+                    RosterError::MultipleGenesisEvents
+                );
+            }
+            2 => {
+                // Wrong height: off-by-1 (expected+1 or expected-1), 0, or 9999
+                let bad_h = match bad_height_mode {
+                    0 => 0u64,
+                    1 => 1u64, // expected 2 (off-by-1 low)
+                    2 => 3u64, // expected 2 (off-by-1 high)
+                    _ => 9999u64,
+                };
+                let kr = make_key_rotation_det(gid, 2, bad_h, std::slice::from_ref(&e1.event_id), &g, &[&g], &[0x77; 32], 7);
+                let bad_ev = build_and_sign_event(
+                    gid,
+                    bad_h,
+                    vec![e1.event_id.clone()],
+                    g.device_id(),
+                    g.sign_secret(),
+                    201,
+                    RosterOp::RotateKey { key_rotation: kr },
+                )
+                .unwrap();
+                let is_bad_height = matches!(
+                    compile_roster(&[e1, bad_ev]),
+                    Err(RosterError::InvalidHeight { expected: 2, actual, .. }) if actual == bad_h
+                );
+                prop_assert!(is_bad_height);
+            }
+            3 => {
+                // Unsorted parentEventIds
+                let mut descending = vec![e3a.event_id.clone(), e3b.event_id.clone()];
+                descending.sort();
+                descending.reverse();
+                let kr = make_key_rotation_det(gid, 2, 4, &descending, &g, &[&g, &a2, &m1, &m2], &[0x88; 32], 8);
+                let bad_ev = build_raw_event_without_parent_normalization(
+                    gid,
+                    4,
+                    descending,
+                    &g,
+                    202,
+                    RosterOp::RotateKey { key_rotation: kr },
+                );
+                prop_assert!(matches!(
+                    compile_roster(&[e1, e2, e3a, e3b, bad_ev]),
+                    Err(RosterError::UnsortedOrDuplicateParents(_))
+                ));
+            }
+            4 => {
+                // Duplicate parentEventIds
+                let dup_parents = vec![e2.event_id.clone(), e2.event_id.clone()];
+                let kr = make_key_rotation_det(gid, 2, 3, &dup_parents, &g, &[&g, &a2], &[0x89; 32], 9);
+                let bad_ev = build_raw_event_without_parent_normalization(
+                    gid,
+                    3,
+                    dup_parents,
+                    &g,
+                    203,
+                    RosterOp::RotateKey { key_rotation: kr },
+                );
+                prop_assert!(matches!(
+                    compile_roster(&[e1, e2, bad_ev]),
+                    Err(RosterError::UnsortedOrDuplicateParents(_))
+                ));
+            }
+            _ => {
+                // Self-parent attempt (tampered parent_event_ids to self) + u64::MAX height cycle overflow
+                let kr = make_key_rotation_det(gid, 2, 2, std::slice::from_ref(&e1.event_id), &g, &[&g], &[0x99; 32], 10);
+                let mut self_parent_ev = build_and_sign_event(
+                    gid,
+                    2,
+                    vec![e1.event_id.clone()],
+                    g.device_id(),
+                    g.sign_secret(),
+                    204,
+                    RosterOp::RotateKey { key_rotation: kr },
+                )
+                .unwrap();
+                self_parent_ev.parent_event_ids = vec![self_parent_ev.event_id.clone()];
+                let is_id_mismatch = matches!(
+                    compile_roster(&[e1.clone(), self_parent_ev]),
+                    Err(RosterError::EventIdMismatch { .. })
+                );
+                prop_assert!(is_id_mismatch);
+
+                // Pruned checkpoint root at u64::MAX height with a child -> checked_add(1) overflow -> CycleDetected
+                let pre = compile_roster(&[e1]).unwrap();
+                let cp_pre = canonical_checkpoint_preimage(
+                    gid,
+                    u64::MAX,
+                    &pre.compiled_state_hash,
+                    pre.active_key_epoch,
+                    &pre.active_key_event_id,
+                    &pre.head_hashes,
+                    &pre.members,
+                    &[],
+                )
+                .unwrap();
+                let max_h_cp = build_and_sign_event(
+                    gid,
+                    u64::MAX,
+                    pre.head_hashes.clone(),
+                    g.device_id(),
+                    g.sign_secret(),
+                    205,
+                    RosterOp::Checkpoint {
+                        checkpoint_spec: CheckpointSpec {
+                            compiled_state_hash: pre.compiled_state_hash,
+                            active_key_epoch: pre.active_key_epoch,
+                            active_key_event_id: pre.active_key_event_id,
+                            covered_head_hashes: pre.head_hashes,
+                            quorum_signatures: vec![CheckpointSignature {
+                                signer_device_id: g.device_id().to_string(),
+                                signature: g.sign(&cp_pre).to_vec(),
+                            }],
+                            snapshot_active_members: pre.members,
+                            snapshot_revoked_ids: vec![],
+                        },
+                    },
+                )
+                .unwrap();
+                let child_kr = make_key_rotation_det(gid, 2, 1, std::slice::from_ref(&max_h_cp.event_id), &g, &[&g], &[0xAA; 32], 11);
+                let child = build_and_sign_event(
+                    gid,
+                    1,
+                    vec![max_h_cp.event_id.clone()],
+                    g.device_id(),
+                    g.sign_secret(),
+                    206,
+                    RosterOp::RotateKey { key_rotation: child_kr },
+                )
+                .unwrap();
+                let anchors = [TrustedAnchorAdmin {
+                    device_id: g.device_id().to_string(),
+                    sign_public_key: *g.sign_public(),
+                }];
+                prop_assert_eq!(
+                    compile_roster_with_context(&[max_h_cp, child], &HashMap::new(), Some(&anchors))
+                        .unwrap_err(),
+                    RosterError::CycleDetected
+                );
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-C (120 cases): Timestamp-grinding consensus invariance (M1A-CG-04)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(120))]
+
+    #[test]
+    fn m1a_cg04_timestamp_grinding_consensus_invariance(
+        ts_a in any::<u64>(),
+        ts_b in any::<u64>(),
+        gsk_a in any::<[u8; 32]>(),
+        gsk_b in any::<[u8; 32]>(),
+    ) {
+        let a = identity_from_u8(160);
+        let b = identity_from_u8(161);
+        let gid = "npg_tsgrinding0000000000000000";
+
+        let kr1 = make_key_rotation_det(gid, 1, 1, &[], &a, &[&a], &[0x11; 32], 1);
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            a.device_id(),
+            a.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "TSGrind".into(),
+                creator_display_name: "A".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *a.sign_public(),
+                creator_kx_pub: *a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr1,
+            },
+        )
+        .unwrap();
+        let ji_b = make_signed_join_intent(gid, &a, &b, MemberRole::Admin, vec![e1.event_id.clone()], "B", 161);
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_b,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        // 1. Concurrent same-keyEpoch ROTATE_KEY: displayTimestampMs NEVER flips winning actor!
+        let kr_a = make_key_rotation_det(gid, 2, 3, std::slice::from_ref(&e2.event_id), &a, &[&a, &b], &gsk_a, 21);
+        let kr_b = make_key_rotation_det(gid, 2, 3, std::slice::from_ref(&e2.event_id), &b, &[&a, &b], &gsk_b, 22);
+
+        let compile_rot = |ta: u64, tb: u64| {
+            let ra = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                a.device_id(),
+                a.sign_secret(),
+                ta,
+                RosterOp::RotateKey { key_rotation: kr_a.clone() },
+            )
+            .unwrap();
+            let rb = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                b.device_id(),
+                b.sign_secret(),
+                tb,
+                RosterOp::RotateKey { key_rotation: kr_b.clone() },
+            )
+            .unwrap();
+            compile_roster(&[e1.clone(), e2.clone(), ra, rb]).unwrap()
+        };
+
+        let r_ref = compile_rot(0, u64::MAX);
+        let r_flip = compile_rot(u64::MAX, 0);
+        let r_rand = compile_rot(ts_a, ts_b);
+        let r_swap = compile_rot(ts_b, ts_a);
+
+        for cand in [&r_flip, &r_rand, &r_swap] {
+            prop_assert_eq!(cand.active_key_epoch, 2);
+            prop_assert_eq!(
+                &cand.valid_key_rotations[0].actor_device_id,
+                &r_ref.valid_key_rotations[0].actor_device_id
+            );
+            prop_assert_eq!(
+                &cand.valid_key_rotations[0].consensus_tiebreak_id,
+                &r_ref.valid_key_rotations[0].consensus_tiebreak_id
+            );
+        }
+
+        // 2. 2-Admin concurrent mutual revocation conflict pair: displayTimestampMs NEVER flips ConflictDetail ordering!
+        let kr_rev_a = make_key_rotation_det(gid, 3, 3, std::slice::from_ref(&e2.event_id), &a, &[&a], &gsk_a, 31);
+        let kr_rev_b = make_key_rotation_det(gid, 3, 3, std::slice::from_ref(&e2.event_id), &b, &[&b], &gsk_b, 32);
+
+        let compile_conflict = |ta: u64, tb: u64| {
+            let rev_b_by_a = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                a.device_id(),
+                a.sign_secret(),
+                ta,
+                RosterOp::RevokeMember {
+                    revoke_spec: RevokeSpec {
+                        target_device_id: b.device_id().to_string(),
+                        reason: RevokeReason::Compromised,
+                        replacement_device_id: None,
+                    },
+                    key_rotation: kr_rev_a.clone(),
+                },
+            )
+            .unwrap();
+            let rev_a_by_b = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                b.device_id(),
+                b.sign_secret(),
+                tb,
+                RosterOp::RevokeMember {
+                    revoke_spec: RevokeSpec {
+                        target_device_id: a.device_id().to_string(),
+                        reason: RevokeReason::Compromised,
+                        replacement_device_id: None,
+                    },
+                    key_rotation: kr_rev_b.clone(),
+                },
+            )
+            .unwrap();
+            compile_roster(&[e1.clone(), e2.clone(), rev_b_by_a, rev_a_by_b]).unwrap()
+        };
+
+        let c_ref = compile_conflict(0, u64::MAX);
+        let c_flip = compile_conflict(u64::MAX, 0);
+        let c_rand = compile_conflict(ts_a, ts_b);
+        let c_swap = compile_conflict(ts_b, ts_a);
+
+        prop_assert_eq!(c_ref.compile_status, CompileStatus::ConflictUserResolve);
+        let d_ref = c_ref.conflict_detail.as_ref().unwrap();
+        for cand in [&c_flip, &c_rand, &c_swap] {
+            prop_assert_eq!(cand.compile_status, CompileStatus::ConflictUserResolve);
+            let d = cand.conflict_detail.as_ref().unwrap();
+            prop_assert_eq!(&d.actor_a, &d_ref.actor_a);
+            prop_assert_eq!(&d.target_a, &d_ref.target_a);
+            prop_assert_eq!(&d.actor_b, &d_ref.actor_b);
+            prop_assert_eq!(&d.target_b, &d_ref.target_b);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-D (100 cases): CHECKPOINT partial frontier & pruned root tampering (M1A-CG-02)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn m1a_cg02_checkpoint_partial_frontier_and_pruned_root_tampering(
+        pruned_attack in 0u8..7,
+        frontier_attack in 0u8..3,
+    ) {
+        let a1 = identity_from_u8(170);
+        let a2 = identity_from_u8(171);
+        let victim = identity_from_u8(172);
+        let m_extra = identity_from_u8(173);
+        let gid = "npg_cpprunedfrontier0000000000";
+
+        let kr1 = make_key_rotation_det(gid, 1, 1, &[], &a1, &[&a1], &[0x11; 32], 1);
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            a1.device_id(),
+            a1.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "CPTest".into(),
+                creator_display_name: "A1".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *a1.sign_public(),
+                creator_kx_pub: *a1.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr1,
+            },
+        )
+        .unwrap();
+
+        let ji_a2 = make_signed_join_intent(gid, &a1, &a2, MemberRole::Admin, vec![e1.event_id.clone()], "A2", 171);
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            a1.device_id(),
+            a1.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_a2,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        let ji_v = make_signed_join_intent(gid, &a1, &victim, MemberRole::Member, vec![e2.event_id.clone()], "Victim", 172);
+        let e3 = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            a1.device_id(),
+            a1.sign_secret(),
+            102,
+            RosterOp::AddMember {
+                join_intent: ji_v,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        // Fork at h=4: branch 1 adds m_extra; branch 2 revokes victim!
+        let ji_m = make_signed_join_intent(gid, &a2, &m_extra, MemberRole::Member, vec![e3.event_id.clone()], "Extra", 173);
+        let b1_add = build_and_sign_event(
+            gid,
+            4,
+            vec![e3.event_id.clone()],
+            a2.device_id(),
+            a2.sign_secret(),
+            103,
+            RosterOp::AddMember {
+                join_intent: ji_m,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        let kr_rev = make_key_rotation_det(
+            gid,
+            2,
+            4,
+            std::slice::from_ref(&e3.event_id),
+            &a1,
+            &[&a1, &a2],
+            &[0x22; 32],
+            2,
+        );
+        let b2_revoke = build_and_sign_event(
+            gid,
+            4,
+            vec![e3.event_id.clone()],
+            a1.device_id(),
+            a1.sign_secret(),
+            104,
+            RosterOp::RevokeMember {
+                revoke_spec: RevokeSpec {
+                    target_device_id: victim.device_id().to_string(),
+                    reason: RevokeReason::Compromised,
+                    replacement_device_id: None,
+                },
+                key_rotation: kr_rev,
+            },
+        )
+        .unwrap();
+
+        let base_events = vec![e1, e2, e3.clone(), b1_add.clone(), b2_revoke.clone()];
+        let pre_full = compile_roster(&base_events).unwrap();
+        let pre_revoked_ids: Vec<String> =
+            pre_full.revoked.iter().map(|r| r.device_id.clone()).collect();
+        let anchors = [
+            TrustedAnchorAdmin {
+                device_id: a1.device_id().to_string(),
+                sign_public_key: *a1.sign_public(),
+            },
+            TrustedAnchorAdmin {
+                device_id: a2.device_id().to_string(),
+                sign_public_key: *a2.sign_public(),
+            },
+        ];
+
+        // 1. Partial frontier / non-antichain / epoch mismatch attacks on full-DAG CHECKPOINT
+        let bad_frontier_cp = match frontier_attack {
+            0 => {
+                // Parents include both [b1_add, b2_revoke], but coveredHeadHashes omits b2_revoke!
+                let partial_heads = vec![b1_add.event_id.clone()];
+                let pre_img = canonical_checkpoint_preimage(
+                    gid,
+                    5,
+                    &pre_full.compiled_state_hash,
+                    pre_full.active_key_epoch,
+                    &pre_full.active_key_event_id,
+                    &partial_heads,
+                    &pre_full.members,
+                    &pre_revoked_ids,
+                )
+                .unwrap();
+                build_and_sign_event(
+                    gid,
+                    5,
+                    pre_full.head_hashes.clone(),
+                    a1.device_id(),
+                    a1.sign_secret(),
+                    300,
+                    RosterOp::Checkpoint {
+                        checkpoint_spec: CheckpointSpec {
+                            compiled_state_hash: pre_full.compiled_state_hash.clone(),
+                            active_key_epoch: pre_full.active_key_epoch,
+                            active_key_event_id: pre_full.active_key_event_id.clone(),
+                            covered_head_hashes: partial_heads,
+                            quorum_signatures: vec![
+                                CheckpointSignature {
+                                    signer_device_id: a1.device_id().to_string(),
+                                    signature: a1.sign(&pre_img).to_vec(),
+                                },
+                                CheckpointSignature {
+                                    signer_device_id: a2.device_id().to_string(),
+                                    signature: a2.sign(&pre_img).to_vec(),
+                                },
+                            ],
+                            snapshot_active_members: pre_full.members.clone(),
+                            snapshot_revoked_ids: pre_revoked_ids.clone(),
+                        },
+                    },
+                )
+                .unwrap()
+            }
+            1 => {
+                // Non-antichain: includes ancestor e3 alongside its descendant b1_add!
+                let mut non_antichain = vec![e3.event_id.clone(), b1_add.event_id.clone(), b2_revoke.event_id.clone()];
+                non_antichain.sort();
+                let pre_img = canonical_checkpoint_preimage(
+                    gid,
+                    5,
+                    &pre_full.compiled_state_hash,
+                    pre_full.active_key_epoch,
+                    &pre_full.active_key_event_id,
+                    &non_antichain,
+                    &pre_full.members,
+                    &pre_revoked_ids,
+                )
+                .unwrap();
+                build_and_sign_event(
+                    gid,
+                    5,
+                    non_antichain.clone(),
+                    a1.device_id(),
+                    a1.sign_secret(),
+                    301,
+                    RosterOp::Checkpoint {
+                        checkpoint_spec: CheckpointSpec {
+                            compiled_state_hash: pre_full.compiled_state_hash.clone(),
+                            active_key_epoch: pre_full.active_key_epoch,
+                            active_key_event_id: pre_full.active_key_event_id.clone(),
+                            covered_head_hashes: non_antichain,
+                            quorum_signatures: vec![
+                                CheckpointSignature {
+                                    signer_device_id: a1.device_id().to_string(),
+                                    signature: a1.sign(&pre_img).to_vec(),
+                                },
+                                CheckpointSignature {
+                                    signer_device_id: a2.device_id().to_string(),
+                                    signature: a2.sign(&pre_img).to_vec(),
+                                },
+                            ],
+                            snapshot_active_members: pre_full.members.clone(),
+                            snapshot_revoked_ids: pre_revoked_ids.clone(),
+                        },
+                    },
+                )
+                .unwrap()
+            }
+            _ => {
+                // Wrong active_key_epoch in CheckpointSpec
+                let wrong_epoch = pre_full.active_key_epoch + 1;
+                let pre_img = canonical_checkpoint_preimage(
+                    gid,
+                    5,
+                    &pre_full.compiled_state_hash,
+                    wrong_epoch,
+                    &pre_full.active_key_event_id,
+                    &pre_full.head_hashes,
+                    &pre_full.members,
+                    &pre_revoked_ids,
+                )
+                .unwrap();
+                build_and_sign_event(
+                    gid,
+                    5,
+                    pre_full.head_hashes.clone(),
+                    a1.device_id(),
+                    a1.sign_secret(),
+                    302,
+                    RosterOp::Checkpoint {
+                        checkpoint_spec: CheckpointSpec {
+                            compiled_state_hash: pre_full.compiled_state_hash.clone(),
+                            active_key_epoch: wrong_epoch,
+                            active_key_event_id: pre_full.active_key_event_id.clone(),
+                            covered_head_hashes: pre_full.head_hashes.clone(),
+                            quorum_signatures: vec![
+                                CheckpointSignature {
+                                    signer_device_id: a1.device_id().to_string(),
+                                    signature: a1.sign(&pre_img).to_vec(),
+                                },
+                                CheckpointSignature {
+                                    signer_device_id: a2.device_id().to_string(),
+                                    signature: a2.sign(&pre_img).to_vec(),
+                                },
+                            ],
+                            snapshot_active_members: pre_full.members.clone(),
+                            snapshot_revoked_ids: pre_revoked_ids.clone(),
+                        },
+                    },
+                )
+                .unwrap()
+            }
+        };
+        let mut with_bad_frontier = base_events;
+        with_bad_frontier.push(bad_frontier_cp);
+        prop_assert!(matches!(
+            compile_roster(&with_bad_frontier),
+            Err(RosterError::InvalidCheckpoint(_))
+        ));
+
+        // 2. Valid pruned checkpoint root (no GENESIS, compiled with trusted anchors) SUCCEEDS!
+        let valid_cp_pre = canonical_checkpoint_preimage(
+            gid,
+            5,
+            &pre_full.compiled_state_hash,
+            pre_full.active_key_epoch,
+            &pre_full.active_key_event_id,
+            &pre_full.head_hashes,
+            &pre_full.members,
+            &pre_revoked_ids,
+        )
+        .unwrap();
+        let valid_pruned_cp = build_and_sign_event(
+            gid,
+            5,
+            pre_full.head_hashes.clone(),
+            a1.device_id(),
+            a1.sign_secret(),
+            310,
+            RosterOp::Checkpoint {
+                checkpoint_spec: CheckpointSpec {
+                    compiled_state_hash: pre_full.compiled_state_hash.clone(),
+                    active_key_epoch: pre_full.active_key_epoch,
+                    active_key_event_id: pre_full.active_key_event_id.clone(),
+                    covered_head_hashes: pre_full.head_hashes.clone(),
+                    quorum_signatures: vec![
+                        CheckpointSignature {
+                            signer_device_id: a1.device_id().to_string(),
+                            signature: a1.sign(&valid_cp_pre).to_vec(),
+                        },
+                        CheckpointSignature {
+                            signer_device_id: a2.device_id().to_string(),
+                            signature: a2.sign(&valid_cp_pre).to_vec(),
+                        },
+                    ],
+                    snapshot_active_members: pre_full.members.clone(),
+                    snapshot_revoked_ids: pre_revoked_ids.clone(),
+                },
+            },
+        )
+        .unwrap();
+        let pruned_ok = compile_roster_with_context(
+            std::slice::from_ref(&valid_pruned_cp),
+            &HashMap::new(),
+            Some(&anchors),
+        )
+        .unwrap();
+        prop_assert_eq!(pruned_ok.active_key_epoch, pre_full.active_key_epoch);
+        prop_assert_eq!(&pruned_ok.active_key_event_id, &pre_full.active_key_event_id);
+        prop_assert_eq!(pruned_ok.members.len(), pre_full.members.len());
+        prop_assert_eq!(pruned_ok.revoked.len(), pre_full.revoked.len());
+
+        // 3. Pruned checkpoint root tampering MUST ALL be rejected with InvalidCheckpoint!
+        let mut tampered_members = pre_full.members.clone();
+        let mut tampered_revoked = pre_revoked_ids.clone();
+        let mut tampered_epoch = pre_full.active_key_epoch;
+        let mut recompute_hash = true;
+
+        match pruned_attack {
+            0 => {
+                // Forged deviceId (does not match sign_public_key)
+                tampered_members[0].device_id = "npd_forgeddeviceid000000000000".into();
+            }
+            1 => {
+                // Low-order kx_public_key
+                tampered_members[0].kx_public_key = [0u8; 32];
+            }
+            2 => {
+                // Duplicate active member
+                let dup = tampered_members[0].clone();
+                tampered_members.push(dup);
+            }
+            3 => {
+                // active ∩ revoked != ∅ (active member also listed in revoked_ids)
+                tampered_revoked.push(tampered_members[0].device_id.clone());
+            }
+            4 => {
+                // Tampered compiledStateHash (re-signed by quorum!)
+                recompute_hash = false;
+            }
+            5 => {
+                // Invalid activeKeyEpoch == 0
+                tampered_epoch = 0;
+            }
+            _ => {
+                // Invalid activeKeyEpoch == u64::MAX
+                tampered_epoch = u64::MAX;
+            }
+        }
+
+        let tampered_hash = if recompute_hash {
+            compute_compiled_state_hash(
+                gid,
+                tampered_epoch,
+                &pre_full.active_key_event_id,
+                &pre_full.head_hashes,
+                &tampered_members,
+                &tampered_revoked,
+            )
+            .unwrap()
+        } else {
+            let mut h = pre_full.compiled_state_hash.clone();
+            h.replace_range(0..1, if h.starts_with('0') { "1" } else { "0" });
+            h
+        };
+        let t_pre = canonical_checkpoint_preimage(
+            gid,
+            5,
+            &tampered_hash,
+            tampered_epoch,
+            &pre_full.active_key_event_id,
+            &pre_full.head_hashes,
+            &tampered_members,
+            &tampered_revoked,
+        )
+        .unwrap();
+        let tampered_cp = build_and_sign_event(
+            gid,
+            5,
+            pre_full.head_hashes,
+            a1.device_id(),
+            a1.sign_secret(),
+            311,
+            RosterOp::Checkpoint {
+                checkpoint_spec: CheckpointSpec {
+                    compiled_state_hash: tampered_hash,
+                    active_key_epoch: tampered_epoch,
+                    active_key_event_id: pre_full.active_key_event_id,
+                    covered_head_hashes: valid_pruned_cp.parent_event_ids,
+                    quorum_signatures: vec![
+                        CheckpointSignature {
+                            signer_device_id: a1.device_id().to_string(),
+                            signature: a1.sign(&t_pre).to_vec(),
+                        },
+                        CheckpointSignature {
+                            signer_device_id: a2.device_id().to_string(),
+                            signature: a2.sign(&t_pre).to_vec(),
+                        },
+                    ],
+                    snapshot_active_members: tampered_members,
+                    snapshot_revoked_ids: tampered_revoked,
+                },
+            },
+        )
+        .unwrap();
+
+        prop_assert!(matches!(
+            compile_roster_with_context(&[tampered_cp], &HashMap::new(), Some(&anchors)),
+            Err(RosterError::InvalidCheckpoint(_))
+        ));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-E (100 cases): Malformed / revoked-recipient KeyRotationSpec (M1A-CG-03)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn m1a_cg03_malformed_and_revoked_recipient_key_rotation(
+        attack_kind in 0u8..8,
+        bad_ct_len in (0usize..=96).prop_filter("ciphertext len != 48", |&l| l != 48),
+        low_order_idx in 0usize..6,
+    ) {
+        let admin = identity_from_u8(180);
+        let revoked_dev = identity_from_u8(181);
+        let unknown_dev = identity_from_u8(182);
+        let gid = "npg_keyrotmalformed00000000000";
+
+        let kr1 = make_key_rotation_det(gid, 1, 1, &[], &admin, &[&admin], &[0x11; 32], 1);
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            admin.device_id(),
+            admin.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "KeyRotTest".into(),
+                creator_display_name: "Admin".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *admin.sign_public(),
+                creator_kx_pub: *admin.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr1,
+            },
+        )
+        .unwrap();
+
+        let ji_r = make_signed_join_intent(gid, &admin, &revoked_dev, MemberRole::Member, vec![e1.event_id.clone()], "Rev", 181);
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            admin.device_id(),
+            admin.sign_secret(),
+            101,
+            RosterOp::AddMember {
+                join_intent: ji_r,
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        let kr2 = make_key_rotation_det(gid, 2, 3, std::slice::from_ref(&e2.event_id), &admin, &[&admin], &[0x22; 32], 2);
+        let e3 = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            admin.device_id(),
+            admin.sign_secret(),
+            102,
+            RosterOp::RevokeMember {
+                revoke_spec: RevokeSpec {
+                    target_device_id: revoked_dev.device_id().to_string(),
+                    reason: RevokeReason::Compromised,
+                    replacement_device_id: None,
+                },
+                key_rotation: kr2,
+            },
+        )
+        .unwrap();
+
+        let low_order_pts: [&str; 6] = [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ];
+        let low_order_pub: [u8; 32] = hex::decode(low_order_pts[low_order_idx])
+            .unwrap()
+            .try_into()
+            .unwrap();
+
+        let parents = vec![e3.event_id.clone()];
+        let base_kr = make_key_rotation_det(gid, 3, 4, &parents, &admin, &[&admin], &[0x33; 32], 3);
+
+        let bad_kr = match attack_kind {
+            0 => {
+                // Empty wrappedGskByDevice
+                KeyRotationSpec {
+                    wrap_version: 1,
+                    new_key_epoch: 3,
+                    wrapped_gsk_by_device: BTreeMap::new(),
+                }
+            }
+            1 => {
+                // Historically revoked recipient included!
+                make_key_rotation_det(gid, 3, 4, &parents, &admin, &[&admin, &revoked_dev], &[0x33; 32], 3)
+            }
+            2 => {
+                // Unknown non-member recipient included!
+                make_key_rotation_det(gid, 3, 4, &parents, &admin, &[&admin, &unknown_dev], &[0x33; 32], 3)
+            }
+            3 => {
+                // Low-order ephemeral_kx_pub
+                let mut kr = base_kr;
+                kr.wrapped_gsk_by_device.get_mut(admin.device_id()).unwrap().ephemeral_kx_pub =
+                    low_order_pub;
+                kr
+            }
+            4 => {
+                // Ciphertext length != 48
+                let mut kr = base_kr;
+                kr.wrapped_gsk_by_device.get_mut(admin.device_id()).unwrap().ciphertext =
+                    vec![0xAB; bad_ct_len];
+                kr
+            }
+            5 => {
+                // new_key_epoch == u64::MAX
+                let mut kr = base_kr;
+                kr.new_key_epoch = u64::MAX;
+                kr
+            }
+            6 => {
+                // new_key_epoch == 0
+                let mut kr = base_kr;
+                kr.new_key_epoch = 0;
+                kr
+            }
+            _ => {
+                // Invalid wrap_version != 1
+                let mut kr = base_kr;
+                kr.wrap_version = 2;
+                kr
+            }
+        };
+
+        let bad_rot = build_and_sign_event(
+            gid,
+            4,
+            parents,
+            admin.device_id(),
+            admin.sign_secret(),
+            200,
+            RosterOp::RotateKey { key_rotation: bad_kr },
+        )
+        .unwrap();
+
+        prop_assert!(matches!(
+            compile_roster(&[e1, e2, e3, bad_rot]),
+            Err(RosterError::InvalidKeyRotation(_))
+        ));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-F (150 cases + unit): Live JoinIntent::verify_against_session transplant
+// & strict Ed25519 small-order / malleable signature rejection (M1A-CG-05/06)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(150))]
+
+    #[test]
+    fn m1a_cg06_live_join_intent_cross_session_transplant_rejection(
+        session_id in any::<[u8; 16]>(),
+        nonce_a in any::<[u8; 16]>(),
+        nonce_b in any::<[u8; 16]>(),
+        transcript_hash in any::<[u8; 32]>(),
+        expires_at_ms in 10_000u64..10_000_000_000,
+        flip_idx_16 in 0usize..16,
+        flip_idx_32 in 0usize..32,
+        flip_mask in 1u8..=255,
+    ) {
+        let inviter = identity_from_u8(190);
+        let other_inviter = identity_from_u8(191);
+        let target = identity_from_u8(192);
+        let gid = "npg_livejoinintent000000000000";
+        let other_gid = "npg_othergroup0000000000000000";
+
+        let mut ji = JoinIntent {
+            protocol_version: 4,
+            group_id: gid.to_string(),
+            inviter_device_id: inviter.device_id().to_string(),
+            inviter_sign_pub: *inviter.sign_public(),
+            target_device_id: target.device_id().to_string(),
+            target_sign_pub: *target.sign_public(),
+            target_kx_pub: *target.kx_public(),
+            requested_role: MemberRole::Member,
+            session_id,
+            nonce_a,
+            nonce_b,
+            spake_transcript_hash: transcript_hash,
+            roster_head_hashes: vec!["h1".into()],
+            expires_at_ms,
+            display_name: "Target".into(),
+            platform: "MACOS".into(),
+            member_acceptance_sig: Vec::new(),
+        };
+        ji.sign(target.sign_secret()).unwrap();
+
+        let valid_ctx = LivePairingSessionContext {
+            expected_group_id: gid,
+            expected_inviter_device_id: inviter.device_id(),
+            expected_inviter_sign_pub: inviter.sign_public(),
+            expected_session_id: &session_id,
+            expected_nonce_a: &nonce_a,
+            expected_nonce_b: &nonce_b,
+            expected_spake_transcript_hash: &transcript_hash,
+            now_ms: expires_at_ms,
+        };
+        prop_assert!(ji.verify_against_session(&valid_ctx).is_ok());
+        prop_assert!(ji.verify_historical_signature_only().is_ok());
+
+        // Transplant 1: wrong spakeTranscriptHash
+        let mut wrong_th = transcript_hash;
+        wrong_th[flip_idx_32] ^= flip_mask;
+        let ctx_th = LivePairingSessionContext {
+            expected_spake_transcript_hash: &wrong_th,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_th).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("spake_transcript_hash")
+        );
+
+        // Transplant 2: wrong sessionId
+        let mut wrong_sid = session_id;
+        wrong_sid[flip_idx_16] ^= flip_mask;
+        let ctx_sid = LivePairingSessionContext {
+            expected_session_id: &wrong_sid,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_sid).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("session_id")
+        );
+
+        // Transplant 3: wrong nonceA
+        let mut wrong_na = nonce_a;
+        wrong_na[flip_idx_16] ^= flip_mask;
+        let ctx_na = LivePairingSessionContext {
+            expected_nonce_a: &wrong_na,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_na).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("nonce_a")
+        );
+
+        // Transplant 4: wrong nonceB
+        let mut wrong_nb = nonce_b;
+        wrong_nb[flip_idx_16] ^= flip_mask;
+        let ctx_nb = LivePairingSessionContext {
+            expected_nonce_b: &wrong_nb,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_nb).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("nonce_b")
+        );
+
+        // Transplant 5: wrong groupId
+        let ctx_gid = LivePairingSessionContext {
+            expected_group_id: other_gid,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_gid).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("group_id")
+        );
+
+        // Transplant 6: wrong inviter deviceId / signPub
+        let ctx_inv_id = LivePairingSessionContext {
+            expected_inviter_device_id: other_inviter.device_id(),
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_inv_id).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("inviter_device_id")
+        );
+        let ctx_inv_pub = LivePairingSessionContext {
+            expected_inviter_sign_pub: other_inviter.sign_public(),
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_inv_pub).unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("inviter_sign_pub")
+        );
+
+        // Transplant 7: expired now_ms > expires_at_ms
+        let ctx_exp = LivePairingSessionContext {
+            now_ms: expires_at_ms + 1,
+            ..valid_ctx
+        };
+        prop_assert_eq!(
+            ji.verify_against_session(&ctx_exp).unwrap_err(),
+            Spake2Error::JoinIntentExpired
+        );
+        // Historical signature-only verification still succeeds after expiry (for historical DAG replay)
+        prop_assert!(ji.verify_historical_signature_only().is_ok());
+    }
+}
+
+#[test]
+fn m1a_cg05_ed25519_verify_rejects_small_order_keys_and_malleable_signatures() {
+    let msg = b"nemessix-v4-strict-ed25519-check";
+
+    // 1. Small-order identity point (order 1) public key with R = identity, S = 0
+    let mut identity_pt = [0u8; 32];
+    identity_pt[0] = 1;
+    let mut sig_id = [0u8; 64];
+    sig_id[..32].copy_from_slice(&identity_pt);
+    assert!(ed25519_verify(&identity_pt, msg, &sig_id).is_err());
+    assert!(ed25519_verify_strict(&identity_pt, msg, &sig_id).is_err());
+
+    // 2. Small-order point (order 2) public key
+    let mut order2_pt = [0xffu8; 32];
+    order2_pt[0] = 0xec;
+    order2_pt[31] = 0x7f;
+    let mut sig_order2 = [0u8; 64];
+    sig_order2[..32].copy_from_slice(&order2_pt);
+    assert!(ed25519_verify(&order2_pt, msg, &sig_order2).is_err());
+    assert!(ed25519_verify_strict(&order2_pt, msg, &sig_order2).is_err());
+
+    // 3. Malleable signature S' = S + L (Ed25519 order L)
+    let id = identity_from_u8(195);
+    let valid_sig = id.sign(msg);
+    assert!(ed25519_verify(id.sign_public(), msg, &valid_sig).is_ok());
+
+    const ED25519_ORDER_L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ];
+    let mut malleable = valid_sig;
+    let mut carry = 0u16;
+    for i in 0..32 {
+        let sum = u16::from(malleable[32 + i]) + u16::from(ED25519_ORDER_L[i]) + carry;
+        malleable[32 + i] = (sum & 0xFF) as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    assert_eq!(
+        ed25519_verify(id.sign_public(), msg, &malleable).unwrap_err(),
+        IdentityError::InvalidSignature
+    );
+
+    // 4. Small-order R component
+    let mut small_r = valid_sig;
+    small_r[..32].copy_from_slice(&identity_pt);
+    assert_eq!(
+        ed25519_verify(id.sign_public(), msg, &small_r).unwrap_err(),
+        IdentityError::InvalidSignature
+    );
+}
+
+// ----------------------------------------------------------------------------
+// R1-G (150 cases + unit): ContentManifest whole-file fileSha256, path dedup,
+// DoS limits, OriginWatermarkStore::restore invariants, hopPath (M1A-CG-09/12)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(150))]
+
+    #[test]
+    fn m1a_cg09_12_manifest_whole_file_hash_path_dedup_watermark_restore_and_hop_path(
+        payload in prop::collection::vec(any::<u8>(), 1..=512),
+        chunk_size in 16u32..=128,
+        bad_high_seq in 1u64..255,
+    ) {
+        let chunks: Vec<&[u8]> = payload.chunks(chunk_size as usize).collect();
+        let chunk_hashes: Vec<String> = chunks.iter().map(|c| sha256_hex(c)).collect();
+        let real_file_sha = sha256_hex(&payload);
+
+        let manifest = ContentManifest {
+            manifest_version: 1,
+            total_size: payload.len() as u64,
+            file_count: 1,
+            files: vec![ManifestFileEntry {
+                rel_path: "Docs/Report.bin".into(),
+                size: payload.len() as u64,
+                file_sha256: real_file_sha.clone(),
+                chunk_size,
+                chunk_count: chunk_hashes.len() as u32,
+                chunk_sha256_list: chunk_hashes.clone(),
+            }],
+            preview_thumbnail_bytes: None,
+        };
+
+        // 1. Valid multi-chunk streaming verification passes finish()
+        let mut verifier = ManifestFileVerifier::new(&manifest, 0).unwrap();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            verifier.push_chunk(idx as u32, chunk).unwrap();
+        }
+        prop_assert!(verifier.finish().is_ok());
+
+        // 2. Valid per-chunk hashes + corrupted whole-file fileSha256 MUST fail finish() with FileHashMismatch!
+        let mut bad_sha = real_file_sha.clone();
+        bad_sha.replace_range(0..1, if bad_sha.starts_with('0') { "1" } else { "0" });
+        let mut bad_manifest = manifest.clone();
+        bad_manifest.files[0].file_sha256 = bad_sha.clone();
+        let mut bad_verifier = ManifestFileVerifier::new(&bad_manifest, 0).unwrap();
+        for (idx, chunk) in chunks.iter().enumerate() {
+            bad_verifier.push_chunk(idx as u32, chunk).unwrap();
+        }
+        prop_assert_eq!(
+            bad_verifier.finish().unwrap_err(),
+            DedupError::FileHashMismatch {
+                file_idx: 0,
+                expected: bad_sha,
+                actual: real_file_sha,
+            }
+        );
+
+        // 3. Out-of-order chunk push MUST fail with OutOfOrderChunk!
+        let mut ooo_verifier = ManifestFileVerifier::new(&manifest, 0).unwrap();
+        if chunks.len() >= 2 {
+            prop_assert_eq!(
+                ooo_verifier.push_chunk(1, chunks[1]).unwrap_err(),
+                DedupError::OutOfOrderChunk {
+                    file_idx: 0,
+                    expected: 0,
+                    actual: 1,
+                }
+            );
+            // Incomplete file fails finish()
+            ooo_verifier.push_chunk(0, chunks[0]).unwrap();
+            let is_incomplete = matches!(
+                ooo_verifier.finish(),
+                Err(DedupError::IncompleteFile { file_idx: 0, .. })
+            );
+            prop_assert!(is_incomplete);
+        } else {
+            prop_assert_eq!(
+                ooo_verifier.push_chunk(1, chunks[0]).unwrap_err(),
+                DedupError::OutOfOrderChunk {
+                    file_idx: 0,
+                    expected: 0,
+                    actual: 1,
+                }
+            );
+        }
+
+        // 4. Case-colliding duplicate rel_path MUST fail with DuplicatePath!
+        let mut dup_manifest = manifest.clone();
+        let mut second = dup_manifest.files[0].clone();
+        second.rel_path = "docs/report.BIN".into();
+        dup_manifest.files.push(second);
+        dup_manifest.file_count = 2;
+        dup_manifest.total_size = (payload.len() as u64) * 2;
+        prop_assert!(matches!(
+            dup_manifest.validate_manifest(),
+            Err(DedupError::DuplicatePath(_))
+        ));
+
+        // 5. Invalid OriginWatermarkStore::restore invariants MUST fail with InvalidWatermarkState!
+        let mut store = OriginWatermarkStore::new();
+        // 5a: high_seq == 0 with non-zero bitmap
+        prop_assert_eq!(
+            store
+                .restore("g1", "d1", OriginWatermark { high_seq: 0, seen_bitmap: [1, 0, 0, 0] })
+                .unwrap_err(),
+            DedupError::InvalidWatermarkState
+        );
+        // 5b: high_seq > 0 with bit 0 clear
+        prop_assert_eq!(
+            store
+                .restore("g1", "d1", OriginWatermark { high_seq: bad_high_seq, seen_bitmap: [0, 0, 0, 0] })
+                .unwrap_err(),
+            DedupError::InvalidWatermarkState
+        );
+        // 5c: 0 < high_seq < 256 with bit at offset == high_seq set (implies seq == 0!)
+        let mut illegal_bm = [1u64, 0, 0, 0];
+        let off = bad_high_seq as usize;
+        illegal_bm[off / 64] |= 1u64 << (off % 64);
+        prop_assert_eq!(
+            store
+                .restore("g1", "d1", OriginWatermark { high_seq: bad_high_seq, seen_bitmap: illegal_bm })
+                .unwrap_err(),
+            DedupError::InvalidWatermarkState
+        );
+    }
+}
+
+#[test]
+fn m1a_cg09_12_manifest_dos_limits_and_hop_path_guards() {
+    let empty_sha = sha256_hex(b"");
+
+    // 1. Exceed MAX_MANIFEST_FILES
+    let too_many_files: Vec<ManifestFileEntry> = (0..=MAX_MANIFEST_FILES)
+        .map(|i| ManifestFileEntry {
+            rel_path: format!("f_{i}.txt"),
+            size: 0,
+            file_sha256: empty_sha.clone(),
+            chunk_size: 64,
+            chunk_count: 0,
+            chunk_sha256_list: vec![],
+        })
+        .collect();
+    let m_files = ContentManifest {
+        manifest_version: 1,
+        total_size: 0,
+        file_count: too_many_files.len() as u32,
+        files: too_many_files,
+        preview_thumbnail_bytes: None,
+    };
+    assert!(matches!(
+        m_files.validate_manifest(),
+        Err(DedupError::ManifestLimitExceeded(_))
+    ));
+
+    // 2. Exceed MAX_MANIFEST_CHUNK_SIZE
+    let m_csize = ContentManifest {
+        manifest_version: 1,
+        total_size: 0,
+        file_count: 1,
+        files: vec![ManifestFileEntry {
+            rel_path: "a.bin".into(),
+            size: 0,
+            file_sha256: empty_sha.clone(),
+            chunk_size: MAX_MANIFEST_CHUNK_SIZE + 1,
+            chunk_count: 0,
+            chunk_sha256_list: vec![],
+        }],
+        preview_thumbnail_bytes: None,
+    };
+    assert!(matches!(
+        m_csize.validate_manifest(),
+        Err(DedupError::ManifestLimitExceeded(_))
+    ));
+
+    // 3. Exceed MAX_MANIFEST_CHUNKS_PER_FILE
+    let m_cper = ContentManifest {
+        manifest_version: 1,
+        total_size: u64::from(MAX_MANIFEST_CHUNKS_PER_FILE + 1),
+        file_count: 1,
+        files: vec![ManifestFileEntry {
+            rel_path: "a.bin".into(),
+            size: u64::from(MAX_MANIFEST_CHUNKS_PER_FILE + 1),
+            file_sha256: empty_sha.clone(),
+            chunk_size: 1,
+            chunk_count: MAX_MANIFEST_CHUNKS_PER_FILE + 1,
+            chunk_sha256_list: vec![],
+        }],
+        preview_thumbnail_bytes: None,
+    };
+    assert!(matches!(
+        m_cper.validate_manifest(),
+        Err(DedupError::ManifestLimitExceeded(_))
+    ));
+
+    // 4. Exceed MAX_MANIFEST_TOTAL_CHUNKS across multiple files
+    let per_file = MAX_MANIFEST_CHUNKS_PER_FILE;
+    let file_chunks = vec![empty_sha.clone(); per_file as usize];
+    let m_total_chunks = ContentManifest {
+        manifest_version: 1,
+        total_size: u64::from(per_file) * 3,
+        file_count: 3,
+        files: (0..3)
+            .map(|i| ManifestFileEntry {
+                rel_path: format!("big_{i}.bin"),
+                size: u64::from(per_file),
+                file_sha256: empty_sha.clone(),
+                chunk_size: 1,
+                chunk_count: per_file,
+                chunk_sha256_list: file_chunks.clone(),
+            })
+            .collect(),
+        preview_thumbnail_bytes: None,
+    };
+    assert!(u64::from(per_file) * 3 > MAX_MANIFEST_TOTAL_CHUNKS as u64);
+    assert!(matches!(
+        m_total_chunks.validate_manifest(),
+        Err(DedupError::ManifestLimitExceeded(_))
+    ));
+
+    // 5. Exceed MAX_MANIFEST_TOTAL_SIZE
+    let m_tsize = ContentManifest {
+        manifest_version: 1,
+        total_size: MAX_MANIFEST_TOTAL_SIZE + 1,
+        file_count: 0,
+        files: vec![],
+        preview_thumbnail_bytes: None,
+    };
+    assert!(matches!(
+        m_tsize.validate_manifest(),
+        Err(DedupError::ManifestLimitExceeded(_))
+    ));
+
+    // 6. hopPath empty / whitespace / duplicate / self-loop / max-hops guards
+    assert_eq!(validate_hop_path("", &[]), HopVerdict::InvalidHopId);
+    assert_eq!(validate_hop_path("   ", &[]), HopVerdict::InvalidHopId);
+    assert_eq!(
+        validate_hop_path("npd_local", &["".into()]),
+        HopVerdict::InvalidHopId
+    );
+    assert_eq!(
+        validate_hop_path("npd_local", &["npd_a".into(), " \t ".into()]),
+        HopVerdict::InvalidHopId
+    );
+    assert_eq!(
+        validate_hop_path("npd_local", &["npd_a".into(), "npd_a".into()]),
+        HopVerdict::LoopDetected
+    );
+    assert_eq!(
+        validate_hop_path("npd_local", &["npd_a".into(), "npd_local".into()]),
+        HopVerdict::LoopDetected
+    );
+    assert_eq!(
+        validate_hop_path("npd_local", &["npd_a".into(), "npd_b".into()]),
+        HopVerdict::MaxHopsExceeded
+    );
+    assert_eq!(
+        validate_hop_path("npd_local", &["npd_a".into()]),
+        HopVerdict::Eligible
+    );
+}
+
+// ----------------------------------------------------------------------------
+// R1-H (150 cases): ChannelGenerationArbiter multi-draining-slot rapid promotions,
+// single-owner enforcement, strict G+1, and u64::MAX overflow (M1A-CG-08)
+// ----------------------------------------------------------------------------
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(150))]
+
+    #[test]
+    fn m1a_cg08_channel_multi_draining_rapid_promotions_owner_and_overflow(
+        start_time in 10_000u64..1_000_000,
+        step1_ms in 50u64..=350,
+        step2_ms in 50u64..=350,
+        step3_ms in 50u64..=350,
+        in_flight in 1u32..=4,
+    ) {
+        let mut owner = ChannelGenerationArbiter::with_initial_primary(
+            "npd_owner",
+            DeviceClass::Extension,
+            "npd_non_owner",
+            DeviceClass::Desktop,
+            1,
+            RouteTier::Tier2,
+            "10.0.0.1:49321",
+            start_time,
+        )
+        .unwrap();
+        prop_assert!(owner.is_local_owner());
+
+        // Non-owner MUST fail allocate_next_generation with NotChannelOwner!
+        let mut non_owner = ChannelGenerationArbiter::with_initial_primary(
+            "npd_non_owner",
+            DeviceClass::Desktop,
+            "npd_owner",
+            DeviceClass::Extension,
+            1,
+            RouteTier::Tier2,
+            "10.0.0.1:49321",
+            start_time,
+        )
+        .unwrap();
+        prop_assert!(!non_owner.is_local_owner());
+        prop_assert_eq!(
+            non_owner.allocate_next_generation().unwrap_err(),
+            ChannelError::NotChannelOwner {
+                local_device_id: "npd_non_owner".into(),
+                owner_device_id: "npd_owner".into(),
+            }
+        );
+
+        // Skipping generation (G+2) rejected with InvalidGenerationOrder!
+        prop_assert_eq!(
+            owner
+                .stage_candidate(3, RouteTier::Tier1A, "192.168.1.3:49321", start_time + 10)
+                .unwrap_err(),
+            ChannelError::InvalidGenerationOrder {
+                new_gen: 3,
+                expected_old_gen: 1,
+                actual_primary_gen: 1,
+            }
+        );
+
+        // Rapid consecutive promotions: gen 1 -> gen 2 -> gen 3 -> gen 4 within < 2s!
+        let t2 = start_time + step1_ms;
+        let t3 = t2 + step2_ms;
+        let t4 = t3 + step3_ms;
+        prop_assert!(t4 <= start_time + step1_ms + DRAIN_TIMEOUT_MS);
+
+        for (step_idx, (expected_gen, t_now)) in [(2u64, t2), (3u64, t3), (4u64, t4)].into_iter().enumerate() {
+            let next_gen = owner.allocate_next_generation().unwrap();
+            prop_assert_eq!(next_gen, expected_gen);
+            let ep = format!("192.168.1.{}:49321", 10 + step_idx);
+            owner.stage_candidate(next_gen, RouteTier::Tier1A, &ep, t_now).unwrap();
+
+            // Unpromoted candidate rejects Data & InFlightResponse, accepts HandshakeOrControl
+            prop_assert_eq!(
+                owner
+                    .validate_incoming_generation(next_gen, IncomingFrameKind::HandshakeOrControl, t_now)
+                    .unwrap(),
+                GenerationSlot::Candidate
+            );
+            prop_assert_eq!(
+                owner
+                    .validate_incoming_generation(next_gen, IncomingFrameKind::Data, t_now)
+                    .unwrap_err(),
+                ChannelError::CandidateNotPromoted { candidate_gen: next_gen }
+            );
+            prop_assert_eq!(
+                owner
+                    .validate_incoming_generation(next_gen, IncomingFrameKind::InFlightResponse, t_now)
+                    .unwrap_err(),
+                ChannelError::CandidateNotPromoted { candidate_gen: next_gen }
+            );
+
+            // Unauthenticated candidate promotion MUST fail with CandidateNotAuthenticated!
+            prop_assert_eq!(
+                owner
+                    .promote_candidate_with_in_flight(next_gen, next_gen - 1, RouteTier::Tier1A, &ep, in_flight, t_now)
+                    .unwrap_err(),
+                ChannelError::CandidateNotAuthenticated { generation: next_gen }
+            );
+
+            owner.mark_candidate_authenticated(next_gen).unwrap();
+            owner
+                .promote_candidate_with_in_flight(next_gen, next_gen - 1, RouteTier::Tier1A, &ep, in_flight, t_now)
+                .unwrap();
+        }
+
+        // ALL THREE earlier generations (1, 2, 3) MUST remain active draining slots at t4!
+        prop_assert_eq!(owner.draining_slots().len(), 3);
+        for old_gen in [1u64, 2, 3] {
+            // InFlightResponse accepted!
+            prop_assert_eq!(
+                owner
+                    .validate_incoming_generation(old_gen, IncomingFrameKind::InFlightResponse, t4)
+                    .unwrap(),
+                GenerationSlot::DrainingResponse
+            );
+            // Data frame rejected with 409 L1_STALE_CHANNEL_GEN!
+            prop_assert_eq!(
+                owner
+                    .validate_incoming_generation(old_gen, IncomingFrameKind::Data, t4)
+                    .unwrap_err(),
+                ChannelError::StaleChannelGeneration {
+                    status_code: STALE_CHANNEL_GEN_STATUS,
+                    code: STALE_CHANNEL_GEN_CODE,
+                    received_gen: old_gen,
+                    current_primary_gen: 4,
+                }
+            );
+        }
+
+        // Complete all in-flight responses for gen 1 -> gen 1 removed while gen 2 & 3 stay active!
+        for _ in 0..in_flight {
+            prop_assert!(owner.record_in_flight_complete(1, t4));
+        }
+        let gen1_expired = matches!(
+            owner.validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, t4),
+            Err(ChannelError::StaleChannelGeneration { received_gen: 1, current_primary_gen: 4, .. })
+        );
+        prop_assert!(gen1_expired);
+        prop_assert_eq!(
+            owner.validate_incoming_generation(2, IncomingFrameKind::InFlightResponse, t4).unwrap(),
+            GenerationSlot::DrainingResponse
+        );
+
+        // Past gen 3's deadline, all draining slots are expired
+        let after_all = t4 + DRAIN_TIMEOUT_MS + 1;
+        let gen3_expired = matches!(
+            owner.validate_incoming_generation(3, IncomingFrameKind::InFlightResponse, after_all),
+            Err(ChannelError::StaleChannelGeneration { received_gen: 3, current_primary_gen: 4, .. })
+        );
+        prop_assert!(gen3_expired);
+
+        // u64::MAX overflow returns Err(GenerationOverflow) with ZERO panic!
+        let mut max_arb = ChannelGenerationArbiter::with_initial_primary(
+            "npd_owner",
+            DeviceClass::Extension,
+            "npd_non_owner",
+            DeviceClass::Desktop,
+            u64::MAX,
+            RouteTier::Tier1A,
+            "192.168.1.99:49321",
+            t4,
+        )
+        .unwrap();
+        prop_assert_eq!(
+            max_arb.allocate_next_generation().unwrap_err(),
+            ChannelError::GenerationOverflow
+        );
+        prop_assert_eq!(
+            max_arb
+                .stage_candidate(u64::MAX, RouteTier::Tier1A, "192.168.1.100:49321", t4)
+                .unwrap_err(),
+            ChannelError::GenerationOverflow
+        );
+        prop_assert_eq!(
+            max_arb
+                .promote_candidate(u64::MAX, u64::MAX, RouteTier::Tier1A, "192.168.1.100:49321", t4)
+                .unwrap_err(),
+            ChannelError::GenerationOverflow
+        );
+    }
+}
+
+// ----------------------------------------------------------------------------
+// R1-I (50 cases + unit): FFI boundary & output fidelity (M1A-CG-07, M1A-CG-14)
+// ----------------------------------------------------------------------------
+
+unsafe fn take_ffi_json(ptr: *mut c_char) -> serde_json::Value {
+    assert!(!ptr.is_null(), "FFI returned null pointer");
+    let raw = CStr::from_ptr(ptr)
+        .to_str()
+        .expect("FFI output must be valid UTF-8")
+        .to_string();
+    nemessix_core_free_string(ptr);
+    serde_json::from_str(&raw).expect("FFI output must be valid JSON envelope")
+}
+
+#[test]
+fn m1a_cg07_14_ffi_sync_boundary_null_malformed_utf8_oversized_and_roundtrips() {
+    unsafe {
+        // Freeing null pointer is a safe no-op
+        nemessix_core_free_string(std::ptr::null_mut());
+
+        // 1. Null pointers rejected cleanly with ok=false across all input-taking sync FFI exports
+        for ptr in [
+            nemessix_core_sync_derive_device_id(std::ptr::null()),
+            nemessix_core_sync_compute_machine_hint(std::ptr::null()),
+            nemessix_core_sync_encode_invite(std::ptr::null()),
+            nemessix_core_sync_decode_verify_invite(std::ptr::null()),
+            nemessix_core_sync_redact_invite_uris(std::ptr::null()),
+            nemessix_core_sync_compile_roster(std::ptr::null()),
+            nemessix_core_sync_classify_local_route(std::ptr::null()),
+            nemessix_core_sync_advance_watermark(std::ptr::null()),
+        ] {
+            let v = take_ffi_json(ptr);
+            assert_eq!(v["ok"], false, "expected ok=false for null input: {v}");
+            assert!(v["error"].as_str().unwrap_or("").contains("null"));
+        }
+
+        // 2. Malformed JSON rejected cleanly
+        let bad_json = CString::new("{not-valid-json").unwrap();
+        for ptr in [
+            nemessix_core_sync_compute_machine_hint(bad_json.as_ptr()),
+            nemessix_core_sync_encode_invite(bad_json.as_ptr()),
+            nemessix_core_sync_decode_verify_invite(bad_json.as_ptr()),
+            nemessix_core_sync_compile_roster(bad_json.as_ptr()),
+            nemessix_core_sync_classify_local_route(bad_json.as_ptr()),
+            nemessix_core_sync_advance_watermark(bad_json.as_ptr()),
+        ] {
+            let v = take_ffi_json(ptr);
+            assert_eq!(v["ok"], false, "expected ok=false for malformed JSON: {v}");
+        }
+
+        // 3. Invalid UTF-8 rejected cleanly
+        let bad_utf8: [u8; 4] = [0xFF, 0xFE, 0xFD, 0x00];
+        let bad_utf8_ptr = bad_utf8.as_ptr().cast::<c_char>();
+        for ptr in [
+            nemessix_core_sync_derive_device_id(bad_utf8_ptr),
+            nemessix_core_sync_redact_invite_uris(bad_utf8_ptr),
+            nemessix_core_sync_compile_roster(bad_utf8_ptr),
+        ] {
+            let v = take_ffi_json(ptr);
+            assert_eq!(v["ok"], false);
+            assert!(v["error"].as_str().unwrap_or("").contains("UTF-8"));
+        }
+
+        // 4. Oversized input (> 16 MiB cap) rejected cleanly without OOM or UB
+        let mut oversized = vec![b' '; 16 * 1024 * 1024 + 32];
+        oversized.push(0);
+        let v_big = take_ffi_json(nemessix_core_sync_redact_invite_uris(
+            oversized.as_ptr().cast::<c_char>(),
+        ));
+        assert_eq!(v_big["ok"], false);
+        assert!(v_big["error"].as_str().unwrap_or("").contains("safety cap"));
+
+        // 5. Valid roundtrips across identity, deviceId, watermark (including invalid restore!),
+        //    route classification, invite redaction, and roster compilation
+        let gen_v = take_ffi_json(nemessix_core_sync_generate_identity());
+        assert_eq!(gen_v["ok"], true);
+        let dev_id = gen_v["data"]["deviceId"].as_str().unwrap().to_string();
+        let sign_pub_b64 = gen_v["data"]["signPublicKeyB64"].as_str().unwrap();
+        let sign_pub_c = CString::new(sign_pub_b64).unwrap();
+        let derived_v = take_ffi_json(nemessix_core_sync_derive_device_id(sign_pub_c.as_ptr()));
+        assert_eq!(derived_v["ok"], true);
+        assert_eq!(derived_v["data"].as_str(), Some(dev_id.as_str()));
+
+        // Invalid restored watermark (high_seq > 0 with all-zero bitmap) rejected via FFI!
+        let bad_wm_req = CString::new(
+            serde_json::json!({
+                "groupId": "npg_ffiwatermark00000000000000",
+                "originDeviceId": dev_id,
+                "highSeq": 10,
+                "seenBitmapB64": BASE64_STANDARD.encode([0u8; 32]),
+                "originSeq": 11,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let bad_wm_v = take_ffi_json(nemessix_core_sync_advance_watermark(bad_wm_req.as_ptr()));
+        assert_eq!(bad_wm_v["ok"], false);
+
+        // Valid watermark advance via FFI
+        let ok_wm_req = CString::new(
+            serde_json::json!({
+                "groupId": "npg_ffiwatermark00000000000000",
+                "originDeviceId": dev_id,
+                "highSeq": 0,
+                "originSeq": 42,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ok_wm_v = take_ffi_json(nemessix_core_sync_advance_watermark(ok_wm_req.as_ptr()));
+        assert_eq!(ok_wm_v["ok"], true);
+        assert_eq!(ok_wm_v["data"]["verdict"], "Accepted");
+        assert_eq!(ok_wm_v["data"]["highSeq"], 42);
+
+        // Classify local route via FFI
+        let route_req = CString::new(
+            serde_json::json!({
+                "device_id": dev_id,
+                "endpoint": "192.168.1.50:49321",
+                "ip": "192.168.1.50",
+                "prefix_len": 24,
+                "interface_name": "en0",
+                "interface_kind": "WiredEthernet",
+                "is_on_link": true,
+                "enable_wan_relay": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let route_v = take_ffi_json(nemessix_core_sync_classify_local_route(route_req.as_ptr()));
+        assert_eq!(route_v["ok"], true);
+        assert_eq!(route_v["data"]["tier"], "Tier1A");
+        assert_eq!(route_v["data"]["excluded"], false);
+
+        // Compile roster via FFI matches Rust compile_roster bit-for-bit!
+        let admin = identity_from_u8(200);
+        let gid = "npg_fficompileroster0000000000";
+        let kr1 = make_key_rotation_det(gid, 1, 1, &[], &admin, &[&admin], &[0x71; 32], 71);
+        let g_ev = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            admin.device_id(),
+            admin.sign_secret(),
+            1000,
+            RosterOp::Genesis {
+                group_name: "FFIGroup".into(),
+                creator_display_name: "Admin".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *admin.sign_public(),
+                creator_kx_pub: *admin.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: kr1,
+            },
+        )
+        .unwrap();
+        let expected_compiled = compile_roster(std::slice::from_ref(&g_ev)).unwrap();
+        let compile_req = CString::new(
+            serde_json::json!({
+                "events": [g_ev],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let compile_v = take_ffi_json(nemessix_core_sync_compile_roster(compile_req.as_ptr()));
+        assert_eq!(compile_v["ok"], true);
+        assert_eq!(
+            compile_v["data"]["compiledStateHash"].as_str(),
+            Some(expected_compiled.compiled_state_hash.as_str())
+        );
+        assert_eq!(compile_v["data"]["activeKeyEpoch"], 1);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(50))]
+
+    #[test]
+    fn m1a_cg07_ffi_redact_and_watermark_proptest_roundtrip(
+        token_bytes in prop::collection::vec(b'a'..=b'z', 8..=40),
+        seq1 in 1u64..500,
+        seq2 in 1u64..500,
+    ) {
+        let token = String::from_utf8(token_bytes).unwrap();
+        let line = format!("uri=npp4://v4/{token} end");
+        let c_line = CString::new(line).unwrap();
+        let redacted_v = unsafe { take_ffi_json(nemessix_core_sync_redact_invite_uris(c_line.as_ptr())) };
+        prop_assert_eq!(&redacted_v["ok"], &serde_json::Value::Bool(true));
+        prop_assert_eq!(
+            redacted_v["data"].as_str(),
+            Some("uri=npp4://v4/<REDACTED> end")
+        );
+
+        let req1 = CString::new(
+            serde_json::json!({
+                "groupId": "npg_ffiprop0000000000000000000",
+                "originDeviceId": "npd_ffiprop0000000000000000000",
+                "highSeq": 0,
+                "originSeq": seq1,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let v1 = unsafe { take_ffi_json(nemessix_core_sync_advance_watermark(req1.as_ptr())) };
+        prop_assert_eq!(&v1["ok"], &serde_json::Value::Bool(true));
+        prop_assert_eq!(v1["data"]["verdict"].as_str(), Some("Accepted"));
+
+        let req2 = CString::new(
+            serde_json::json!({
+                "groupId": "npg_ffiprop0000000000000000000",
+                "originDeviceId": "npd_ffiprop0000000000000000000",
+                "highSeq": v1["data"]["highSeq"].as_u64().unwrap(),
+                "seenBitmapB64": v1["data"]["seenBitmapB64"].as_str().unwrap(),
+                "originSeq": seq2,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let v2 = unsafe { take_ffi_json(nemessix_core_sync_advance_watermark(req2.as_ptr())) };
+        prop_assert_eq!(&v2["ok"], &serde_json::Value::Bool(true));
+        let expected_verdict = if seq2 == seq1 {
+            "Duplicate"
+        } else if seq1 > seq2 && (seq1 - seq2) >= 256 {
+            "ExpiredReplay"
+        } else {
+            "Accepted"
+        };
+        prop_assert_eq!(v2["data"]["verdict"].as_str(), Some(expected_verdict));
     }
 }

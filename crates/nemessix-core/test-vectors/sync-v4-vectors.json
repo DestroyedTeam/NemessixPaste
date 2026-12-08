@@ -269,6 +269,118 @@
       "revokeBobGskHex": "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3",
       "revokeBobWrapEphemeralAliceHex": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
     },
+    "events": [
+      {
+        "schemaVersion": 4,
+        "eventId": "fc170be616cf8e57f57a34ae483a179e7c9feac8e2e5d8ce3049397ebc0f93aa",
+        "groupId": "npg_caqdaqcqmbyibefawdanbyhqae",
+        "height": 1,
+        "parentEventIds": [],
+        "actorDeviceId": "npd_xpcsfmlkxksvzmku7neb5jjc6m",
+        "displayTimestampMs": 1760000001000,
+        "op": {
+          "type": "GENESIS",
+          "groupName": "Nemessix-Vectors",
+          "creatorDisplayName": "Alice",
+          "creatorPlatform": "MACOS",
+          "creatorSignPub": [208, 74, 178, 50, 116, 43, 180, 171, 58, 19, 104, 189, 70, 21, 228, 230, 208, 34, 74, 183, 26, 1, 107, 175, 133, 32, 163, 50, 201, 119, 135, 55],
+          "creatorKxPub": [5, 42, 80, 119, 58, 200, 217, 23, 115, 242, 220, 150, 98, 225, 47, 13, 239, 233, 21, 228, 21, 184, 161, 200, 226, 10, 90, 61, 106, 178, 184, 67],
+          "computedMachineHint": null,
+          "keyRotation": {
+            "wrapVersion": 1,
+            "newKeyEpoch": 1,
+            "wrappedGskByDevice": {
+              "npd_xpcsfmlkxksvzmku7neb5jjc6m": {
+                "ephemeralKxPub": [96, 235, 50, 135, 236, 41, 168, 135, 73, 116, 104, 80, 104, 162, 217, 4, 113, 218, 157, 182, 28, 51, 1, 228, 71, 206, 36, 90, 76, 91, 63, 99],
+                "ciphertext": [104, 209, 185, 169, 120, 163, 217, 190, 127, 130, 68, 84, 6, 154, 251, 100, 235, 46, 87, 23, 22, 83, 32, 198, 255, 107, 8, 34, 207, 235, 141, 1, 8, 45, 117, 69, 178, 205, 211, 250, 118, 174, 202, 118, 163, 100, 143, 155]
+              }
+            }
+          }
+        },
+        "actorSignature": [43, 34, 219, 246, 221, 176, 184, 180, 157, 253, 140, 59, 226, 186, 101, 199, 186, 97, 11, 176, 118, 198, 86, 14, 53, 71, 173, 7, 221, 176, 175, 136, 200, 4, 5, 203, 223, 125, 167, 131, 186, 140, 141, 162, 28, 87, 116, 147, 67, 187, 173, 175, 158, 175, 66, 36, 49, 154, 145, 6, 78, 18, 80, 8]
+      },
+      {
+        "schemaVersion": 4,
+        "eventId": "784608c98d5b75c317dd98d6636ae30489ca505344574fb1e54d76a79f7dc12b",
+        "groupId": "npg_caqdaqcqmbyibefawdanbyhqae",
+        "height": 2,
+        "parentEventIds": [
+          "fc170be616cf8e57f57a34ae483a179e7c9feac8e2e5d8ce3049397ebc0f93aa"
+        ],
+        "actorDeviceId": "npd_xpcsfmlkxksvzmku7neb5jjc6m",
+        "displayTimestampMs": 1760000002000,
+        "op": {
+          "type": "ADD_MEMBER",
+          "joinIntent": {
+            "protocolVersion": 4,
+            "groupId": "npg_caqdaqcqmbyibefawdanbyhqae",
+            "inviterDeviceId": "npd_xpcsfmlkxksvzmku7neb5jjc6m",
+            "inviterSignPub": [208, 74, 178, 50, 116, 43, 180, 171, 58, 19, 104, 189, 70, 21, 228, 230, 208, 34, 74, 183, 26, 1, 107, 175, 133, 32, 163, 50, 201, 119, 135, 55],
+            "targetDeviceId": "npd_qy77tanr5lpde4evrnqewyjuaa",
+            "targetSignPub": [136, 75, 136, 87, 244, 234, 161, 97, 60, 97, 80, 77, 179, 77, 75, 234, 243, 70, 81, 122, 14, 49, 222, 60, 221, 212, 217, 180, 32, 29, 157, 11],
+            "targetKxPub": [15, 170, 104, 78, 210, 136, 103, 185, 127, 74, 106, 45, 238, 93, 248, 206, 151, 78, 118, 183, 1, 142, 63, 34, 161, 196, 207, 38, 120, 87, 15, 32],
+            "requestedRole": "ADMIN",
+            "sessionId": [65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65],
+            "nonceA": [66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66],
+            "nonceB": [67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67],
+            "spakeTranscriptHash": [68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68],
+            "rosterHeadHashes": [
+              "fc170be616cf8e57f57a34ae483a179e7c9feac8e2e5d8ce3049397ebc0f93aa"
+            ],
+            "expiresAtMs": 1760000180000,
+            "displayName": "Bob",
+            "platform": "WINDOWS",
+            "memberAcceptanceSig": [206, 232, 246, 196, 237, 249, 47, 156, 186, 95, 216, 54, 232, 240, 223, 181, 186, 225, 90, 118, 179, 109, 23, 2, 181, 210, 130, 164, 97, 200, 48, 95, 81, 166, 133, 215, 129, 217, 15, 29, 68, 150, 208, 98, 81, 153, 129, 104, 40, 170, 81, 22, 170, 181, 44, 48, 244, 40, 76, 25, 29, 217, 253, 0]
+          },
+          "computedMachineHint": null,
+          "keyRotation": {
+            "wrapVersion": 1,
+            "newKeyEpoch": 2,
+            "wrappedGskByDevice": {
+              "npd_qy77tanr5lpde4evrnqewyjuaa": {
+                "ephemeralKxPub": [174, 18, 186, 25, 86, 253, 6, 122, 71, 89, 95, 116, 248, 231, 182, 164, 56, 174, 75, 153, 216, 239, 235, 235, 31, 195, 242, 88, 173, 168, 184, 98],
+                "ciphertext": [96, 68, 6, 237, 234, 1, 148, 87, 126, 146, 83, 196, 134, 107, 122, 109, 22, 248, 192, 161, 116, 126, 244, 14, 196, 144, 156, 218, 112, 183, 240, 66, 222, 163, 134, 167, 29, 52, 172, 81, 0, 176, 125, 103, 176, 144, 132, 242]
+              },
+              "npd_xpcsfmlkxksvzmku7neb5jjc6m": {
+                "ephemeralKxPub": [212, 110, 184, 8, 224, 83, 150, 108, 180, 191, 229, 218, 234, 9, 142, 116, 173, 146, 226, 152, 93, 179, 215, 128, 46, 175, 23, 134, 164, 63, 74, 88],
+                "ciphertext": [30, 116, 149, 247, 252, 237, 134, 207, 83, 165, 98, 144, 135, 94, 235, 205, 47, 219, 250, 141, 191, 13, 25, 87, 167, 184, 230, 71, 199, 154, 231, 134, 238, 220, 23, 42, 233, 118, 56, 94, 218, 193, 72, 204, 255, 133, 210, 194]
+              }
+            }
+          }
+        },
+        "actorSignature": [153, 54, 80, 51, 154, 74, 58, 71, 220, 159, 98, 37, 226, 0, 139, 96, 141, 24, 168, 53, 117, 127, 251, 199, 192, 95, 12, 103, 126, 94, 70, 190, 36, 100, 92, 79, 6, 234, 239, 13, 106, 205, 166, 186, 2, 204, 11, 211, 231, 128, 116, 26, 21, 80, 92, 179, 89, 90, 134, 29, 255, 107, 160, 3]
+      },
+      {
+        "schemaVersion": 4,
+        "eventId": "1dd014241dfaff71eac0e96639233bb585e7c22ae536098ffa5b56511b0ebcc8",
+        "groupId": "npg_caqdaqcqmbyibefawdanbyhqae",
+        "height": 3,
+        "parentEventIds": [
+          "784608c98d5b75c317dd98d6636ae30489ca505344574fb1e54d76a79f7dc12b"
+        ],
+        "actorDeviceId": "npd_xpcsfmlkxksvzmku7neb5jjc6m",
+        "displayTimestampMs": 1760000003000,
+        "op": {
+          "type": "REVOKE_MEMBER",
+          "revokeSpec": {
+            "targetDeviceId": "npd_qy77tanr5lpde4evrnqewyjuaa",
+            "reason": "COMPROMISED",
+            "replacementDeviceId": null
+          },
+          "keyRotation": {
+            "wrapVersion": 1,
+            "newKeyEpoch": 3,
+            "wrappedGskByDevice": {
+              "npd_xpcsfmlkxksvzmku7neb5jjc6m": {
+                "ephemeralKxPub": [17, 118, 91, 60, 53, 124, 88, 245, 46, 241, 145, 6, 204, 134, 13, 175, 118, 21, 71, 150, 119, 124, 202, 109, 30, 142, 199, 179, 16, 138, 137, 103],
+                "ciphertext": [201, 91, 43, 106, 61, 141, 195, 154, 63, 195, 167, 177, 227, 202, 110, 81, 246, 43, 18, 202, 8, 141, 176, 52, 143, 152, 139, 153, 91, 58, 132, 167, 244, 241, 254, 133, 165, 72, 252, 56, 10, 74, 5, 246, 78, 219, 164, 190]
+              }
+            }
+          }
+        },
+        "actorSignature": [183, 209, 33, 37, 71, 17, 88, 13, 13, 98, 30, 254, 177, 72, 168, 135, 161, 227, 113, 201, 17, 156, 59, 64, 60, 10, 208, 84, 92, 191, 20, 242, 69, 169, 213, 195, 155, 39, 165, 86, 70, 14, 15, 60, 19, 210, 217, 150, 220, 41, 245, 229, 22, 50, 107, 253, 153, 254, 55, 0, 136, 242, 155, 4]
+      }
+    ],
     "expected": {
       "genesisEventId": "fc170be616cf8e57f57a34ae483a179e7c9feac8e2e5d8ce3049397ebc0f93aa",
       "genesisActorSignatureHex": "2b22dbf6ddb0b8b49dfd8c3be2ba65c7ba610bb076c6560e3547ad07ddb0af88c80405cbdf7da783ba8c8da21c57749343bbadaf9eaf4224319a91064e125008",

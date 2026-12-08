@@ -34,11 +34,13 @@ use nemessix_core::crypto::noise_xx::{
 };
 use nemessix_core::crypto::spake2::{
     build_rfc9382_transcript, compute_token_commitment, decode_and_verify_invite, derive_spake2_w,
-    encode_signed_invite, redact_invite_uris, HelloAckPayload, JoinIntent, JoinMode, MemberRole,
-    SignedInvite, Spake2Acceptor, Spake2Initiator, DEVICE_CONTEXT_NONCE, PROVISION_ENVELOPE_NONCE,
+    encode_signed_invite, redact_invite_uris, HelloAckPayload, JoinIntent, JoinMode,
+    LivePairingSessionContext, MemberRole, SignedInvite, Spake2Acceptor, Spake2Initiator,
+    DEVICE_CONTEXT_NONCE, PROVISION_ENVELOPE_NONCE,
 };
 use nemessix_core::group::roster::{
-    build_and_sign_event, compile_roster, KeyRotationSpec, RevokeReason, RevokeSpec, RosterOp,
+    build_and_sign_event, compile_roster, KeyRotationSpec, RevokeReason, RevokeSpec, RosterEvent,
+    RosterOp,
 };
 use nemessix_core::sync::dedup::{OriginWatermark, OriginWatermarkStore, WatermarkVerdict};
 
@@ -368,6 +370,7 @@ struct L2CryptoExpected {
 #[serde(rename_all = "camelCase")]
 struct RosterDagVector {
     inputs: RosterDagInputs,
+    events: Vec<RosterEvent>,
     expected: RosterDagExpected,
 }
 
@@ -591,7 +594,7 @@ fn vector_03_spake2_p256_pairing_v4_exact_match() {
     let exp = &v.expected;
 
     let session_id = decode_hex_fixed::<16>(&inp.session_id_hex);
-    let w = derive_spake2_w(inp.pin.as_bytes(), &session_id, &inp.a_device_id);
+    let w = derive_spake2_w(inp.pin.as_bytes(), &session_id, &inp.a_device_id).unwrap();
     assert_eq!(hex::encode(w.to_bytes()), exp.w_hex);
 
     let x = scalar_from_hex(&inp.x_scalar_hex);
@@ -727,7 +730,44 @@ fn vector_03_spake2_p256_pairing_v4_exact_match() {
         hex::encode(&ji.member_acceptance_sig),
         exp.join_intent_member_acceptance_sig_hex
     );
-    assert!(ji.verify().is_ok());
+    assert!(ji.verify_historical_signature_only().is_ok());
+    let live_ctx = LivePairingSessionContext {
+        expected_group_id: &inp.hello_ack.a_group_id,
+        expected_inviter_device_id: &inp.a_device_id,
+        expected_inviter_sign_pub: alice.sign_public(),
+        expected_session_id: &session_id,
+        expected_nonce_a: &nonce_a,
+        expected_nonce_b: &nonce_b,
+        expected_spake_transcript_hash: keys_b.spake_transcript_hash(),
+        now_ms: inp.join_intent.expires_at_ms,
+    };
+    assert!(ji.verify_against_session(&live_ctx).is_ok());
+
+    // Also verify live random-scalar SPAKE2 constructors (`Result<_, Spake2Error>`)
+    let live_init = Spake2Initiator::new(
+        inp.pin.as_bytes(),
+        session_id,
+        &inp.b_device_id,
+        &inp.a_device_id,
+    )
+    .unwrap();
+    let live_acc = Spake2Acceptor::new(
+        inp.pin.as_bytes(),
+        session_id,
+        &inp.b_device_id,
+        &inp.a_device_id,
+    )
+    .unwrap();
+    let live_pa = *live_init.public_share();
+    let live_pb = *live_acc.public_share();
+    let live_kb = live_init.finish(&live_pb).unwrap();
+    let live_ka = live_acc.finish(&live_pa).unwrap();
+    assert_eq!(
+        live_ka.spake_transcript_hash(),
+        live_kb.spake_transcript_hash()
+    );
+    assert!(live_ka.verify_confirm_b(live_kb.confirm_b()).is_ok());
+    assert!(live_kb.verify_confirm_a(live_ka.confirm_a()).is_ok());
 }
 
 #[test]
@@ -1396,8 +1436,16 @@ fn vector_07_roster_dag_canonical_exact_match() {
         exp.revoke_member_actor_signature_hex
     );
 
-    // Verify order-invariance: reverse delivery order yields bit-identical compiled state!
+    let constructed_events = vec![e_genesis.clone(), e_add_bob.clone(), e_revoke_bob.clone()];
+    assert_eq!(
+        v.events, constructed_events,
+        "roster_dag_canonical.events in sync-v4-vectors.json must match freshly constructed [genesis, add_bob, revoke_bob]"
+    );
+
+    // Verify order-invariance: forward JSON vector events AND reverse delivery order yield bit-identical CompiledRoster!
+    let compiled_from_json = compile_roster(&v.events).unwrap();
     let compiled = compile_roster(&[e_revoke_bob, e_add_bob, e_genesis]).unwrap();
+    assert_eq!(compiled_from_json, compiled);
     assert_eq!(compiled.compiled_state_hash, exp.compiled_state_hash);
     assert_eq!(compiled.head_hashes, exp.head_hashes);
     assert_eq!(compiled.active_key_epoch, exp.active_key_epoch);
@@ -1435,6 +1483,7 @@ fn vector_08_origin_watermark_v4_exact_match() {
     }
 
     assert_eq!(store.len(), v.expected_entries.len());
+    let mut restored_store = OriginWatermarkStore::new();
     for entry in &v.expected_entries {
         let wm = store
             .get(&entry.group_id, &entry.origin_device_id)
@@ -1443,9 +1492,16 @@ fn vector_08_origin_watermark_v4_exact_match() {
         let be = wm.bitmap_to_be_bytes();
         assert_eq!(hex::encode(be), entry.seen_bitmap_hex);
 
-        // Verify exact 32-byte roundtrip restore
+        // Verify exact 32-byte roundtrip restore and store invariant restoration
         let restored = OriginWatermark::from_high_seq_and_be_bytes(entry.high_seq, be);
         assert_eq!(restored, *wm);
+        restored_store
+            .restore(&entry.group_id, &entry.origin_device_id, restored)
+            .unwrap();
+        assert_eq!(
+            restored_store.get(&entry.group_id, &entry.origin_device_id),
+            Some(&restored)
+        );
     }
 }
 
