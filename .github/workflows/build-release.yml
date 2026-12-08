@@ -140,8 +140,109 @@ jobs:
           path: cli/dist/
           if-no-files-found: error
 
+  build-rust-core:
+    needs: [check-dylib-cache]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - jna_arch: darwin-aarch64
+            rust_target: aarch64-apple-darwin
+            lib_name: libnemessix_core.dylib
+            os: macos-26
+            cross_linker_pkg: ""
+            linker_env: ""
+          - jna_arch: darwin-x86-64
+            rust_target: x86_64-apple-darwin
+            lib_name: libnemessix_core.dylib
+            os: macos-26
+            cross_linker_pkg: ""
+            linker_env: ""
+          - jna_arch: win32-x86-64
+            rust_target: x86_64-pc-windows-msvc
+            lib_name: nemessix_core.dll
+            os: windows-2022
+            cross_linker_pkg: ""
+            linker_env: ""
+          - jna_arch: linux-x86-64
+            rust_target: x86_64-unknown-linux-gnu
+            lib_name: libnemessix_core.so
+            os: ubuntu-24.04
+            cross_linker_pkg: ""
+            linker_env: ""
+          - jna_arch: linux-aarch64
+            rust_target: aarch64-unknown-linux-gnu
+            lib_name: libnemessix_core.so
+            os: ubuntu-24.04
+            cross_linker_pkg: gcc-aarch64-linux-gnu
+            linker_env: aarch64-linux-gnu-gcc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python for binary architecture verification
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux aarch64 cross-linker
+        if: matrix.cross_linker_pkg != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.cross_linker_pkg }}
+
+      - name: Set up Rust toolchain for ${{ matrix.rust_target }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Ensure Rust target ${{ matrix.rust_target }} is installed
+        run: rustup target add "${{ matrix.rust_target }}"
+
+      - name: Cache Rust nemessix-core build artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/nemessix-core/target/${{ matrix.rust_target }}
+          key: release-cargo-${{ matrix.jna_arch }}-${{ hashFiles('crates/nemessix-core/Cargo.lock') }}
+          restore-keys: |
+            release-cargo-${{ matrix.jna_arch }}-
+
+      - name: Build crates/nemessix-core (${{ matrix.jna_arch }})
+        working-directory: crates/nemessix-core
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: ${{ matrix.linker_env }}
+        run: |
+          if [ -z "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER" ]; then
+            unset CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+          fi
+          cargo build --release --target "${{ matrix.rust_target }}"
+
+      - name: Stage and verify nemessix-core (${{ matrix.jna_arch }})
+        run: |
+          mkdir -p "rust-core-staging/${{ matrix.jna_arch }}"
+          cp "crates/nemessix-core/target/${{ matrix.rust_target }}/release/${{ matrix.lib_name }}" \
+            "rust-core-staging/${{ matrix.jna_arch }}/${{ matrix.lib_name }}"
+          python scripts/packaged-runtime-guard.py rust-core \
+            --staging rust-core-staging \
+            --target "${{ matrix.jna_arch }}"
+
+      - name: Upload nemessix-core (${{ matrix.jna_arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-core-${{ matrix.jna_arch }}
+          path: rust-core-staging/
+          if-no-files-found: error
+          retention-days: 7
+
   build-ubuntu:
-    needs: [check-dylib-cache, build-macos]
+    needs: [check-dylib-cache, build-macos, build-rust-core]
     runs-on: ubuntu-latest
     env:
       APPLE_ASP: ${{ secrets.APPLE_ASP }}
@@ -238,8 +339,15 @@ jobs:
           key: mac-dylib-darwin-aarch64-${{ hashFiles('**/*.swift', '**/dylib-mini-sys.properties') }}
           enableCrossOsArchive: true
 
+      - name: Download cross-platform Rust nemessix-core libraries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: rust-core-*
+          path: app/rust-core
+          merge-multiple: true
+
       - name: Build with Gradle
-        run: ./gradlew app:build -PintegrationTests
+        run: ./gradlew app:build -PintegrationTests -PrequireAllRustCoreTargets=true
 
       - name: Cache Kotlin/Native toolchain
         uses: actions/cache@v5
@@ -282,6 +390,26 @@ jobs:
           else
             echo "Directory does not exist!"
           fi
+
+      - name: Verify Rust Core Libraries
+        run: |
+          python3 scripts/packaged-runtime-guard.py rust-core \
+            --staging app/build/generated/rust \
+            --all-release-targets
+
+          APP_JARS="$(find app/build/libs -maxdepth 1 -type f -name 'app-desktop-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | sort)"
+          APP_JAR_COUNT="$(printf '%s\n' "$APP_JARS" | sed '/^$/d' | wc -l | tr -d ' ')"
+          if [ "$APP_JAR_COUNT" -ne 1 ]; then
+            echo "Error: Expected exactly 1 desktop app JAR in app/build/libs, found $APP_JAR_COUNT:" >&2
+            printf '%s\n' "$APP_JARS" >&2
+            ls -la app/build/libs || true
+            exit 1
+          fi
+          APP_JAR="$(printf '%s\n' "$APP_JARS" | head -n 1)"
+          echo "Verifying all 5 release Rust core libraries inside: $APP_JAR"
+          python3 scripts/packaged-runtime-guard.py rust-core \
+            --package "$APP_JAR" \
+            --all-release-targets
 
       - name: Prepare OpenSSL libcrypto jars
         run: ./gradlew app:prepareOpenSslLibs
