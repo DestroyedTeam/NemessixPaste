@@ -84,10 +84,7 @@ pub fn parse_im_richedit_xml(xml: &str) -> Result<ImRichDocument, String> {
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                let is_empty = matches!(
-                    std::str::from_utf8(e.name().as_ref()),
-                    Ok(_)
-                );
+                let is_empty = std::str::from_utf8(e.name().as_ref()).is_ok();
                 let _ = is_empty;
                 let tag_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 if tag_name.eq_ignore_ascii_case("EditElement") {
@@ -112,7 +109,7 @@ pub fn parse_im_richedit_xml(xml: &str) -> Result<ImRichDocument, String> {
                         }
                     }
                     // For self-closing `<EditElement .../>`, flush immediately.
-                    if matches!(xml_event_is_empty(xml, reader.buffer_position()), true)
+                    if xml_event_is_empty(xml, reader.buffer_position())
                         || current_filepath.is_some()
                         || current_shortcut.is_some()
                     {
@@ -130,19 +127,15 @@ pub fn parse_im_richedit_xml(xml: &str) -> Result<ImRichDocument, String> {
                     }
                 }
             }
-            Ok(Event::CData(ref e)) => {
-                if inside_edit_element {
-                    current_text.push_str(&String::from_utf8_lossy(e.as_ref()));
-                }
+            Ok(Event::CData(ref e)) if inside_edit_element => {
+                current_text.push_str(&String::from_utf8_lossy(e.as_ref()));
             }
-            Ok(Event::Text(ref e)) => {
-                if inside_edit_element {
-                    let raw = String::from_utf8_lossy(e.as_ref());
-                    if let Ok(unescaped) = quick_xml::escape::unescape(&raw) {
-                        current_text.push_str(&unescaped);
-                    } else {
-                        current_text.push_str(&raw);
-                    }
+            Ok(Event::Text(ref e)) if inside_edit_element => {
+                let raw = String::from_utf8_lossy(e.as_ref());
+                if let Ok(unescaped) = quick_xml::escape::unescape(&raw) {
+                    current_text.push_str(&unescaped);
+                } else {
+                    current_text.push_str(&raw);
                 }
             }
             Ok(Event::End(ref e)) => {

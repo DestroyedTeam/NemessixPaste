@@ -829,4 +829,172 @@ object NemessixCoreBridge {
                 readAndFree(api, api.nemessix_core_project_composite(req)),
             ).getOrThrow()
         }
+
+    // -----------------------------------------------------------------------
+    // SyncGroup v4 (`sync-core`) M1A FFI bridge wrappers
+    // -----------------------------------------------------------------------
+
+    fun syncGenerateIdentity(): Result<SyncGeneratedIdentity> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<SyncGeneratedIdentity>(
+                readAndFree(api, api.nemessix_core_sync_generate_identity()),
+            ).getOrThrow()
+        }
+
+    fun syncDeriveDeviceId(signPublicKeyB64: String): Result<String> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<String>(
+                readAndFree(api, api.nemessix_core_sync_derive_device_id(signPublicKeyB64)),
+            ).getOrThrow()
+        }
+
+    fun syncComputeMachineHint(
+        groupHintKeyB64: String,
+        osHardwareUuidB64: String,
+    ): Result<String> =
+        runCatching {
+            val api = requireApi()
+            val req =
+                json.encodeToString(
+                    SyncMachineHintRequest(
+                        groupHintKeyB64 = groupHintKeyB64,
+                        osHardwareUuidB64 = osHardwareUuidB64,
+                    ),
+                )
+            decodeEnvelope<String>(
+                readAndFree(api, api.nemessix_core_sync_compute_machine_hint(req)),
+            ).getOrThrow()
+        }
+
+    fun syncEncodeInvite(request: SyncEncodeInviteRequest): Result<String> =
+        runCatching {
+            val api = requireApi()
+            val req = json.encodeToString(request)
+            decodeEnvelope<String>(
+                readAndFree(api, api.nemessix_core_sync_encode_invite(req)),
+            ).getOrThrow()
+        }
+
+    fun syncDecodeVerifyInvite(
+        uri: String,
+        nowMs: Long,
+    ): Result<SyncDecodedInvite> =
+        runCatching {
+            val api = requireApi()
+            val req = json.encodeToString(SyncDecodeInviteRequest(uri = uri, nowMs = nowMs))
+            decodeEnvelope<SyncDecodedInvite>(
+                readAndFree(api, api.nemessix_core_sync_decode_verify_invite(req)),
+            ).getOrThrow()
+        }
+
+    fun syncRedactInviteUris(text: String): Result<String> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<String>(
+                readAndFree(api, api.nemessix_core_sync_redact_invite_uris(text)),
+            ).getOrThrow()
+        }
+
+    fun syncCompileRosterRawJson(requestJson: String): Result<String> =
+        runCatching {
+            val api = requireApi()
+            readAndFree(api, api.nemessix_core_sync_compile_roster(requestJson))
+                ?: error("nemessix_core_sync_compile_roster returned null pointer")
+        }
+
+    fun syncClassifyLocalRoute(requestJson: String): Result<SyncClassifyRouteResult> =
+        runCatching {
+            val api = requireApi()
+            decodeEnvelope<SyncClassifyRouteResult>(
+                readAndFree(api, api.nemessix_core_sync_classify_local_route(requestJson)),
+            ).getOrThrow()
+        }
+
+    fun syncAdvanceWatermark(request: SyncAdvanceWatermarkRequest): Result<SyncAdvanceWatermarkResult> =
+        runCatching {
+            val api = requireApi()
+            val req = json.encodeToString(request)
+            decodeEnvelope<SyncAdvanceWatermarkResult>(
+                readAndFree(api, api.nemessix_core_sync_advance_watermark(req)),
+            ).getOrThrow()
+        }
 }
+
+@Serializable
+data class SyncGeneratedIdentity(
+    val deviceId: String,
+    val signPublicKeyB64: String,
+    val kxPublicKeyB64: String,
+    val signSecretKeyB64: String,
+    val kxSecretKeyB64: String,
+)
+
+@Serializable
+data class SyncMachineHintRequest(
+    val groupHintKeyB64: String,
+    val osHardwareUuidB64: String,
+)
+
+@Serializable
+data class SyncEncodeInviteRequest(
+    val sessionIdB64: String,
+    val groupId: String,
+    val inviterDeviceId: String,
+    val inviterSignPubB64: String,
+    val inviterSignSecretB64: String,
+    val inviterName: String,
+    val endpoints: List<String>,
+    val relayHint: String? = null,
+    val joinMode: String,
+    val expiresAtMs: Long,
+    val ephemeralJoinTokenB64: String? = null,
+)
+
+@Serializable
+data class SyncDecodeInviteRequest(
+    val uri: String,
+    val nowMs: Long,
+)
+
+@Serializable
+data class SyncDecodedInvite(
+    val version: Int,
+    val sessionIdB64: String,
+    val groupId: String,
+    val inviterDeviceId: String,
+    val inviterSignPubB64: String,
+    val inviterName: String,
+    val endpoints: List<String>,
+    val relayHint: String? = null,
+    val joinMode: String,
+    val expiresAtMs: Long,
+    val hasEphemeralToken: Boolean,
+)
+
+@Serializable
+data class SyncClassifyRouteResult(
+    val tier: String,
+    val priorityWeight: Int,
+    val connectTimeoutMs: Long,
+    val probeTimeoutMs: Long,
+    val staggerDelayMs: Long? = null,
+    val excluded: Boolean,
+)
+
+@Serializable
+data class SyncAdvanceWatermarkRequest(
+    val groupId: String,
+    val originDeviceId: String,
+    val highSeq: Long = 0,
+    val seenBitmapB64: String? = null,
+    val originSeq: Long,
+)
+
+@Serializable
+data class SyncAdvanceWatermarkResult(
+    val verdict: String,
+    val highSeq: Long,
+    val seenBitmapB64: String,
+)

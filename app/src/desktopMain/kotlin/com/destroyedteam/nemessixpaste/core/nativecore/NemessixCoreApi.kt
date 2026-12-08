@@ -105,6 +105,26 @@ interface NemessixCoreApi : Library {
 
     fun nemessix_core_generate_thumbnail(reqJson: String): Pointer?
 
+    // SyncGroup v4 (`sync-core`) panic-safe C-ABI exports (M1A)
+
+    fun nemessix_core_sync_generate_identity(): Pointer?
+
+    fun nemessix_core_sync_derive_device_id(signPubB64: String): Pointer?
+
+    fun nemessix_core_sync_compute_machine_hint(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_encode_invite(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_decode_verify_invite(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_redact_invite_uris(text: String): Pointer?
+
+    fun nemessix_core_sync_compile_roster(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_classify_local_route(reqJson: String): Pointer?
+
+    fun nemessix_core_sync_advance_watermark(reqJson: String): Pointer?
+
     companion object {
         val INSTANCE: NemessixCoreApi? by lazy {
             runCatching {

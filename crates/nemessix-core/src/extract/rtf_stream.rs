@@ -1535,7 +1535,7 @@ mod tests {
         // Deeply nested braces beyond MAX_BRACE_DEPTH must not stack-overflow or OOM.
         let mut deep = vec![b'{'; 6000];
         deep.extend_from_slice(b"\\rtf1 deep");
-        deep.extend(std::iter::repeat(b'}').take(6000));
+        deep.extend(std::iter::repeat_n(b'}', 6000));
         let _ = extract_rtf_plain_text(&deep);
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(feature = "text-core")]
+
 use base64::Engine as _;
 use nemessix_core::bigbang::{
     build_search_tokens, rejoin_tokens, tokenize_big_bang, ChipCategory, EntityKind, RejoinMode,
@@ -713,7 +715,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
             window_title: None,
             force_plain_text: true,
             allow_native_im_xml: true,
-            content: mixed_text_img.clone(),
+            content: mixed_text_img,
         });
         assert_eq!(p.profile, PasteProfile::P1PlainText);
         assert!(p.emit_plain_text);
@@ -732,7 +734,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
             window_title: None,
             force_plain_text: false,
             allow_native_im_xml: true,
-            content: single_img.clone(),
+            content: single_img,
         });
         assert_eq!(p.profile, PasteProfile::P2SingleImageBitmap);
         assert!(p.emit_bitmap_image);
@@ -751,7 +753,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
             window_title: None,
             force_plain_text: false,
             allow_native_im_xml: true,
-            content: multi_files.clone(),
+            content: multi_files,
         });
         assert_eq!(p.profile, PasteProfile::P3FileBatch);
         assert!(p.emit_file_list);
@@ -765,7 +767,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
         window_title: None,
         force_plain_text: false,
         allow_native_im_xml: true,
-        content: mixed_text_img.clone(),
+        content: mixed_text_img,
     });
     assert_eq!(p_notes.profile, PasteProfile::P5NativeDocRich);
     assert!(p_notes.emit_flat_rtfd);
@@ -776,7 +778,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
         window_title: None,
         force_plain_text: false,
         allow_native_im_xml: true,
-        content: mixed_text_img.clone(),
+        content: mixed_text_img,
     });
     assert_eq!(p_lo_linux.profile, PasteProfile::P5NativeDocRich);
     assert!(!p_lo_linux.emit_flat_rtfd);
@@ -789,7 +791,7 @@ fn paste_profile_exhaustive_three_os_matrix() {
         window_title: None,
         force_plain_text: false,
         allow_native_im_xml: false,
-        content: mixed_text_img.clone(),
+        content: mixed_text_img,
     });
     assert_eq!(p_qq_seq.profile, PasteProfile::P6SplitOrNativeIm);
     assert_eq!(p_qq_seq.delivery_mode, PasteDeliveryMode::SequentialSteps);

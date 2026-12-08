@@ -134,7 +134,7 @@ fn parse_dot_stat_table(dot_blob: &[u8], endian: Endian) -> HashMap<String, u32>
         };
         stat_lens.push(slen as usize);
     }
-    for (name, slen) in names.into_iter().zip(stat_lens.into_iter()) {
+    for (name, slen) in names.into_iter().zip(stat_lens) {
         let Ok(stat_bytes) = read_slice(dot_blob, &mut off, slen) else {
             break;
         };
@@ -253,9 +253,9 @@ pub fn parse_flat_rtfd(bytes: &[u8]) -> Result<RtfdExtractResult, String> {
     if &bytes[0..4] != b"rtfd" {
         return Err("flat-rtfd missing 'rtfd' magic header".into());
     }
-    let endian = if &bytes[8..12] == [3, 0, 0, 0] {
+    let endian = if bytes[8..12] == [3, 0, 0, 0] {
         Endian::Little
-    } else if &bytes[8..12] == [0, 0, 0, 3] {
+    } else if bytes[8..12] == [0, 0, 0, 3] {
         Endian::Big
     } else {
         return Err("flat-rtfd unrecognized directory version/endianness".into());
