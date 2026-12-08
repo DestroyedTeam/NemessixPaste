@@ -90,6 +90,8 @@ class PairingV4RateLimiter(
             if (activeSessionCount > COOKIE_CHALLENGE_THRESHOLD) {
                 val valid = verifyStatelessCookie(sourceIp, sessionId, providedCookie, now)
                 if (!valid) {
+                    // Count cookie challenge issuance against per-IP budget (M1B-G-12 / M1B-021).
+                    queue.addLast(now)
                     val freshCookie = issueStatelessCookie(sourceIp, sessionId, now)
                     return@withLock HelloDecision.CookieChallenge(freshCookie)
                 }

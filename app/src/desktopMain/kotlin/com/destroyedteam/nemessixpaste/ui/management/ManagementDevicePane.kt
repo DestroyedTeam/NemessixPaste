@@ -342,10 +342,8 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                             scope.launch {
                                 try {
                                     val result =
-                                        syncGroupService.confirmLegacyV2ToV4Upgrade(
+                                        syncGroupService.initiateLegacyV2ToV4Upgrade(
                                             legacyAppInstanceId = legacyPeer.appInstanceId,
-                                            peerDeviceId = legacyPeer.appInstanceId,
-                                            joinIntentJson = "",
                                         )
                                     if (result.isFailure) {
                                         screens.navigate(PairingCode)

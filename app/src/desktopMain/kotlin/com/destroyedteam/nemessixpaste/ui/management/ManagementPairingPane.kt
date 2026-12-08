@@ -261,7 +261,8 @@ private fun ManagementPairingV4Workbench(
         }
         val digits = trimmedPin.filter { it.isDigit() }
         val effectiveBeacon = resolveSelectedBeacon(state.discoveredBeacons, selectedBeaconId)
-        val endpoint = trimmedManual.ifBlank { effectiveBeacon?.endpoints?.firstOrNull() }
+        val normalizedManual = normalizeManualEndpoint(trimmedManual)
+        val endpoint = normalizedManual.ifBlank { effectiveBeacon?.endpoints?.firstOrNull() }
         launchJoin(
             pin = digits.takeIf { it.length == 6 },
             targetEndpoint = endpoint,
@@ -1783,16 +1784,28 @@ private fun formatSixDigitPin(pin: String?): String {
     }
 }
 
+private fun normalizeManualEndpoint(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("npp4://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    // Wrap bare IPv6 literals (multiple colons, not already bracketed) in brackets (M1B-G-14).
+    if (!trimmed.startsWith("[") && trimmed.count { it == ':' } >= 2) {
+        return "[$trimmed]"
+    }
+    return trimmed
+}
+
 private fun formatPairingCountdown(remainingMs: Long): String {
     val totalSeconds = ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L).toInt()
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
-    return if (minutes > 0) {
-        val padded = seconds.toString().padStart(2, '0')
-        "$minutes:$padded"
-    } else {
-        "${totalSeconds}s"
-    }
+    val padded = seconds.toString().padStart(2, '0')
+    return "$minutes:$padded"
 }
 
 private fun roleCopyText(

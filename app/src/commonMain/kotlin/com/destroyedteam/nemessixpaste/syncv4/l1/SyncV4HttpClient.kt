@@ -450,13 +450,14 @@ class SyncV4HttpClient(
 
                 if (respMacB64 == null) {
                     val errCode = respErrorCode ?: "L1_UNAUTHENTICATED_RESPONSE"
-                    val errText = runCatching { response.bodyAsText() }.getOrDefault("")
+                    val rawErrText = runCatching { response.bodyAsText() }.getOrDefault("")
+                    val safeErrText = sanitizeUntrustedPeerErrorBody(rawErrText)
                     throw L1HttpTransportException(
                         statusCode = response.status.value,
                         errorCode = errCode,
                         message =
                             "L1 request $normalizedMethod $path rejected " +
-                                "(${response.status.value} $errCode): $errText",
+                                "(${response.status.value} $errCode): $safeErrText",
                     )
                 }
 
@@ -489,11 +490,11 @@ class SyncV4HttpClient(
                             "Missing ${L1HttpHeaders.REQ_SALT} echo header",
                         )
                 val respHeaderSha256B64 =
-                    response.headers[L1HttpHeaders.HEADER_SHA256]
-                        ?: L1HttpCryptoHelper.computeResponseHeaderSha256B64(
-                            crypto,
-                            response.contentType()?.withoutParameters()?.toString() ?: "application/json",
-                            chunkIndex,
+                    response.headers[L1HttpHeaders.HEADER_SHA256]?.takeIf { it.isNotBlank() }
+                        ?: throw L1HttpTransportException(
+                            response.status.value,
+                            "L1_RESPONSE_BINDING_MISMATCH",
+                            "Missing ${L1HttpHeaders.HEADER_SHA256} header",
                         )
                 val respFramedBody = response.readRawBytes()
 
@@ -731,9 +732,28 @@ class SyncV4HttpClient(
             postRosterSync(peerDeviceId, target.first, target.second, requestJson)
         }
 
+    private fun sanitizeUntrustedPeerErrorBody(raw: String): String {
+        val redacted =
+            crypto
+                .redactInviteUris(raw)
+                .getOrElse {
+                    raw.replace(Regex("npp4://v4/[^\\s\"'<>]+"), "npp4://v4/<REDACTED>")
+                }
+        val cleaned = redacted.replace(Regex("[\\r\\n\\t]+"), " ").trim()
+        return if (cleaned.length > MAX_UNTRUSTED_ERROR_BODY_CHARS) {
+            cleaned.take(MAX_UNTRUSTED_ERROR_BODY_CHARS) + "..."
+        } else {
+            cleaned
+        }
+    }
+
     fun close() {
         if (ownsHttpClient) {
             client.close()
         }
+    }
+
+    companion object {
+        private const val MAX_UNTRUSTED_ERROR_BODY_CHARS = 256
     }
 }

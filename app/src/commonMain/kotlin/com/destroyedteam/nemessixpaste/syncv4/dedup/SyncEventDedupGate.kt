@@ -45,27 +45,56 @@ class SyncEventDedupGate(
     ) -> Result<WatermarkAdvanceOutcome>,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
 ) {
-    private val mutex = Mutex()
-    private val inFlight = HashSet<String>()
+    private val registryMutex = Mutex()
+    private val originMutexes = HashMap<String, Mutex>()
+    private val inFlightEventIds = HashSet<String>()
+    private val inFlightOriginSeqs = HashSet<String>()
     private val codecs = getCodecsUtils()
 
-    private fun key(
+    private fun originKey(
+        groupId: String,
+        originDeviceId: String,
+    ): String = "$groupId|$originDeviceId"
+
+    private fun eventKey(
         groupId: String,
         originDeviceId: String,
         eventId: String,
     ): String = "$groupId|$originDeviceId|$eventId"
 
+    private fun seqKey(
+        groupId: String,
+        originDeviceId: String,
+        originSeq: Long,
+    ): String = "$groupId|$originDeviceId|seq:$originSeq"
+
+    private suspend fun mutexForOrigin(
+        groupId: String,
+        originDeviceId: String,
+    ): Mutex =
+        registryMutex.withLock {
+            originMutexes.getOrPut(originKey(groupId, originDeviceId)) { Mutex() }
+        }
+
     /**
-     * Evaluates and atomically reserves an incoming [SyncEventEnvelope].
+     * Evaluates and atomically reserves an incoming [SyncEventEnvelope] serialized per
+     * `(groupId, originDeviceId)` (closing M1B-G-08).
+     *
+     * Reserves BOTH `(groupId, originDeviceId, eventId)` AND `(groupId, originDeviceId, originSeq)`
+     * so concurrent HTTP + WS arrivals for the same origin sequence (even with differing eventIds)
+     * can never both pass side effects.
+     *
      * If [DedupDecision.ACCEPTED] is returned, the caller MUST subsequently call either
      * [commitProcessed] (on success) or [releaseInFlight] (on transient failure so a retry
      * with the same `eventId` is not permanently lost).
      */
     suspend fun tryAcquireIncoming(envelope: SyncEventEnvelope): DedupDecision {
         if (envelope.originSeq <= 0L) return DedupDecision.INVALID_SEQ
-        val k = key(envelope.groupId, envelope.originDeviceId, envelope.eventId)
-        return mutex.withLock {
-            if (k in inFlight) {
+        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
+        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
+        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
+        return originMutex.withLock {
+            if (eKey in inFlightEventIds || sKey in inFlightOriginSeqs) {
                 return@withLock DedupDecision.DUPLICATE_ACK
             }
             if (syncGroupDao.existsSeenEvent(envelope.groupId, envelope.originDeviceId, envelope.eventId)) {
@@ -85,7 +114,8 @@ class SyncEventDedupGate(
                 }
             when (evaluated.verdict) {
                 "Accepted" -> {
-                    inFlight.add(k)
+                    inFlightEventIds.add(eKey)
+                    inFlightOriginSeqs.add(sKey)
                     DedupDecision.ACCEPTED
                 }
                 "Duplicate" -> DedupDecision.DUPLICATE_ACK
@@ -97,7 +127,7 @@ class SyncEventDedupGate(
 
     /**
      * Atomically commits the persistent watermark, seen-event record, and `PasteEventIndexEntity`
-     * after the payload has been accepted/persisted, and clears the `IN_FLIGHT` lock.
+     * after the payload has been accepted/persisted, and clears the `IN_FLIGHT` locks.
      */
     suspend fun commitProcessed(
         envelope: SyncEventEnvelope,
@@ -105,9 +135,11 @@ class SyncEventDedupGate(
         transferState: String = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
         manifestJson: String? = null,
     ): DedupDecision {
-        val k = key(envelope.groupId, envelope.originDeviceId, envelope.eventId)
+        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
+        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
         val now = nowMs()
-        return mutex.withLock {
+        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
+        return originMutex.withLock {
             try {
                 if (syncGroupDao.existsSeenEvent(envelope.groupId, envelope.originDeviceId, envelope.eventId)) {
                     return@withLock DedupDecision.DUPLICATE_ACK
@@ -173,15 +205,19 @@ class SyncEventDedupGate(
                 )
                 DedupDecision.ACCEPTED
             } finally {
-                inFlight.remove(k)
+                inFlightEventIds.remove(eKey)
+                inFlightOriginSeqs.remove(sKey)
             }
         }
     }
 
     suspend fun releaseInFlight(envelope: SyncEventEnvelope) {
-        val k = key(envelope.groupId, envelope.originDeviceId, envelope.eventId)
-        mutex.withLock {
-            inFlight.remove(k)
+        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
+        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
+        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
+        originMutex.withLock {
+            inFlightEventIds.remove(eKey)
+            inFlightOriginSeqs.remove(sKey)
         }
     }
 }

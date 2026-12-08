@@ -31,6 +31,8 @@ import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -44,6 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -230,7 +233,7 @@ fun Routing.cliRouting(
                             call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                             return@post
                         }
-                    val req = runCatching { call.receive<CliPairV4OpenRequest>() }.getOrDefault(CliPairV4OpenRequest())
+                    val req = receiveOrRespondBadRequest<CliPairV4OpenRequest>(call) ?: return@post
                     call.respond(svc.openPairV4(req))
                 }
 
@@ -240,7 +243,7 @@ fun Routing.cliRouting(
                             call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                             return@post
                         }
-                    val req = call.receive<CliPairV4JoinRequest>()
+                    val req = receiveOrRespondBadRequest<CliPairV4JoinRequest>(call) ?: return@post
                     call.respond(svc.joinPairV4(req))
                 }
 
@@ -250,7 +253,7 @@ fun Routing.cliRouting(
                             call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                             return@post
                         }
-                    val req = call.receive<CliPairV4ApproveRequest>()
+                    val req = receiveOrRespondBadRequest<CliPairV4ApproveRequest>(call) ?: return@post
                     svc.approvePairV4(req).fold(
                         onSuccess = { call.respond(it) },
                         onFailure = {
@@ -279,10 +282,7 @@ fun Routing.cliRouting(
                             call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                             return@post
                         }
-                    val req =
-                        runCatching { call.receive<CliPairCancelRequest>() }.getOrDefault(
-                            CliPairCancelRequest(""),
-                        )
+                    val req = receiveOrRespondBadRequest<CliPairCancelRequest>(call) ?: return@post
                     call.respond(svc.cancelPairV4(req.sessionId))
                 }
             }
@@ -313,7 +313,7 @@ fun Routing.cliRouting(
                         call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                         return@post
                     }
-                val req = call.receive<CliGroupRevokeRequest>()
+                val req = receiveOrRespondBadRequest<CliGroupRevokeRequest>(call) ?: return@post
                 if (req.deviceId.isBlank()) {
                     call.respond(HttpStatusCode.BadRequest, CliMessageDto("deviceId must not be blank."))
                     return@post
@@ -335,7 +335,7 @@ fun Routing.cliRouting(
                         call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                         return@post
                     }
-                val req = runCatching { call.receive<CliGroupMergeRequest>() }.getOrDefault(CliGroupMergeRequest())
+                val req = receiveOrRespondBadRequest<CliGroupMergeRequest>(call) ?: return@post
                 svc.mergeGroup(req).fold(
                     onSuccess = { call.respond(it) },
                     onFailure = {
@@ -353,7 +353,7 @@ fun Routing.cliRouting(
                         call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
                         return@post
                     }
-                val req = call.receive<CliGroupRenameRequest>()
+                val req = receiveOrRespondBadRequest<CliGroupRenameRequest>(call) ?: return@post
                 if (req.name.isBlank()) {
                     call.respond(HttpStatusCode.BadRequest, CliMessageDto("Group name must not be blank."))
                     return@post
@@ -371,6 +371,20 @@ fun Routing.cliRouting(
         }
     }
 }
+
+private suspend inline fun <reified T : Any> receiveOrRespondBadRequest(call: ApplicationCall): T? =
+    try {
+        call.receive<T>()
+    } catch (_: BadRequestException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    } catch (_: ContentTransformationException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    } catch (_: SerializationException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    }
 
 private suspend fun handlePairNearby(
     call: ApplicationCall,

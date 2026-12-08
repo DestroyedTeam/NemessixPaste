@@ -317,6 +317,18 @@ data class CliPairV4PendingApprovalDto(
 )
 
 @Serializable
+data class CliPairV4PendingMergeDto(
+    val sessionId: String,
+    val localGroupId: String,
+    val localGroupName: String,
+    val localMemberCount: Int,
+    val remoteGroupId: String,
+    val remoteGroupName: String,
+    val remoteMemberCount: Int,
+    val peerDeviceId: String,
+)
+
+@Serializable
 data class CliPairV4StatusResponse(
     val windowOpen: Boolean,
     val windowLocked: Boolean,
@@ -327,6 +339,7 @@ data class CliPairV4StatusResponse(
     val graceEndsAtMs: Long? = null,
     val discoveredPeers: List<CliPairV4BeaconDto> = emptyList(),
     val pendingApproval: CliPairV4PendingApprovalDto? = null,
+    val pendingMerge: CliPairV4PendingMergeDto? = null,
 )
 
 @Serializable

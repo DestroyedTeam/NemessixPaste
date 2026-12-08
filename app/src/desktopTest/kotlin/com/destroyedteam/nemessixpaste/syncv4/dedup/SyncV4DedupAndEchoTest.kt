@@ -167,14 +167,18 @@ class SyncV4DedupAndEchoTest {
                     payloadCiphertext = "Y2lwaGVy",
                 )
 
-            // First arrival acquires IN_FLIGHT lock
+            // First arrival acquires IN_FLIGHT lock (eventId + originSeq)
             assertEquals(DedupDecision.ACCEPTED, gate.tryAcquireIncoming(env1))
             // Concurrent HTTP+WS duplicate arrival while IN_FLIGHT returns DUPLICATE_ACK immediately!
             assertEquals(DedupDecision.DUPLICATE_ACK, gate.tryAcquireIncoming(env1))
+            // Concurrent same-origin same-originSeq arrival with a DIFFERENT eventId MUST ALSO be blocked (M1B-G-08)!
+            val env1DifferentEventId = env1.copy(eventId = UuidV7.generate(1_001L))
+            assertEquals(DedupDecision.DUPLICATE_ACK, gate.tryAcquireIncoming(env1DifferentEventId))
             // Commit persists watermark + SeenSyncEvent + PasteEventIndex
             assertEquals(DedupDecision.ACCEPTED, gate.commitProcessed(env1, pasteDataId = null))
             // Post-commit replay returns DUPLICATE_ACK
             assertEquals(DedupDecision.DUPLICATE_ACK, gate.tryAcquireIncoming(env1))
+            assertEquals(DedupDecision.DUPLICATE_ACK, gate.tryAcquireIncoming(env1DifferentEventId))
 
             // Advance originSeq to 300 -> seq=1 falls behind 256-bit window and is PERMANENTLY rejected
             val env300 = env1.copy(eventId = UuidV7.generate(2_000L), originSeq = 300L)

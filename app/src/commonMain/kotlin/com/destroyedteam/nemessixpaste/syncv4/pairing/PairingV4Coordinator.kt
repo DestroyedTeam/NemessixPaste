@@ -29,6 +29,7 @@ data class PairingV4PendingMergePrompt(
     val remoteGroupName: String,
     val remoteMemberCount: Int,
     val peerDeviceId: String,
+    val peerEndpoints: List<String> = emptyList(),
 )
 
 data class PairingV4WorkbenchState(

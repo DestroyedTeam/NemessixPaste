@@ -17,6 +17,9 @@ import kotlinx.serialization.json.jsonArray
 class CliSyncGroupV4Service(
     private val syncGroupService: SyncGroupService,
     private val pairingV4Coordinator: PairingV4Coordinator,
+    private val onInitiateGroupMerge: (
+        suspend (targetEndpoint: String, winnerGroupId: String?) -> Result<CliMessageDto>
+    )? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -103,6 +106,19 @@ class CliSyncGroupV4Service(
                         requestedRole = p.requestedRole,
                         matchedExistingDeviceId = p.matchedExistingDeviceId,
                         matchedExistingOnline = p.matchedExistingOnline,
+                    )
+                },
+            pendingMerge =
+                s.pendingMerge?.let { pm ->
+                    CliPairV4PendingMergeDto(
+                        sessionId = pm.sessionId,
+                        localGroupId = pm.localGroupId,
+                        localGroupName = pm.localGroupName,
+                        localMemberCount = pm.localMemberCount,
+                        remoteGroupId = pm.remoteGroupId,
+                        remoteGroupName = pm.remoteGroupName,
+                        remoteMemberCount = pm.remoteMemberCount,
+                        peerDeviceId = pm.peerDeviceId,
                     )
                 },
         )
@@ -208,16 +224,27 @@ class CliSyncGroupV4Service(
         }
 
     suspend fun mergeGroup(request: CliGroupMergeRequest): Result<CliGroupMergeResponse> {
+        val requestedTarget = request.target?.trim()?.takeIf { it.isNotBlank() }
+        val requestedPeerId = request.peerDeviceId?.trim()?.takeIf { it.isNotBlank() }
+        val requestedWinner = request.winnerGroupId?.trim()?.takeIf { it.isNotBlank() }
         val pending = pairingV4Coordinator.state.value.pendingMerge
-        if (pending != null) {
+
+        if (pending != null &&
+            requestedTarget == null &&
+            (requestedPeerId == null || requestedPeerId == pending.peerDeviceId)
+        ) {
             val chosenWinner =
-                request.winnerGroupId?.takeIf { it.isNotBlank() }
+                requestedWinner
                     ?: minOf(pending.localGroupId, pending.remoteGroupId)
             return pairingV4Coordinator
                 .resolvePendingMerge(pending.sessionId, chosenWinner)
                 .map {
                     val loser =
-                        if (chosenWinner == pending.localGroupId) pending.remoteGroupId else pending.localGroupId
+                        if (chosenWinner == pending.localGroupId) {
+                            pending.remoteGroupId
+                        } else {
+                            pending.localGroupId
+                        }
                     CliGroupMergeResponse(
                         merged = true,
                         winnerGroupId = chosenWinner,
@@ -226,15 +253,64 @@ class CliSyncGroupV4Service(
                     )
                 }
         }
-        val active = syncGroupService.getActiveGroup()
-        return Result.success(
-            CliGroupMergeResponse(
-                merged = false,
-                winnerGroupId = active.groupId,
-                message = "No pending multi-group merge negotiation found.",
+
+        val resolvedTarget =
+            requestedTarget
+                ?: requestedPeerId?.let { peerId -> resolveMergeTargetEndpoint(peerId) }
+        if (resolvedTarget != null) {
+            val initiateHandler =
+                onInitiateGroupMerge
+                    ?: return Result.failure(
+                        IllegalStateException(
+                            "Live group merge initiation is unavailable for target '$resolvedTarget'.",
+                        ),
+                    )
+            val previousGroupId =
+                runCatching { syncGroupService.getActiveGroup().groupId }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: syncGroupService.status.value?.groupId
+            return initiateHandler(resolvedTarget, requestedWinner).map { msg ->
+                val currentGroupId =
+                    runCatching { syncGroupService.getActiveGroup().groupId }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: syncGroupService.status.value?.groupId
+                val winnerGroupId =
+                    when {
+                        currentGroupId != null && currentGroupId != previousGroupId -> currentGroupId
+                        requestedWinner != null -> requestedWinner
+                        else -> currentGroupId ?: previousGroupId.orEmpty()
+                    }
+                val loserGroupId =
+                    previousGroupId?.takeIf { it.isNotBlank() && it != winnerGroupId }
+                CliGroupMergeResponse(
+                    merged = true,
+                    winnerGroupId = winnerGroupId,
+                    loserGroupId = loserGroupId,
+                    message = msg.message,
+                )
+            }
+        }
+
+        return Result.failure(
+            IllegalStateException(
+                "No pending multi-group merge negotiation found; specify --target or --peer to initiate a merge.",
             ),
         )
     }
+
+    private fun resolveMergeTargetEndpoint(peerDeviceId: String): String =
+        pairingV4Coordinator.state.value.discoveredBeacons
+            .firstOrNull { it.deviceId == peerDeviceId }
+            ?.endpoints
+            ?.firstOrNull { it.isNotBlank() }
+            ?: syncGroupService.status.value
+                ?.activeChannels
+                ?.get(peerDeviceId)
+                ?.endpoint
+                ?.takeIf { it.isNotBlank() }
+            ?: peerDeviceId
 
     companion object {
         fun normalizeRole(role: String): String =

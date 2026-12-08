@@ -4,11 +4,14 @@ import com.destroyedteam.nemessixpaste.cli.CliContext
 import com.destroyedteam.nemessixpaste.cli.api.CliClient
 import com.github.ajalt.clikt.core.CliktCommand
 import com.github.ajalt.clikt.core.Context
+import com.github.ajalt.clikt.core.ProgramResult
+import com.github.ajalt.clikt.core.UsageError
 import com.github.ajalt.clikt.parameters.arguments.argument
 import com.github.ajalt.clikt.parameters.arguments.optional
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 
@@ -66,19 +69,34 @@ internal data class PairV4ApproveRequest(
 
 @Serializable
 internal data class PairV4BeaconSummary(
+    val p4Tag: String,
+    val deviceName: String,
     val deviceId: String,
-    val displayName: String,
-    val platform: String,
-    val endpoint: String? = null,
-    val groupId: String? = null,
+    val signPubFingerprint: String,
+    val endpoints: List<String>,
 )
 
 @Serializable
 internal data class PairV4PendingApprovalSummary(
     val sessionId: String,
-    val deviceId: String,
-    val displayName: String,
+    val candidateDeviceId: String,
+    val candidateDeviceName: String,
+    val candidateFingerprint: String,
     val requestedRole: String,
+    val matchedExistingDeviceId: String? = null,
+    val matchedExistingOnline: Boolean = false,
+)
+
+@Serializable
+internal data class PairV4PendingMergeSummary(
+    val sessionId: String,
+    val localGroupId: String,
+    val localGroupName: String,
+    val localMemberCount: Int,
+    val remoteGroupId: String,
+    val remoteGroupName: String,
+    val remoteMemberCount: Int,
+    val peerDeviceId: String,
 )
 
 @Serializable
@@ -92,6 +110,7 @@ internal data class PairV4StatusResponse(
     val graceEndsAtMs: Long? = null,
     val discoveredPeers: List<PairV4BeaconSummary> = emptyList(),
     val pendingApproval: PairV4PendingApprovalSummary? = null,
+    val pendingMerge: PairV4PendingMergeSummary? = null,
 )
 
 @Serializable
@@ -183,7 +202,18 @@ internal class PairCommand(
         }
         val configuredTransport = transport
         if (configuredTransport != null) {
-            runBlocking { runner(configuredTransport) }
+            try {
+                runBlocking { runner(configuredTransport) }
+            } catch (e: ProgramResult) {
+                throw e
+            } catch (e: UsageError) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                echo("Error: ${e.message ?: "Pairing request failed."}", err = true)
+                throw ProgramResult(1)
+            }
         } else {
             runCli { client -> runner(CliPairTransport(client)) }
         }
@@ -273,9 +303,23 @@ internal class PairCommand(
         json: Boolean,
     ) {
         val response = client.join(request)
+        val failed = !response.paired && !response.pendingApproval && !response.requiresMergeConfirmation
         if (json) {
             echo(cliJson.encodeToString(PairV4JoinResponse.serializer(), response))
+            if (failed) {
+                throw ProgramResult(1)
+            }
             return
+        }
+        if (failed) {
+            val detail =
+                buildString {
+                    append("Pairing failed")
+                    response.errorCode?.takeIf { it.isNotBlank() }?.let { append(" [").append(it).append(']') }
+                    response.message.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+                }
+            echo(detail, err = true)
+            throw ProgramResult(1)
         }
         echo(response.message)
         if (response.pendingApproval) echo("Pending approval.")

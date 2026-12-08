@@ -32,6 +32,17 @@ data class SyncGroupConflictInfo(
 )
 
 @Serializable
+data class GroupMergeCoSigPayload(
+    val winnerGroupId: String,
+    val loserGroupId: String,
+    val coSignerDeviceId: String,
+    val coSignerSignPubB64: String,
+    val coSignatureB64: String,
+    val localGroupId: String,
+    val localEventsJson: List<String>,
+)
+
+@Serializable
 data class LegacyBridgePeerView(
     val appInstanceId: String,
     val deviceName: String,
@@ -108,6 +119,13 @@ interface SyncGroupService {
         winnerGroupId: String? = null,
     ): Result<SyncGroupRecord>
 
+    suspend fun signGroupMergeProposal(
+        winnerGroupId: String?,
+        remoteGroupId: String,
+        remoteEventsJson: List<String>,
+    ): Result<GroupMergeCoSigPayload> =
+        Result.failure(UnsupportedOperationException("GROUP_MERGE proposal signing not implemented"))
+
     suspend fun adoptProvisionEnvelope(
         groupName: String,
         eventsJson: List<String>,
@@ -115,6 +133,22 @@ interface SyncGroupService {
         groupHintKeyB64: String,
         inviterEndpoints: List<String>,
     ): Result<SyncGroupRecord>
+
+    suspend fun adoptProvisionEnvelope(
+        groupName: String,
+        eventsJson: List<String>,
+        wrappedGskJson: String?,
+        groupHintKeyB64: String,
+        inviterEndpoints: List<String>,
+        allowReplaceMultiMemberGroup: Boolean,
+    ): Result<SyncGroupRecord> =
+        adoptProvisionEnvelope(
+            groupName = groupName,
+            eventsJson = eventsJson,
+            wrappedGskJson = wrappedGskJson,
+            groupHintKeyB64 = groupHintKeyB64,
+            inviterEndpoints = inviterEndpoints,
+        )
 
     /** Look up GSK by `(keyEpoch, keyEventId)` from the 2-epoch / 5-min grace cache (R2-AG-02). */
     suspend fun resolveGskForEnvelope(
@@ -136,6 +170,19 @@ interface SyncGroupService {
         peerDeviceId: String,
         joinIntentJson: String,
     ): Result<SyncGroupRecord>
+
+    suspend fun buildLocalUpgradeJoinIntentJson(
+        targetGroupId: String,
+        inviterDeviceId: String,
+        inviterSignPubB64: String,
+        requestedRole: String = "ADMIN",
+    ): Result<String> =
+        Result.failure(UnsupportedOperationException("Legacy upgrade JoinIntent builder not implemented"))
+
+    suspend fun initiateLegacyV2ToV4Upgrade(legacyAppInstanceId: String): Result<SyncGroupRecord> =
+        Result.failure(UnsupportedOperationException("Legacy v2->v4 upgrade initiator not implemented"))
+
+    suspend fun getLegacyAppInstanceIdForPeer(deviceId: String): String? = null
 
     fun updateActiveChannel(channel: ActivePeerChannel)
 
