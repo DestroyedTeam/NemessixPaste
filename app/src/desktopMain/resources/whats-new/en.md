@@ -1,3 +1,11 @@
+# [0.2.3] - 2026-12-08
+
+## NemessixPaste 0.2.3 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.2.3` since `v0.2.2`:
+
+- **Fix (ui):** Keep auto-bubble stationary at bottom-center without jitter (#33)
+
 # [0.2.2] - 2026-12-04
 
 ## NemessixPaste 0.2.2 Release Notes
