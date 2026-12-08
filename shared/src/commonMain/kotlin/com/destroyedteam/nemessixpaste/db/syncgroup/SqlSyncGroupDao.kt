@@ -184,6 +184,74 @@ class SqlSyncGroupDao(
         }
     }
 
+    override suspend fun commitDedupProcessed(
+        watermark: OriginWatermarkRecord,
+        seenEvent: SeenSyncEventRecord,
+        pruneBelowSeq: Long?,
+        pasteEventIndex: PasteEventIndexRecord,
+    ) {
+        require(watermark.highSeq >= 0L) {
+            "OriginWatermarkRecord.highSeq must be >= 0, got ${watermark.highSeq}"
+        }
+        require(watermark.seenBitmap.size == OriginWatermarkRecord.BITMAP_BYTES) {
+            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, " +
+                "got ${watermark.seenBitmap.size}"
+        }
+        require(
+            seenEvent.groupId == watermark.groupId &&
+                seenEvent.originDeviceId == watermark.originDeviceId,
+        ) {
+            "SeenSyncEventRecord (${seenEvent.groupId}, ${seenEvent.originDeviceId}) must match " +
+                "watermark (${watermark.groupId}, ${watermark.originDeviceId})"
+        }
+        require(
+            pasteEventIndex.groupId == watermark.groupId &&
+                pasteEventIndex.originDeviceId == watermark.originDeviceId,
+        ) {
+            "PasteEventIndexRecord (${pasteEventIndex.groupId}, ${pasteEventIndex.originDeviceId}) must match " +
+                "watermark (${watermark.groupId}, ${watermark.originDeviceId})"
+        }
+        withContext(ioDispatcher) {
+            writeMutex.withLock {
+                database.transaction {
+                    queries.upsertWatermark(
+                        groupId = watermark.groupId,
+                        originDeviceId = watermark.originDeviceId,
+                        highSeq = watermark.highSeq,
+                        seenBitmap = watermark.seenBitmap,
+                        updatedAt = watermark.updatedAt,
+                    )
+                    queries.insertSeenEventIgnore(
+                        groupId = seenEvent.groupId,
+                        originDeviceId = seenEvent.originDeviceId,
+                        eventId = seenEvent.eventId,
+                        originSeq = seenEvent.originSeq,
+                        receivedAt = seenEvent.receivedAt,
+                    )
+                    if (pruneBelowSeq != null && pruneBelowSeq > 0L) {
+                        queries.pruneSeenEventsBelowSeq(
+                            groupId = watermark.groupId,
+                            originDeviceId = watermark.originDeviceId,
+                            minSeq = pruneBelowSeq,
+                        )
+                    }
+                    queries.upsertPasteEventIndex(
+                        groupId = pasteEventIndex.groupId,
+                        originDeviceId = pasteEventIndex.originDeviceId,
+                        eventId = pasteEventIndex.eventId,
+                        originSeq = pasteEventIndex.originSeq,
+                        contentSha256 = pasteEventIndex.contentSha256,
+                        canonicalImageSha256 = pasteEventIndex.canonicalImageSha256,
+                        pasteDataId = pasteEventIndex.pasteDataId,
+                        transferState = pasteEventIndex.transferState,
+                        manifestJson = pasteEventIndex.manifestJson,
+                        createdAt = pasteEventIndex.createdAt,
+                    )
+                }
+            }
+        }
+    }
+
     override suspend fun runInTransaction(block: () -> Unit) {
         withContext(ioDispatcher) {
             writeMutex.withLock {

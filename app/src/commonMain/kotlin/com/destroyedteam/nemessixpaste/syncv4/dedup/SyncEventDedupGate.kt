@@ -7,8 +7,10 @@ import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
 import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class DedupDecision {
     ACCEPTED,
@@ -28,11 +30,12 @@ data class WatermarkAdvanceOutcome(
  *
  * Mounted at the unified entry point of `/sync/v4/paste`, `/ws/sync/v4`, and future Tier 3
  * relays BEFORE `releaseRemotePasteData` or `PULL_FILE_TASK` scheduling:
- * 1. Atomic in-memory `IN_FLIGHT` reservation keyed by `(groupId, originDeviceId, eventId)`.
+ * 1. Atomic in-memory `IN_FLIGHT` reservation keyed per `(groupId, originDeviceId)` slot.
  * 2. Persistent `OriginWatermarkEntity(groupId, originDeviceId)` 256-bit sliding window
  *    (permanently rejects `originSeq <= highSeq - 256` even months later, isolated per `groupId`).
  * 3. Persistent `SeenSyncEventEntity(groupId, originDeviceId, eventId)` fast duplicate lookup.
- * 4. Persists `PasteEventIndexEntity` mapping and prunes seen events older than `highSeq - 256`.
+ * 4. Persists `PasteEventIndexEntity` mapping and prunes seen events older than `highSeq - 256`
+ *    in a single atomic database transaction.
  */
 class SyncEventDedupGate(
     private val syncGroupDao: SyncGroupDao,
@@ -44,36 +47,82 @@ class SyncEventDedupGate(
         originSeq: Long,
     ) -> Result<WatermarkAdvanceOutcome>,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    private val maxOriginSlots: Int = MAX_ORIGIN_SLOTS,
 ) {
-    private val registryMutex = Mutex()
-    private val originMutexes = HashMap<String, Mutex>()
-    private val inFlightEventIds = HashSet<String>()
-    private val inFlightOriginSeqs = HashSet<String>()
+    private data class OriginSlotKey(
+        val groupId: String,
+        val originDeviceId: String,
+    )
+
+    private class OriginSlot {
+        val mutex = Mutex()
+        val inFlightEventIds = HashSet<String>()
+        val inFlightOriginSeqs = HashSet<Long>()
+        var activeWaiters: Int = 0
+        var lastAccessOrder: Long = 0L
+    }
+
+    private val originSlotGuard = Mutex()
+    private val originSlots = HashMap<OriginSlotKey, OriginSlot>()
+    private var accessCounter: Long = 0L
     private val codecs = getCodecsUtils()
 
-    private fun originKey(
-        groupId: String,
-        originDeviceId: String,
-    ): String = "$groupId|$originDeviceId"
+    init {
+        require(maxOriginSlots > 0) {
+            "maxOriginSlots must be > 0, got $maxOriginSlots"
+        }
+    }
 
-    private fun eventKey(
+    private suspend fun <T> withOriginSlot(
         groupId: String,
         originDeviceId: String,
-        eventId: String,
-    ): String = "$groupId|$originDeviceId|$eventId"
+        block: suspend (OriginSlot) -> T,
+    ): T {
+        val key = OriginSlotKey(groupId, originDeviceId)
+        val slot =
+            originSlotGuard.withLock {
+                val existing = originSlots.getOrPut(key) { OriginSlot() }
+                existing.activeWaiters += 1
+                existing.lastAccessOrder = ++accessCounter
+                existing
+            }
+        return try {
+            slot.mutex.withLock {
+                block(slot)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                originSlotGuard.withLock {
+                    slot.activeWaiters -= 1
+                    slot.lastAccessOrder = ++accessCounter
+                    pruneIdleSlotsLocked()
+                }
+            }
+        }
+    }
 
-    private fun seqKey(
-        groupId: String,
-        originDeviceId: String,
-        originSeq: Long,
-    ): String = "$groupId|$originDeviceId|seq:$originSeq"
+    private fun pruneIdleSlotsLocked() {
+        if (originSlots.size <= maxOriginSlots) return
+        val excess = originSlots.size - maxOriginSlots
+        val evictKeys =
+            originSlots.entries
+                .asSequence()
+                .filter { (_, candidate) ->
+                    candidate.activeWaiters == 0 &&
+                        candidate.inFlightEventIds.isEmpty() &&
+                        candidate.inFlightOriginSeqs.isEmpty()
+                }.sortedBy { (_, candidate) -> candidate.lastAccessOrder }
+                .take(excess)
+                .map { (evictKey, _) -> evictKey }
+                .toList()
+        for (evictKey in evictKeys) {
+            originSlots.remove(evictKey)
+        }
+    }
 
-    private suspend fun mutexForOrigin(
-        groupId: String,
-        originDeviceId: String,
-    ): Mutex =
-        registryMutex.withLock {
-            originMutexes.getOrPut(originKey(groupId, originDeviceId)) { Mutex() }
+    internal suspend fun cachedOriginSlotCount(): Int =
+        originSlotGuard.withLock {
+            originSlots.size
         }
 
     /**
@@ -90,15 +139,12 @@ class SyncEventDedupGate(
      */
     suspend fun tryAcquireIncoming(envelope: SyncEventEnvelope): DedupDecision {
         if (envelope.originSeq <= 0L) return DedupDecision.INVALID_SEQ
-        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
-        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
-        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
-        return originMutex.withLock {
-            if (eKey in inFlightEventIds || sKey in inFlightOriginSeqs) {
-                return@withLock DedupDecision.DUPLICATE_ACK
+        return withOriginSlot(envelope.groupId, envelope.originDeviceId) { slot ->
+            if (envelope.eventId in slot.inFlightEventIds || envelope.originSeq in slot.inFlightOriginSeqs) {
+                return@withOriginSlot DedupDecision.DUPLICATE_ACK
             }
             if (syncGroupDao.existsSeenEvent(envelope.groupId, envelope.originDeviceId, envelope.eventId)) {
-                return@withLock DedupDecision.DUPLICATE_ACK
+                return@withOriginSlot DedupDecision.DUPLICATE_ACK
             }
             val currentWm = syncGroupDao.getWatermark(envelope.groupId, envelope.originDeviceId)
             val bitmapB64 = currentWm?.seenBitmap?.let { codecs.base64Encode(it) }
@@ -110,12 +156,12 @@ class SyncEventDedupGate(
                     bitmapB64,
                     envelope.originSeq,
                 ).getOrElse {
-                    return@withLock DedupDecision.INVALID_SEQ
+                    return@withOriginSlot DedupDecision.INVALID_SEQ
                 }
             when (evaluated.verdict) {
                 "Accepted" -> {
-                    inFlightEventIds.add(eKey)
-                    inFlightOriginSeqs.add(sKey)
+                    slot.inFlightEventIds.add(envelope.eventId)
+                    slot.inFlightOriginSeqs.add(envelope.originSeq)
                     DedupDecision.ACCEPTED
                 }
                 "Duplicate" -> DedupDecision.DUPLICATE_ACK
@@ -127,7 +173,8 @@ class SyncEventDedupGate(
 
     /**
      * Atomically commits the persistent watermark, seen-event record, and `PasteEventIndexEntity`
-     * after the payload has been accepted/persisted, and clears the `IN_FLIGHT` locks.
+     * in a single database transaction after the payload has been accepted/persisted, and clears
+     * the `IN_FLIGHT` locks.
      */
     suspend fun commitProcessed(
         envelope: SyncEventEnvelope,
@@ -135,14 +182,11 @@ class SyncEventDedupGate(
         transferState: String = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
         manifestJson: String? = null,
     ): DedupDecision {
-        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
-        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
         val now = nowMs()
-        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
-        return originMutex.withLock {
+        return withOriginSlot(envelope.groupId, envelope.originDeviceId) { slot ->
             try {
                 if (syncGroupDao.existsSeenEvent(envelope.groupId, envelope.originDeviceId, envelope.eventId)) {
-                    return@withLock DedupDecision.DUPLICATE_ACK
+                    return@withOriginSlot DedupDecision.DUPLICATE_ACK
                 }
                 val currentWm = syncGroupDao.getWatermark(envelope.groupId, envelope.originDeviceId)
                 val bitmapB64 = currentWm?.seenBitmap?.let { codecs.base64Encode(it) }
@@ -154,70 +198,83 @@ class SyncEventDedupGate(
                         bitmapB64,
                         envelope.originSeq,
                     ).getOrElse {
-                        return@withLock DedupDecision.INVALID_SEQ
+                        return@withOriginSlot DedupDecision.INVALID_SEQ
                     }
                 if (advanced.verdict != "Accepted") {
-                    return@withLock when (advanced.verdict) {
+                    return@withOriginSlot when (advanced.verdict) {
                         "Duplicate" -> DedupDecision.DUPLICATE_ACK
                         "ExpiredReplay" -> DedupDecision.EXPIRED_REPLAY
                         else -> DedupDecision.INVALID_SEQ
                     }
                 }
                 val newBitmap = codecs.base64Decode(advanced.seenBitmapB64)
-                syncGroupDao.upsertWatermark(
-                    OriginWatermarkRecord(
-                        groupId = envelope.groupId,
-                        originDeviceId = envelope.originDeviceId,
-                        highSeq = advanced.highSeq,
-                        seenBitmap = newBitmap,
-                        updatedAt = now,
-                    ),
-                )
-                syncGroupDao.insertSeenEventIgnore(
-                    SeenSyncEventRecord(
-                        groupId = envelope.groupId,
-                        originDeviceId = envelope.originDeviceId,
-                        eventId = envelope.eventId,
-                        originSeq = envelope.originSeq,
-                        receivedAt = now,
-                    ),
-                )
-                if (advanced.highSeq > 256L) {
-                    syncGroupDao.pruneSeenEventsBelowSeq(
-                        groupId = envelope.groupId,
-                        originDeviceId = envelope.originDeviceId,
-                        minSeq = advanced.highSeq - 256L,
-                    )
-                }
-                syncGroupDao.upsertPasteEventIndex(
-                    PasteEventIndexRecord(
-                        groupId = envelope.groupId,
-                        originDeviceId = envelope.originDeviceId,
-                        eventId = envelope.eventId,
-                        originSeq = envelope.originSeq,
-                        contentSha256 = envelope.contentHash,
-                        canonicalImageSha256 = envelope.canonicalImageSha256,
-                        pasteDataId = pasteDataId,
-                        transferState = transferState,
-                        manifestJson = manifestJson,
-                        createdAt = now,
-                    ),
+                val pruneBelowSeq = if (advanced.highSeq > 256L) advanced.highSeq - 256L else null
+                syncGroupDao.commitDedupProcessed(
+                    watermark =
+                        OriginWatermarkRecord(
+                            groupId = envelope.groupId,
+                            originDeviceId = envelope.originDeviceId,
+                            highSeq = advanced.highSeq,
+                            seenBitmap = newBitmap,
+                            updatedAt = now,
+                        ),
+                    seenEvent =
+                        SeenSyncEventRecord(
+                            groupId = envelope.groupId,
+                            originDeviceId = envelope.originDeviceId,
+                            eventId = envelope.eventId,
+                            originSeq = envelope.originSeq,
+                            receivedAt = now,
+                        ),
+                    pruneBelowSeq = pruneBelowSeq,
+                    pasteEventIndex =
+                        PasteEventIndexRecord(
+                            groupId = envelope.groupId,
+                            originDeviceId = envelope.originDeviceId,
+                            eventId = envelope.eventId,
+                            originSeq = envelope.originSeq,
+                            contentSha256 = envelope.contentHash,
+                            canonicalImageSha256 = envelope.canonicalImageSha256,
+                            pasteDataId = pasteDataId,
+                            transferState = transferState,
+                            manifestJson = manifestJson,
+                            createdAt = now,
+                        ),
                 )
                 DedupDecision.ACCEPTED
             } finally {
-                inFlightEventIds.remove(eKey)
-                inFlightOriginSeqs.remove(sKey)
+                slot.inFlightEventIds.remove(envelope.eventId)
+                slot.inFlightOriginSeqs.remove(envelope.originSeq)
             }
         }
     }
 
     suspend fun releaseInFlight(envelope: SyncEventEnvelope) {
-        val eKey = eventKey(envelope.groupId, envelope.originDeviceId, envelope.eventId)
-        val sKey = seqKey(envelope.groupId, envelope.originDeviceId, envelope.originSeq)
-        val originMutex = mutexForOrigin(envelope.groupId, envelope.originDeviceId)
-        originMutex.withLock {
-            inFlightEventIds.remove(eKey)
-            inFlightOriginSeqs.remove(sKey)
+        val key = OriginSlotKey(envelope.groupId, envelope.originDeviceId)
+        val slot =
+            originSlotGuard.withLock {
+                val existing = originSlots[key] ?: return
+                existing.activeWaiters += 1
+                existing.lastAccessOrder = ++accessCounter
+                existing
+            }
+        try {
+            slot.mutex.withLock {
+                slot.inFlightEventIds.remove(envelope.eventId)
+                slot.inFlightOriginSeqs.remove(envelope.originSeq)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                originSlotGuard.withLock {
+                    slot.activeWaiters -= 1
+                    slot.lastAccessOrder = ++accessCounter
+                    pruneIdleSlotsLocked()
+                }
+            }
         }
+    }
+
+    companion object {
+        const val MAX_ORIGIN_SLOTS: Int = 1024
     }
 }

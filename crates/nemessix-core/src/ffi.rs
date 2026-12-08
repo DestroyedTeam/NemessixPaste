@@ -180,6 +180,29 @@ pub unsafe extern "C" fn nemessix_core_free_string(ptr: *mut c_char) {
     }
 }
 
+/// Return the length of a NUL-terminated C string when its terminator is within `max_bytes`.
+///
+/// # Safety
+/// `ptr` must be null or point to a readable byte region containing at least `max_bytes + 1`
+/// bytes when the terminator is at the upper bound.  The function never reads beyond that
+/// bounded region.
+#[no_mangle]
+pub unsafe extern "C" fn nemessix_core_c_str_len_bounded(
+    ptr: *const c_char,
+    max_bytes: usize,
+) -> isize {
+    if ptr.is_null() || max_bytes >= isize::MAX as usize {
+        return -1;
+    }
+    let bytes = ptr.cast::<u8>();
+    for offset in 0..=max_bytes {
+        if *bytes.add(offset) == 0 {
+            return offset as isize;
+        }
+    }
+    -1
+}
+
 #[no_mangle]
 pub extern "C" fn nemessix_core_version() -> *mut c_char {
     ffi_guard(|| json_ok(CORE_VERSION))

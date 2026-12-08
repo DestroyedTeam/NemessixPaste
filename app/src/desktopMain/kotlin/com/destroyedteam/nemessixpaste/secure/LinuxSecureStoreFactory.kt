@@ -90,6 +90,7 @@ class LinuxSecureStoreFactory(
                         detail = "Linux secure.data could not be decoded; original preserved as backup",
                     ),
                 )
+                return@runBlocking ephemeralRecoveryStore()
             } else {
                 logger.info { "Not found secureKeyPair encrypt file" }
             }
@@ -122,6 +123,33 @@ class LinuxSecureStoreFactory(
             GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
         }
 
+    fun resetCorruptStoreAfterUserConfirmation(): SecureStore =
+        runBlocking {
+            val service = secretServiceName()
+            val account = secretAccountName()
+            val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
+            val data = secureKeyPairSerializer.encodeSecureKeyPair(secureKeyPair)
+            val secretKey = EncryptUtils.generateAESKey()
+            val encodedKey = EncryptUtils.secretKeyToString(secretKey)
+            val storedInSecretService =
+                runCatching { secretServiceSet(service, account, encodedKey) }.getOrDefault(false)
+            val mode =
+                if (storedInSecretService) {
+                    val encrypted = encryptSecretServiceV2(secretKey, data, service, account)
+                    val wrapped = ByteArray(LINUX_SECRET_SERVICE_MAGIC_V2.size + encrypted.size)
+                    LINUX_SECRET_SERVICE_MAGIC_V2.copyInto(wrapped, 0)
+                    encrypted.copyInto(wrapped, LINUX_SECRET_SERVICE_MAGIC_V2.size)
+                    writeSecretFileAtomic0600(filePersist.path.toNioPath(), wrapped)
+                    SecureStorageMode.LINUX_SECRET_SERVICE
+                } else {
+                    writeSecretFileAtomic0600(filePersist.path.toNioPath(), data)
+                    SecureStorageMode.LINUX_FILE_0600_FALLBACK
+                }
+            SecureStorageStatusRegistry.clear()
+            SecureStorageStatusRegistry.report(SecureStorageNotice(mode = mode))
+            GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
+        }
+
     private suspend fun decodeExistingBytes(
         rawBytes: ByteArray,
         service: String,
@@ -151,6 +179,11 @@ class LinuxSecureStoreFactory(
                 logger.error(e) { "Failed to read Linux 0600 secureKeyPair" }
             }.getOrNull()
         }
+    }
+
+    private suspend fun ephemeralRecoveryStore(): SecureStore {
+        val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
+        return GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
     }
 
     private suspend fun persistWithSecretService(

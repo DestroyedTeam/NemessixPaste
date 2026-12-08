@@ -60,8 +60,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okio.Buffer
+import okio.HashingSink
 import okio.Path
 import okio.Path.Companion.toPath
+import okio.blackholeSink
 import okio.buffer
 import okio.use
 
@@ -400,8 +403,8 @@ class SyncV4PastePipeline(
 
     /**
      * Pulls all chunks of a file-type paste strictly over L1 Noise_XX AEAD `POST /sync/v4/pull/file`,
-     * verifies whole-file SHA-256 digests against `PasteEventIndexRecord.manifestJson` when present,
-     * and transitions `PasteEventIndexRecord.transferState` to `COMPLETE`.
+     * verifies whole-file SHA-256 digests against `PasteEventIndexRecord.manifestJson` (failing closed
+     * if missing or mismatched), and transitions `PasteEventIndexRecord.transferState` to `COMPLETE`.
      *
      * NEVER falls back to legacy `/pull/file`.
      */
@@ -579,12 +582,10 @@ class SyncV4PastePipeline(
     private suspend fun decryptEnvelopePayload(envelope: SyncEventEnvelope): ByteArray {
         val wrappedNonce = envelope.wrappedCekNonceB64
         val wrappedCek = envelope.wrappedCekCiphertextB64
-        if (wrappedNonce == null && wrappedCek == null) {
-            return runCatching { codecs.base64Decode(envelope.payloadCiphertext) }
-                .getOrElse { envelope.payloadCiphertext.encodeToByteArray() }
-        }
-        require(!wrappedNonce.isNullOrBlank() && !wrappedCek.isNullOrBlank()) {
-            "Malformed SyncEventEnvelope: both wrappedCekNonceB64 and wrappedCekCiphertextB64 are required"
+        if (wrappedNonce.isNullOrBlank() || wrappedCek.isNullOrBlank()) {
+            throw IllegalArgumentException(
+                "SyncEventEnvelope missing mandatory L2 wrappedCek fields (eventId=${envelope.eventId})",
+            )
         }
         val gskB64 =
             syncGroupService.resolveGskForEnvelope(envelope.keyEpoch, envelope.keyEventId)
@@ -720,7 +721,7 @@ class SyncV4PastePipeline(
         out: MutableList<ManifestFileEntry>,
     ) {
         if (tree.isFile()) {
-            val sha256 = computeFileSha256OrNull(currentPath, tree.size)
+            val sha256 = computeFileSha256OrNull(currentPath)
             out.add(
                 ManifestFileEntry(
                     relativePath = relativePath,
@@ -858,11 +859,19 @@ class SyncV4PastePipeline(
         renameMap: Map<String, String>,
         manifestJson: String?,
     ): String? {
-        if (manifestJson.isNullOrBlank()) return null
+        if (manifestJson.isNullOrBlank()) {
+            return "Missing manifestJson for v4 file pull (pasteId=${pasteData.id})"
+        }
         val manifestObj =
             runCatching { jsonUtils.JSON.parseToJsonElement(manifestJson).jsonObject }
-                .getOrNull() ?: return null
-        val filesArray = manifestObj["files"]?.jsonArray ?: return null
+                .getOrNull()
+                ?: return "Malformed manifestJson for v4 file pull (pasteId=${pasteData.id})"
+        val filesArray =
+            runCatching { manifestObj["files"]?.jsonArray }.getOrNull()
+                ?: return "Missing files array in manifest for v4 file pull (pasteId=${pasteData.id})"
+        if (filesArray.isEmpty()) {
+            return "Empty files array in manifest for v4 file pull (pasteId=${pasteData.id})"
+        }
         val basePath =
             pasteFiles.basePath?.toPath()
                 ?: userDataPathProvider
@@ -872,10 +881,25 @@ class SyncV4PastePipeline(
                     .resolve(pasteData.id.toString())
 
         for (elem in filesArray) {
-            val fileObj = elem.jsonObject
-            val relPath = fileObj["relativePath"]?.jsonPrimitive?.content ?: continue
-            val expectedSha256 = fileObj["sha256"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: continue
-            val expectedSize = fileObj["size"]?.jsonPrimitive?.longOrNull ?: -1L
+            val fileObj =
+                runCatching { elem.jsonObject }.getOrNull()
+                    ?: return "Malformed file entry in manifest for v4 file pull (pasteId=${pasteData.id})"
+            val relPath =
+                runCatching { fileObj["relativePath"]?.jsonPrimitive }
+                    .getOrNull()
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return "Missing relativePath in manifest file entry (pasteId=${pasteData.id})"
+            val expectedSha256 =
+                runCatching { fileObj["sha256"]?.jsonPrimitive }
+                    .getOrNull()
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return "Missing expected SHA-256 digest in manifest for $relPath"
+            val expectedSize =
+                runCatching { fileObj["size"]?.jsonPrimitive?.longOrNull }.getOrNull() ?: -1L
             val effectiveRelPath = applyTopLevelRename(relPath, renameMap)
             val targetPath =
                 resolveRelativeSegments(basePath, effectiveRelPath)
@@ -887,7 +911,7 @@ class SyncV4PastePipeline(
                 return "Pulled file size mismatch for $effectiveRelPath"
             }
             val actualSha256 =
-                computeFileSha256OrNull(targetPath, expectedSize.coerceAtLeast(0L))
+                computeFileSha256OrNull(targetPath)
                     ?: return "Unable to compute SHA-256 for pulled file $effectiveRelPath"
             if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                 return "Pulled file SHA-256 mismatch for $effectiveRelPath"
@@ -931,15 +955,25 @@ class SyncV4PastePipeline(
         return current
     }
 
-    private fun computeFileSha256OrNull(
-        path: Path,
-        expectedSize: Long,
-    ): String? {
+    private fun computeFileSha256OrNull(path: Path): String? {
         if (!fileUtils.existFile(path)) return null
-        val actualSize = if (expectedSize > 0L) expectedSize else fileUtils.getFileSize(path)
-        if (actualSize > MAX_WHOLE_FILE_SHA256_BYTES) return null
-        val bytes = readBoundedFileBytes(path, MAX_WHOLE_FILE_SHA256_BYTES) ?: return null
-        return crypto.sha256Bytes(bytes).getOrNull()
+        return runCatching {
+            val hashingSink = HashingSink.sha256(blackholeSink())
+            fileUtils.fileSystem.source(path).use { source ->
+                hashingSink.use { sink ->
+                    val buffer = Buffer()
+                    while (true) {
+                        val bytesRead = source.read(buffer, SHA256_STREAM_CHUNK_BYTES)
+                        if (bytesRead == -1L) break
+                        if (bytesRead > 0L) {
+                            sink.write(buffer, bytesRead)
+                        }
+                    }
+                    sink.flush()
+                    sink.hash.hex()
+                }
+            }
+        }.getOrNull()
     }
 
     private fun readBoundedFileBytes(
@@ -958,6 +992,6 @@ class SyncV4PastePipeline(
         private const val V4_DEVICE_ID_PREFIX = "npd_"
         private const val EXTRA_INFO_V4_FILE_SHA256 = "v4FileSha256"
         private const val MAX_CANONICAL_IMAGE_PROBE_BYTES = 32L * 1024 * 1024
-        private const val MAX_WHOLE_FILE_SHA256_BYTES = 64L * 1024 * 1024
+        private const val SHA256_STREAM_CHUNK_BYTES = 64L * 1024
     }
 }

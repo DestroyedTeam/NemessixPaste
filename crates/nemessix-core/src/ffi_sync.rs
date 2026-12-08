@@ -8,7 +8,7 @@
 use super::{ffi_guard, json_err, json_ok, read_bounded_c_bytes};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rand_core::{OsRng, RngCore};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::{DeserializeOwned, Deserializer}, Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -59,6 +59,22 @@ fn req(ptr: *const c_char) -> Result<Zeroizing<String>, String> {
 fn parse<T: DeserializeOwned>(ptr: *const c_char, name: &str) -> Result<T, String> {
     let raw = req(ptr)?;
     serde_json::from_str(&raw).map_err(|e| format!("invalid {name} request JSON: {e}"))
+}
+
+fn deserialize_zeroizing_string<'de, D>(deserializer: D) -> Result<Zeroizing<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Zeroizing::new)
+}
+
+fn deserialize_optional_zeroizing_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|value| value.map(Zeroizing::new))
 }
 
 fn b64(s: &str, field: &str) -> Result<Vec<u8>, String> {
@@ -218,7 +234,11 @@ pub unsafe extern "C" fn nemessix_core_sync_generate_group_hint_key() -> *mut c_
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SignRequest { sign_secret_b64: String, message_b64: String }
+struct SignRequest {
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    sign_secret_b64: Zeroizing<String>,
+    message_b64: String,
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn nemessix_core_sync_ed25519_sign(req_json: *const c_char) -> *mut c_char {
@@ -275,16 +295,24 @@ pub unsafe extern "C" fn nemessix_core_sync_canonical_image_sha256(
 #[serde(rename_all = "camelCase")]
 struct SpakeStartRequest {
     session_id_b64: String, a_device_id: String, b_device_id: String,
-    pin: Option<String>, invite_uri: Option<String>, now_ms: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    pin: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    invite_uri: Option<Zeroizing<String>>,
+    now_ms: Option<u64>,
 }
 
-fn spake_secret(pin: Option<String>, invite: Option<String>, now: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+fn spake_secret(
+    pin: Option<Zeroizing<String>>,
+    invite: Option<Zeroizing<String>>,
+    now: u64,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     if let Some(uri) = invite {
         let inv = decode_and_verify_invite(&uri, now).map_err(|e| e.to_string())?;
         let token = inv.ephemeral_join_token.ok_or_else(|| "invite has no ephemeral join token".to_string())?;
         return Ok(Zeroizing::new(token.to_vec()));
     }
-    pin.map(|p| Zeroizing::new(p.into_bytes())).ok_or_else(|| "pin or inviteUri is required".into())
+    pin.map(|p| Zeroizing::new(p.as_bytes().to_vec())).ok_or_else(|| "pin or inviteUri is required".into())
 }
 
 #[no_mangle]
@@ -304,7 +332,12 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_initiator_start(req_json: *co
 #[serde(rename_all = "camelCase")]
 struct SpakeAcceptorStartRequest {
     session_id_b64: String, a_device_id: String, b_device_id: String, p_a_b64: String,
-    pin: Option<String>, ephemeral_join_token_b64: Option<String>, a_sign_secret_b64: String,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    pin: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    ephemeral_join_token_b64: Option<Zeroizing<String>>,
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    a_sign_secret_b64: Zeroizing<String>,
     a_kx_pub_b64: String, a_group_id: String, nonce_b_b64: String, b_sign_pub_b64: String,
     b_kx_pub_b64: String, a_roster_head_hashes: Vec<String>, expires_at_ms: u64,
 }
@@ -319,7 +352,7 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_start(req_json: *con
         let a_kx = match fixed::<32>(&r.a_kx_pub_b64, "aKxPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let b_sign = match fixed::<32>(&r.b_sign_pub_b64, "bSignPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let b_kx = match fixed::<32>(&r.b_kx_pub_b64, "bKxPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        let secret = if let Some(t) = r.ephemeral_join_token_b64 { match b64(&t, "ephemeralJoinTokenB64") { Ok(v) => Zeroizing::new(v), Err(e) => return json_err(e) } } else if let Some(pin) = r.pin { Zeroizing::new(pin.into_bytes()) } else { return json_err("pin or ephemeralJoinTokenB64 is required") };
+        let secret = if let Some(t) = r.ephemeral_join_token_b64 { match b64(&t, "ephemeralJoinTokenB64") { Ok(v) => Zeroizing::new(v), Err(e) => return json_err(e) } } else if let Some(pin) = r.pin { Zeroizing::new(pin.as_bytes().to_vec()) } else { return json_err("pin or ephemeralJoinTokenB64 is required") };
         let sk = match zero_secret::<32>(&r.a_sign_secret_b64, "aSignSecretB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let acc = match Spake2Acceptor::new(&secret, sid, r.b_device_id.clone(), r.a_device_id.clone()) { Ok(v) => v, Err(e) => return err(e) };
         let p_b = acc.public_share().to_vec(); let nonce_a = random16();
@@ -336,7 +369,10 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_start(req_json: *con
 struct SpakeInitiatorVerifyRequest {
     handle: u64, p_b_b64: String, nonce_a_b64: String, a_device_id: String, a_sign_pub_b64: String,
     a_kx_pub_b64: String, a_group_id: String, a_roster_head_hashes: Vec<String>, expires_at_ms: u64,
-    a_sig_b64: String, b_sign_pub_b64: String, b_sign_secret_b64: String, b_kx_pub_b64: String,
+    a_sig_b64: String, b_sign_pub_b64: String,
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    b_sign_secret_b64: Zeroizing<String>,
+    b_kx_pub_b64: String,
     requested_role: MemberRole, display_name: String, platform: String, device_context_plaintext_b64: String,
 }
 
@@ -409,7 +445,17 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_verify(req_json: *co
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HandleProvisionRequest { handle: u64, provision_plaintext_b64: Option<String>, confirm_a_b64: Option<String>, provision_ciphertext_b64: Option<String>, receipt_mac_b64: Option<String> }
+struct HandleProvisionRequest {
+    handle: u64,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    provision_plaintext_b64: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    confirm_a_b64: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    provision_ciphertext_b64: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    receipt_mac_b64: Option<Zeroizing<String>>,
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_seal_provision(req_json: *const c_char) -> *mut c_char {
@@ -514,7 +560,16 @@ pub unsafe extern "C" fn nemessix_core_sync_token_machine_op(req_json: *const c_
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct L1StartRequest { local_sign_secret_b64: String, local_kx_secret_b64: String, group_id: String, channel_generation: u64, active_key_epoch: u64, head_hashes: Vec<String> }
+struct L1StartRequest {
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    local_sign_secret_b64: Zeroizing<String>,
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    local_kx_secret_b64: Zeroizing<String>,
+    group_id: String,
+    channel_generation: u64,
+    active_key_epoch: u64,
+    head_hashes: Vec<String>,
+}
 
 fn identity_from_req(r: &L1StartRequest) -> Result<DeviceIdentity, String> {
     let sign = zero_secret::<32>(&r.local_sign_secret_b64, "localSignSecretB64")?;
@@ -769,19 +824,28 @@ pub unsafe extern "C" fn nemessix_core_sync_l1_http_open_response(req_json: *con
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WrapGskRequest { group_id:String,new_key_epoch:u64,event_height:u64,parent_event_ids:Vec<String>,actor_device_id:String,gsk_b64:Option<String>,recipients:Vec<Recipient> }
+struct WrapGskRequest {
+    group_id:String,new_key_epoch:u64,event_height:u64,parent_event_ids:Vec<String>,actor_device_id:String,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    gsk_b64:Option<Zeroizing<String>>,
+    recipients:Vec<Recipient>
+}
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct Recipient{device_id:String,kx_pub_b64:String}
 
 #[no_mangle]
 pub unsafe extern "C" fn nemessix_core_sync_wrap_gsk_batch(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:WrapGskRequest=match parse(req_json,"wrap GSK batch"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match r.gsk_b64{Some(v)=>match zero_secret::<32>(&v,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>{let mut v=Zeroizing::new([0u8;32]);OsRng.fill_bytes(&mut *v);v}};let mut map=BTreeMap::new();for p in &r.recipients{let k=match fixed::<32>(&p.kx_pub_b64,"kxPubB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let e=match wrap_gsk_for_recipient(&r.group_id,r.new_key_epoch,r.event_height,&r.parent_event_ids,&p.device_id,&k,&r.actor_device_id,&g){Ok(v)=>v,Err(e)=>return err(e)};map.insert(p.device_id.clone(),e);}json_ok(serde_json::json!({"gskB64":out_b64(&*g),"keyRotation":KeyRotationSpec{wrap_version:1,new_key_epoch:r.new_key_epoch,wrapped_gsk_by_device:map}}))})}
 
-#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct UnwrapGskRequest{recipient_kx_secret_b64:String,group_id:String,new_key_epoch:u64,event_height:u64,parent_event_ids:Vec<String>,recipient_device_id:String,actor_device_id:String,wrapped_entry:WrappedGskEntry}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct UnwrapGskRequest{
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    recipient_kx_secret_b64:Zeroizing<String>,
+    group_id:String,new_key_epoch:u64,event_height:u64,parent_event_ids:Vec<String>,recipient_device_id:String,actor_device_id:String,wrapped_entry:WrappedGskEntry
+}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_unwrap_gsk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:UnwrapGskRequest=match parse(req_json,"unwrap GSK"){Ok(v)=>v,Err(e)=>return json_err(e)};let sk=match zero_secret::<32>(&r.recipient_kx_secret_b64,"recipientKxSecretB64"){Ok(v)=>v,Err(e)=>return json_err(e)};match unwrap_gsk_for_recipient(&r.group_id,r.new_key_epoch,r.event_height,&r.parent_event_ids,&r.recipient_device_id,&sk,&r.actor_device_id,&r.wrapped_entry){Ok(v)=>json_ok(serde_json::json!({"gskB64":out_b64(&*v)})),Err(e)=>err(e)}})}
 
-#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct RosterEventRequest{group_id:String,height:u64,parent_event_ids:Vec<String>,actor_device_id:String,actor_sign_secret_b64:String,display_timestamp_ms:u64,op:RosterOp}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct RosterEventRequest{group_id:String,height:u64,parent_event_ids:Vec<String>,actor_device_id:String,#[serde(deserialize_with = "deserialize_zeroizing_string")]actor_sign_secret_b64:Zeroizing<String>,display_timestamp_ms:u64,op:RosterOp}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_build_and_sign_roster_event(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:RosterEventRequest=match parse(req_json,"roster event"){Ok(v)=>v,Err(e)=>return json_err(e)};let sk=match zero_secret::<32>(&r.actor_sign_secret_b64,"actorSignSecretB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let ev=match build_and_sign_event(r.group_id,r.height,r.parent_event_ids,r.actor_device_id,&sk,r.display_timestamp_ms,r.op){Ok(v)=>v,Err(e)=>return err(e)};let body=match crate::group::roster::canonical_event_body_bytes(&ev){Ok(v)=>v,Err(e)=>return err(e)};json_ok(serde_json::json!({"event":ev,"canonicalBodyB64":out_b64(&body)}))})}
 
-#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct MergeCosigRequest{co_signer_sign_secret_b64:String,winner_group_id:String,loser_group_id:String,winner_head_hashes:Vec<String>,loser_head_hashes:Vec<String>,imported_members:Vec<MemberSnapshot>,imported_revoked_ids:Vec<String>,winner_selection:MergeWinnerSelection}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct MergeCosigRequest{#[serde(deserialize_with = "deserialize_zeroizing_string")]co_signer_sign_secret_b64:Zeroizing<String>,winner_group_id:String,loser_group_id:String,winner_head_hashes:Vec<String>,loser_head_hashes:Vec<String>,imported_members:Vec<MemberSnapshot>,imported_revoked_ids:Vec<String>,winner_selection:MergeWinnerSelection}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_sign_group_merge_cosig(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:MergeCosigRequest=match parse(req_json,"group merge cosig"){Ok(v)=>v,Err(e)=>return json_err(e)};let sk=match zero_secret::<32>(&r.co_signer_sign_secret_b64,"coSignerSignSecretB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let pre=match canonical_group_merge_preimage(&r.winner_group_id,&r.loser_group_id,&r.winner_head_hashes,&r.loser_head_hashes,&r.imported_members,&r.imported_revoked_ids,&r.winner_selection){Ok(v)=>v,Err(e)=>return err(e)};json_ok(serde_json::json!({"coSignatureB64":out_b64(&ed25519_sign(&sk,&pre))}))})}
 
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct EventsRequest{events:Vec<RosterEvent>}
@@ -791,11 +855,22 @@ pub unsafe extern "C" fn nemessix_core_sync_wrap_gsk_batch(req_json:*const c_cha
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ChooseWinnerRequest{group_a_id:String,genesis_a:String,group_b_id:String,genesis_b:String,selection:MergeWinnerSelection}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_choose_merge_winner(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ChooseWinnerRequest=match parse(req_json,"merge winner"){Ok(v)=>v,Err(e)=>return json_err(e)};let a=r.group_a_id.clone();let b=r.group_b_id.clone();let explicit=match r.selection{MergeWinnerSelection::ExplicitDualAdminChoice{ref winner_group_id}=>Some(winner_group_id.as_str()),MergeWinnerSelection::NonInteractiveGenesisAsc=>None};let w=match choose_merge_winner(&a,&r.genesis_a,&b,&r.genesis_b,explicit){Ok(v)=>v,Err(e)=>return err(e)};let winner=w.to_string();let loser=if w==a{b}else{a};json_ok(serde_json::json!({"winnerGroupId":winner,"loserGroupId":loser}))})}
 
-#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct CekRequest{gsk_b64:String,group_id:String,key_epoch:u64,key_event_id:String,origin_device_id:String,event_id:String,cek_b64:Option<String>,wrapped_cek:Option<WrappedCek>}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct CekRequest{
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    gsk_b64:Zeroizing<String>,
+    group_id:String,key_epoch:u64,key_event_id:String,origin_device_id:String,event_id:String,
+    #[serde(default, deserialize_with = "deserialize_optional_zeroizing_string")]
+    cek_b64:Option<Zeroizing<String>>,
+    wrapped_cek:Option<WrappedCek>
+}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_wrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"wrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match zero_secret::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let c=match r.cek_b64{Some(v)=>match zero_secret::<32>(&v,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("cekB64 is required")};match wrap_cek(&g,&c,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(v),Err(e)=>err(e)}})}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_unwrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"unwrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match zero_secret::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let w=match r.wrapped_cek{Some(v)=>v,None=>return json_err("wrappedCek is required")};match unwrap_cek(&g,&w,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(serde_json::json!({"cekB64":out_b64(&*v)})),Err(e)=>err(e)}})}
 
-#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ManifestChunkRequest{cek_b64:String,group_id:String,event_id:String,event_id_bytes_b64:String,file_idx:u32,chunk_idx:u32,expected_chunk_sha256:String,plaintext_b64:Option<String>,ciphertext_b64:Option<String>}
+#[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ManifestChunkRequest{
+    #[serde(deserialize_with = "deserialize_zeroizing_string")]
+    cek_b64:Zeroizing<String>,
+    group_id:String,event_id:String,event_id_bytes_b64:String,file_idx:u32,chunk_idx:u32,expected_chunk_sha256:String,plaintext_b64:Option<String>,ciphertext_b64:Option<String>
+}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_seal_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"seal manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match zero_secret::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let pt=match r.plaintext_b64{Some(v)=>match b64(&v,"plaintextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("plaintextB64 is required")};match seal_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&pt){Ok((ct,h))=>json_ok(serde_json::json!({"ciphertextB64":out_b64(&ct),"chunkSha256":hex::encode(h)})),Err(e)=>err(e)}})}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_open_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"open manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match zero_secret::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let raw=match hex::decode(&r.expected_chunk_sha256){Ok(v)=>v,Err(e)=>return json_err(e.to_string())};let exp:[u8;32]=match raw.try_into(){Ok(v)=>v,Err(v)=>return json_err(format!("expectedChunkSha256 must be 32 bytes, got {}",v.len()))};let ct=match r.ciphertext_b64{Some(v)=>match b64(&v,"ciphertextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("ciphertextB64 is required")};match open_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&exp,&ct){Ok(v)=>json_ok(serde_json::json!({"plaintextB64":out_b64(&v)})),Err(e)=>err(e)}})}
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ManifestRequest{manifest:ContentManifest}

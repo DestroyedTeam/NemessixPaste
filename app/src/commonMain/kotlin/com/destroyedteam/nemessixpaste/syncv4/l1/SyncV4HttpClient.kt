@@ -19,6 +19,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.*
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -265,15 +266,19 @@ class SyncV4HttpClient(
                         contentType(ContentType.Application.Json)
                         setBody(TextContent(json.encodeToString(step1Req), ContentType.Application.Json))
                     }
-                val step1Body = step1Http.bodyAsText()
                 if (!step1Http.status.isSuccess()) {
-                    val errResp = runCatching { json.decodeFromString<L1HandshakeResponse>(step1Body) }.getOrNull()
+                    val rawErrBody = runCatching { readBoundedErrorBody(step1Http) }.getOrDefault("")
+                    val errResp = runCatching { json.decodeFromString<L1HandshakeResponse>(rawErrBody) }.getOrNull()
+                    val safeMsg =
+                        errResp?.message?.let(::sanitizeUntrustedPeerErrorBody)
+                            ?: "L1 handshake step 1 failed (${step1Http.status.value})"
                     throw L1HttpTransportException(
                         statusCode = step1Http.status.value,
                         errorCode = errResp?.errorCode ?: "L1_HANDSHAKE_STEP1_FAILED",
-                        message = errResp?.message ?: "L1 handshake step 1 failed (${step1Http.status.value})",
+                        message = safeMsg,
                     )
                 }
+                val step1Body = step1Http.bodyAsText()
                 val step1Parsed = json.decodeFromString<L1HandshakeResponse>(step1Body)
                 val handshakeId = step1Parsed.handshakeId ?: error("Missing handshakeId in step 1 response")
                 val msg2B64 = step1Parsed.msg2B64 ?: error("Missing msg2B64 in step 1 response")
@@ -315,13 +320,16 @@ class SyncV4HttpClient(
                         contentType(ContentType.Application.Json)
                         setBody(TextContent(json.encodeToString(step2Req), ContentType.Application.Json))
                     }
-                val step2Body = step2Http.bodyAsText()
                 if (!step2Http.status.isSuccess()) {
-                    val errResp = runCatching { json.decodeFromString<L1HandshakeResponse>(step2Body) }.getOrNull()
+                    val rawErrBody = runCatching { readBoundedErrorBody(step2Http) }.getOrDefault("")
+                    val errResp = runCatching { json.decodeFromString<L1HandshakeResponse>(rawErrBody) }.getOrNull()
+                    val safeMsg =
+                        errResp?.message?.let(::sanitizeUntrustedPeerErrorBody)
+                            ?: "L1 handshake step 2 failed (${step2Http.status.value})"
                     throw L1HttpTransportException(
                         statusCode = step2Http.status.value,
                         errorCode = errResp?.errorCode ?: "L1_HANDSHAKE_STEP2_FAILED",
-                        message = errResp?.message ?: "L1 handshake step 2 failed (${step2Http.status.value})",
+                        message = safeMsg,
                     )
                 }
 
@@ -441,6 +449,7 @@ class SyncV4HttpClient(
                     (respErrorCode == "L1_SESSION_UNKNOWN" || respErrorCode == "L1_REKEY_REQUIRED") &&
                     attempt == 1
                 ) {
+                    runCatching { response.bodyAsChannel().cancel(null) }
                     logger.debug {
                         "L1 session rejected ($respErrorCode) by $peerDeviceId; performing automatic re-handshake"
                     }
@@ -450,7 +459,7 @@ class SyncV4HttpClient(
 
                 if (respMacB64 == null) {
                     val errCode = respErrorCode ?: "L1_UNAUTHENTICATED_RESPONSE"
-                    val rawErrText = runCatching { response.bodyAsText() }.getOrDefault("")
+                    val rawErrText = runCatching { readBoundedErrorBody(response) }.getOrDefault("")
                     val safeErrText = sanitizeUntrustedPeerErrorBody(rawErrText)
                     throw L1HttpTransportException(
                         statusCode = response.status.value,
@@ -582,7 +591,10 @@ class SyncV4HttpClient(
                 }
             val rttMs = start.elapsedNow().inWholeMicroseconds / 1_000.0
             if (!resp.status.isSuccess()) {
-                error("Probe to $endpoint failed with HTTP ${resp.status.value}")
+                val rawErrBody = runCatching { readBoundedErrorBody(resp) }.getOrDefault("")
+                val safeErrBody = sanitizeUntrustedPeerErrorBody(rawErrBody)
+                val detail = if (safeErrBody.isNotEmpty()) ": $safeErrBody" else ""
+                error("Probe to $endpoint failed with HTTP ${resp.status.value}$detail")
             }
             val parsed = json.decodeFromString<V4ProbeResponse>(resp.bodyAsText())
             if (parsed.deviceId != peerDeviceId || parsed.probeNonceB64 != nonceB64) {
@@ -732,6 +744,26 @@ class SyncV4HttpClient(
             postRosterSync(peerDeviceId, target.first, target.second, requestJson)
         }
 
+    private suspend fun readBoundedErrorBody(
+        response: HttpResponse,
+        maxBytes: Int = MAX_UNTRUSTED_ERROR_READ_BYTES,
+    ): String {
+        if (maxBytes <= 0) return ""
+        val channel = response.bodyAsChannel()
+        val buffer = ByteArray(maxBytes)
+        var totalRead = 0
+        try {
+            while (totalRead < maxBytes) {
+                val read = channel.readAvailable(buffer, totalRead, maxBytes - totalRead)
+                if (read <= 0) break
+                totalRead += read
+            }
+        } finally {
+            runCatching { channel.cancel(null) }
+        }
+        return if (totalRead == 0) "" else buffer.decodeToString(startIndex = 0, endIndex = totalRead)
+    }
+
     private fun sanitizeUntrustedPeerErrorBody(raw: String): String {
         val redacted =
             crypto
@@ -755,5 +787,6 @@ class SyncV4HttpClient(
 
     companion object {
         private const val MAX_UNTRUSTED_ERROR_BODY_CHARS = 256
+        private const val MAX_UNTRUSTED_ERROR_READ_BYTES = 4096
     }
 }

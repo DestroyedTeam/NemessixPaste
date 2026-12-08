@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.core.nativecore
 
 import com.destroyedteam.nemessixpaste.syncv4.crypto.SyncV4CryptoGateway
+import com.sun.jna.NativeLibrary
+import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -11,7 +13,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import java.io.ByteArrayOutputStream
 
 /**
  * Desktop JVM implementation of [SyncV4CryptoGateway] backed by the Rust `nemessix-core`
@@ -23,8 +24,16 @@ class DesktopSyncV4CryptoGateway(
 ) : SyncV4CryptoGateway {
     private companion object {
         const val MAX_FFI_RESPONSE_BYTES = 16 * 1024 * 1024
-        const val FFI_READ_CHUNK_BYTES = 4 * 1024
     }
+
+    private fun NemessixCoreApi.nemessix_core_c_str_len_bounded(
+        ptr: Pointer?,
+        maxBytes: NativeLong,
+    ): NativeLong =
+        NativeLibrary
+            .getInstance("nemessix_core")
+            .getFunction("nemessix_core_c_str_len_bounded")
+            .invoke(NativeLong::class.java, arrayOf<Any?>(ptr, maxBytes)) as NativeLong
 
     private val json =
         Json {
@@ -43,20 +52,14 @@ class DesktopSyncV4CryptoGateway(
     ): String {
         if (ptr == null) error("nemessix_core FFI returned null pointer")
         return try {
-            val bytes = ByteArrayOutputStream()
-            var offset = 0L
-            while (offset < MAX_FFI_RESPONSE_BYTES) {
-                val length = minOf(FFI_READ_CHUNK_BYTES, MAX_FFI_RESPONSE_BYTES - offset.toInt())
-                val chunk = ptr.getByteArray(offset, length)
-                val nul = chunk.indexOf(0)
-                if (nul >= 0) {
-                    bytes.write(chunk, 0, nul)
-                    return String(bytes.toByteArray(), Charsets.UTF_8)
-                }
-                bytes.write(chunk)
-                offset += length
+            val len = api.nemessix_core_c_str_len_bounded(ptr, NativeLong(MAX_FFI_RESPONSE_BYTES.toLong())).toLong()
+            if (len < 0 || len > MAX_FFI_RESPONSE_BYTES) {
+                throw IllegalStateException(
+                    "Native FFI response exceeded bounded C-string limit ($MAX_FFI_RESPONSE_BYTES bytes)",
+                )
             }
-            error("nemessix_core FFI response exceeds $MAX_FFI_RESPONSE_BYTES bytes")
+            if (len == 0L) return ""
+            ptr.getByteArray(0, len.toInt()).decodeToString()
         } finally {
             api.nemessix_core_free_string(ptr)
         }

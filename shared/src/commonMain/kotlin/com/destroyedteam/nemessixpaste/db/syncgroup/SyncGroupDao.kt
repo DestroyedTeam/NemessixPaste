@@ -47,6 +47,24 @@ interface SyncGroupDao {
         updatedAt: Long = nowEpochMilliseconds(),
     )
 
+    suspend fun commitDedupProcessed(
+        watermark: OriginWatermarkRecord,
+        seenEvent: SeenSyncEventRecord,
+        pruneBelowSeq: Long?,
+        pasteEventIndex: PasteEventIndexRecord,
+    ) {
+        upsertWatermark(watermark)
+        insertSeenEventIgnore(seenEvent)
+        if (pruneBelowSeq != null && pruneBelowSeq > 0L) {
+            pruneSeenEventsBelowSeq(
+                groupId = watermark.groupId,
+                originDeviceId = watermark.originDeviceId,
+                minSeq = pruneBelowSeq,
+            )
+        }
+        upsertPasteEventIndex(pasteEventIndex)
+    }
+
     suspend fun runInTransaction(block: () -> Unit)
 
     // GroupMember
