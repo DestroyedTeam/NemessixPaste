@@ -1,0 +1,185 @@
+package com.destroyedteam.nemessixpaste.secure
+
+import com.destroyedteam.nemessixpaste.app.AppFileType
+import com.destroyedteam.nemessixpaste.app.AppInfo
+import com.destroyedteam.nemessixpaste.db.secure.SecureIO
+import com.destroyedteam.nemessixpaste.path.AppPathProvider
+import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.utils.EncryptUtils
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import okio.Path.Companion.toOkioPath
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class SecureStoreCorruptBackupTest {
+
+    private lateinit var tempDir: Path
+
+    @BeforeTest
+    fun setUp() {
+        SecureStorageStatusRegistry.clear()
+        tempDir = Files.createTempDirectory("nemessix-f2-secure-test-")
+    }
+
+    @AfterTest
+    fun tearDown() {
+        SecureStorageStatusRegistry.clear()
+        tempDir.toFile().deleteRecursively()
+    }
+
+    private fun testPathProvider(root: Path): AppPathProvider {
+        val encryptDir = root.resolve("encrypt").also { Files.createDirectories(it) }
+        return mockk<AppPathProvider>(relaxed = true) {
+            every { resolve(any(), AppFileType.ENCRYPT) } answers {
+                encryptDir.resolve(firstArg<String>()).toOkioPath()
+            }
+        }
+    }
+
+    private fun testPlatform(osName: String): Platform = Platform(osName, "x86_64", 64, "test")
+
+    private fun testAppInfo(): AppInfo =
+        AppInfo(
+            appInstanceId = "f2-test-instance",
+            userName = "testuser",
+            appVersion = "0.3.0",
+            appRevision = "1",
+        )
+
+    @Test
+    fun `preserveCorruptSecureFile moves unreadable file to timestamped bak instead of deleting`() {
+        val original = File(tempDir.toFile(), "secure.data")
+        val corruptBytes = byteArrayOf(0x00, 0x01, 0x7F, 0x42, 0x13)
+        original.writeBytes(corruptBytes)
+
+        val backup = preserveCorruptSecureFile(original, timestampMs = 1_770_000_123_456L)
+
+        assertNotNull(backup)
+        assertEquals("secure.data.corrupt.1770000123456.bak", backup.name)
+        assertTrue(backup.exists(), "Corrupt backup must exist on disk")
+        assertFalse(original.exists(), "Original corrupt file should be moved to backup")
+        assertContentEquals(corruptBytes, backup.readBytes())
+    }
+
+    @Test
+    fun `DesktopSyncSecretBox seals and opens via Linux Secret Service when available`() =
+        runTest {
+            val keyring = mutableMapOf<String, String>()
+            val box =
+                DesktopSyncSecretBox(
+                    appInfo = testAppInfo(),
+                    appPathProvider = testPathProvider(tempDir),
+                    platform = testPlatform(Platform.LINUX),
+                    linuxGetPassword = { svc, acc -> keyring["$svc|$acc"] },
+                    linuxSetPassword = { svc, acc, pwd ->
+                        keyring["$svc|$acc"] = pwd
+                        true
+                    },
+                )
+
+            val secret = "syncgroup-v4-gsk-secret-material".encodeToByteArray()
+            val sealed = box.seal(secret)
+            assertFalse(sealed.contentEquals(secret))
+            assertContentEquals(secret, box.open(sealed))
+            assertEquals(1, keyring.size)
+            assertEquals(SecureStorageMode.LINUX_SECRET_SERVICE, SecureStorageStatusRegistry.notice.value?.mode)
+        }
+
+    @Test
+    fun `DesktopSyncSecretBox degrades explicitly to 0600 file on Linux when Secret Service is unavailable`() =
+        runTest {
+            val pathProvider = testPathProvider(tempDir)
+            val box =
+                DesktopSyncSecretBox(
+                    appInfo = testAppInfo(),
+                    appPathProvider = pathProvider,
+                    platform = testPlatform(Platform.LINUX),
+                    linuxGetPassword = { _, _ -> null },
+                    linuxSetPassword = { _, _, _ -> false },
+                )
+
+            val secret = "fallback-0600-payload".encodeToByteArray()
+            val sealed = box.seal(secret)
+            assertContentEquals(secret, box.open(sealed))
+
+            val keyFile = pathProvider.resolve("syncgroup-v4.key", AppFileType.ENCRYPT).toFile()
+            assertTrue(keyFile.exists())
+            assertEquals(SecureStorageMode.LINUX_FILE_0600_FALLBACK, SecureStorageStatusRegistry.notice.value?.mode)
+        }
+
+    @Test
+    fun `DesktopSyncSecretBox preserves corrupt fallback key file and reports recovery notice`() =
+        runTest {
+            val pathProvider = testPathProvider(tempDir)
+            val keyFile = pathProvider.resolve("syncgroup-v4.key", AppFileType.ENCRYPT).toFile()
+            val garbage = "not-valid-base64-aes-key!!!".encodeToByteArray()
+            keyFile.writeBytes(garbage)
+
+            val box =
+                DesktopSyncSecretBox(
+                    appInfo = testAppInfo(),
+                    appPathProvider = pathProvider,
+                    platform = testPlatform(Platform.LINUX),
+                    linuxGetPassword = { _, _ -> null },
+                    linuxSetPassword = { _, _, _ -> false },
+                )
+
+            val sealed = box.seal("fresh-payload".encodeToByteArray())
+            assertContentEquals("fresh-payload".encodeToByteArray(), box.open(sealed))
+
+            val notice = SecureStorageStatusRegistry.notice.value
+            assertNotNull(notice)
+            assertTrue(notice.requiresRecoveryPrompt)
+            val backupPath = assertNotNull(notice.corruptBackupPath)
+            val backupFile = File(backupPath)
+            assertTrue(backupFile.exists(), "Corrupt key backup must be preserved on disk")
+            assertContentEquals(garbage, backupFile.readBytes())
+        }
+
+    @Test
+    fun `LinuxSecureStoreFactory preserves corrupt secure data instead of deleting`() {
+        val pathProvider = testPathProvider(tempDir)
+        val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
+        val corruptBytes = "corrupted-secure-store-blob".encodeToByteArray()
+        secureFile.writeBytes(corruptBytes)
+
+        val serializer =
+            mockk<SecureKeyPairSerializer>(relaxed = true) {
+                io.mockk.coEvery { decodeSecureKeyPair(any()) } throws IllegalArgumentException("corrupt secure.data")
+                io.mockk.coEvery { encodeSecureKeyPair(any()) } returns byteArrayOf(1, 2, 3, 4)
+            }
+        val factory =
+            LinuxSecureStoreFactory(
+                appPathProvider = pathProvider,
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                secretServiceGet = { _, _ -> null },
+                secretServiceSet = { _, _, _ -> false },
+            )
+        val store = factory.createSecureStore()
+        assertNotNull(store)
+
+        val notice = SecureStorageStatusRegistry.notice.value
+        assertNotNull(notice)
+        assertTrue(notice.requiresRecoveryPrompt)
+        val backupPath = assertNotNull(notice.corruptBackupPath)
+        val backupFile = File(backupPath)
+        assertTrue(backupFile.exists(), "Corrupt secure.data must be preserved as .bak")
+        assertContentEquals(corruptBytes, backupFile.readBytes())
+
+        val key = EncryptUtils.generateAESKey()
+        val enc = EncryptUtils.encryptData(key, "ok".encodeToByteArray())
+        assertContentEquals("ok".encodeToByteArray(), EncryptUtils.decryptData(key, enc))
+    }
+}

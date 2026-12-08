@@ -35,6 +35,9 @@ import com.destroyedteam.nemessixpaste.presist.OneFilePersist
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.sync.QRCodeGenerator
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4JoinOutcome
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4WorkbenchState
 import com.destroyedteam.nemessixpaste.test.IntegrationTest
 import com.destroyedteam.nemessixpaste.ui.LocalMainWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
@@ -148,6 +151,43 @@ class ManagementConnectionsLanguageRenderTest {
     }
 
     @Test
+    fun pairingV4WorkbenchSwitchesLanguageInBothThemesWithoutRecreatingScene() {
+        for (dark in listOf(false, true)) {
+            Fixture(bindPairingV4 = true).use { fixture ->
+                val scene = fixture.scene(pairing = true, dark = dark)
+                try {
+                    for (language in listOf("en", "zh", "en")) {
+                        edt { fixture.copywriter.switchLanguage(language) }
+                        val expectedWay1 = DesktopCopywriter(language).getText("pairing_v4_way1_title")
+                        await(scene) { texts(scene).contains(expectedWay1) }
+                        edt {
+                            val rendered = texts(scene)
+                            assertTrue("482 917" in rendered, rendered.toString())
+                            assertTrue(
+                                rendered.contains(fixture.copywriter.getText("pairing_v4_way2_title")),
+                                rendered.toString(),
+                            )
+                            if (language == "en") {
+                                assertFalse(
+                                    Regex("\\p{IsHan}").containsMatchIn(rendered.joinToString()),
+                                    rendered.toString(),
+                                )
+                            }
+                            assertEquals(language, fixture.config.getCurrentConfig().language)
+                            capture(
+                                scene,
+                                "pairing-v4-$language-${if (dark) "dark" else "light"}",
+                            )
+                        }
+                    }
+                } finally {
+                    edt { scene.close() }
+                }
+            }
+        }
+    }
+
+    @Test
     fun changingLanguageDoesNotClearAnExistingPairingLock() {
         Fixture().use { fixture ->
             fixture.locked.value = true
@@ -165,7 +205,64 @@ class ManagementConnectionsLanguageRenderTest {
         }
     }
 
-    private class Fixture : AutoCloseable {
+    private class FakeV4Coordinator : PairingV4Coordinator {
+        override val state =
+            MutableStateFlow(
+                PairingV4WorkbenchState(
+                    windowOpen = true,
+                    sessionId = "v4-lang-session",
+                    pin = "482917",
+                    inviteUri = "npp4://v4/lang-test-token",
+                    localDeviceId = "npd_local_001",
+                    localFingerprint = "ABCD 1234",
+                    groupId = "grp_studio",
+                    groupName = "Studio SyncGroup",
+                    groupMemberCount = 2,
+                    localEndpoints = listOf("192.168.1.10:13129"),
+                    expiresAtMs = System.currentTimeMillis() + 180_000L,
+                ),
+            )
+
+        override suspend fun openWorkbench(
+            role: String,
+            unattended: Boolean,
+        ): PairingV4WorkbenchState = state.value
+
+        override suspend fun enterBackgroundGrace() {}
+
+        override suspend fun resumeForeground() {}
+
+        override suspend fun refreshCode(
+            role: String?,
+            unattended: Boolean?,
+        ): PairingV4WorkbenchState = state.value
+
+        override suspend fun unlockWindow(): PairingV4WorkbenchState = state.value
+
+        override suspend fun closeWorkbench() {}
+
+        override suspend fun joinPeer(
+            pin: String?,
+            inviteUri: String?,
+            targetEndpoint: String?,
+            requestedRole: String,
+        ): PairingV4JoinOutcome = PairingV4JoinOutcome(paired = true, message = "ok")
+
+        override suspend fun resolvePendingApproval(
+            sessionId: String,
+            approve: Boolean,
+            replaceExistingDeviceId: String?,
+        ): Result<Unit> = Result.success(Unit)
+
+        override suspend fun resolvePendingMerge(
+            sessionId: String,
+            winnerGroupId: String,
+        ): Result<Unit> = Result.success(Unit)
+    }
+
+    private class Fixture(
+        bindPairingV4: Boolean = false,
+    ) : AutoCloseable {
         private val directory = Files.createTempDirectory("connections-language-").toFile()
         val config =
             DesktopConfigManager(OneFilePersist(directory.resolve("config.json").toOkioPath()), DesktopLocaleUtils)
@@ -193,6 +290,9 @@ class ManagementConnectionsLanguageRenderTest {
                         single<NavigationManager> { mockk(relaxed = true) }
                         single<ScreenProvider> { mockk(relaxed = true) }
                         single<PairingV3UiController> { controller }
+                        if (bindPairingV4) {
+                            single<PairingV4Coordinator> { FakeV4Coordinator() }
+                        }
                         single<QRCodeGenerator> { mockk(relaxed = true) }
                         single<AppTokenApi> {
                             mockk(relaxed = true) {
