@@ -122,7 +122,10 @@ unsafe fn read_bounded_c_bytes<'a>(
         return Err("null C string pointer".into());
     }
     let base = ptr.cast::<u8>();
-    for len in 0..=max_bytes {
+    // The declared readable region is exactly `max_bytes` bytes.  Do not probe
+    // index `max_bytes`: a caller is not required to provide a readable byte
+    // immediately after that region.
+    for len in 0..max_bytes {
         if *base.add(len) == 0 {
             return Ok(std::slice::from_raw_parts(base, len));
         }
@@ -1315,15 +1318,24 @@ mod sync_ffi_tests {
         let err = unsafe { read_bounded_c_bytes(std::ptr::null(), 16) }.unwrap_err();
         assert!(err.contains("null"), "unexpected error: {err}");
 
-        // Exact boundary passes (4 payload bytes + 1 NUL at index 4).
-        let exact = b"abcd\0";
+        // A terminator inside the declared region passes.  The byte at the
+        // boundary is deliberately non-NUL: it must never be dereferenced.
+        let exact = b"abc\0X";
         let ok = unsafe { read_bounded_c_bytes(exact.as_ptr().cast::<c_char>(), 4) }.unwrap();
-        assert_eq!(ok, b"abcd");
+        assert_eq!(ok, b"abc");
 
-        // Zero-length cap allows empty NUL-terminated string, rejects non-empty.
+        // A payload whose terminator is exactly at the cap is rejected rather
+        // than reading one byte past the declared bound.
+        let boundary = b"abcd\0";
+        let err_boundary =
+            unsafe { read_bounded_c_bytes(boundary.as_ptr().cast::<c_char>(), 4) }.unwrap_err();
+        assert!(err_boundary.contains("exceeds safety cap: 4 bytes"));
+
+        // A zero-length readable region cannot be probed, so both empty and
+        // non-empty inputs are rejected without dereferencing index 0.
         let empty = b"\0";
-        let ok_empty = unsafe { read_bounded_c_bytes(empty.as_ptr().cast::<c_char>(), 0) }.unwrap();
-        assert!(ok_empty.is_empty());
+        let err_empty = unsafe { read_bounded_c_bytes(empty.as_ptr().cast::<c_char>(), 0) }.unwrap_err();
+        assert!(err_empty.contains("exceeds safety cap: 0 bytes"));
         let non_empty = b"x\0";
         let err_zero =
             unsafe { read_bounded_c_bytes(non_empty.as_ptr().cast::<c_char>(), 0) }.unwrap_err();

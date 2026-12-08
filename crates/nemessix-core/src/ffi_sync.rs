@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_char;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use zeroize::Zeroizing;
 
 use crate::crypto::aead::{
@@ -119,10 +119,12 @@ struct L1Session {
     next_http_req_seq: u64,
 }
 
-static HANDLES: OnceLock<Mutex<HashMap<u64, SyncHandleEntry>>> = OnceLock::new();
+type HandleSlot = Arc<Mutex<Option<SyncHandleEntry>>>;
+
+static HANDLES: OnceLock<Mutex<HashMap<u64, HandleSlot>>> = OnceLock::new();
 static NEXT_HANDLE: OnceLock<Mutex<u64>> = OnceLock::new();
 
-fn handles() -> &'static Mutex<HashMap<u64, SyncHandleEntry>> {
+fn handles() -> &'static Mutex<HashMap<u64, HandleSlot>> {
     HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -138,17 +140,45 @@ fn insert_handle(entry: SyncHandleEntry) -> Result<u64, String> {
     let mut next = next_handle().lock().map_err(|_| "handle counter poisoned".to_string())?;
     let id = *next;
     *next = next.checked_add(1).ok_or_else(|| "sync handle id exhausted".to_string())?;
-    map.insert(id, entry);
+    map.insert(id, Arc::new(Mutex::new(Some(entry))));
     Ok(id)
 }
 
-fn remove_handle(id: u64) -> Result<Option<SyncHandleEntry>, String> {
-    Ok(handles().lock().map_err(|_| "handle registry poisoned".to_string())?.remove(&id))
+fn lookup_handle(id: u64) -> Result<Option<HandleSlot>, String> {
+    Ok(handles()
+        .lock()
+        .map_err(|_| "handle registry poisoned".to_string())?
+        .get(&id)
+        .cloned())
 }
 
-fn put_handle(id: u64, entry: SyncHandleEntry) -> Result<(), String> {
-    handles().lock().map_err(|_| "handle registry poisoned".to_string())?.insert(id, entry);
-    Ok(())
+fn take_handle(id: u64) -> Result<Option<SyncHandleEntry>, String> {
+    let slot = handles()
+        .lock()
+        .map_err(|_| "handle registry poisoned".to_string())?
+        .remove(&id);
+    match slot {
+        Some(slot) => Ok(slot
+            .lock()
+            .map_err(|_| "handle slot poisoned".to_string())?
+            .take()),
+        None => Ok(None),
+    }
+}
+
+fn with_handle<F>(id: u64, f: F) -> Result<Value, String>
+where
+    F: FnOnce(&mut SyncHandleEntry) -> Result<Value, String>,
+{
+    let slot = lookup_handle(id)?.ok_or_else(|| "unknown sync handle".to_string())?;
+    let mut entry = slot.lock().map_err(|_| "handle slot poisoned".to_string())?;
+    let entry = entry.as_mut().ok_or_else(|| "unknown sync handle".to_string())?;
+    f(entry)
+}
+
+#[doc(hidden)]
+pub fn sync_live_handle_count() -> usize {
+    handles().lock().map(|map| map.len()).unwrap_or(usize::MAX)
 }
 
 fn err<E: std::fmt::Display>(e: E) -> *mut c_char { json_err(e.to_string()) }
@@ -167,7 +197,7 @@ struct HandleResponse { handle: u64 }
 
 #[no_mangle]
 pub unsafe extern "C" fn nemessix_core_sync_handle_close(handle: u64) -> *mut c_char {
-    ffi_guard(|| match remove_handle(handle) {
+    ffi_guard(|| match take_handle(handle) {
         Ok(v) => json_ok(serde_json::json!({"closed": v.is_some()})),
         Err(e) => json_err(e),
     })
@@ -314,31 +344,37 @@ struct SpakeInitiatorVerifyRequest {
 pub unsafe extern "C" fn nemessix_core_sync_spake2_initiator_verify(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: SpakeInitiatorVerifyRequest = match parse(req_json, "SPAKE2 initiator verify") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
-        let mut h = match entry { SyncHandleEntry::SpakeInitiator(v) => v, _ => return json_err("handle is not a SPAKE2 initiator") };
-        let pb = match b64(&r.p_b_b64, "pBB64") { Ok(v) => v, Err(e) => { let _ = put_handle(r.handle, SyncHandleEntry::SpakeInitiator(h)); return json_err(e); } };
-        let na = match fixed::<16>(&r.nonce_a_b64, "nonceAB64") { Ok(v) => v, Err(e) => { let _ = put_handle(r.handle, SyncHandleEntry::SpakeInitiator(h)); return json_err(e); } };
+        // Decode and validate every request field before taking any mutable
+        // protocol state.  Malformed attacker input therefore cannot consume
+        // or accidentally resurrect a handle.
+        let pb = match b64(&r.p_b_b64, "pBB64") { Ok(v) => v, Err(e) => return json_err(e) };
+        let na = match fixed::<16>(&r.nonce_a_b64, "nonceAB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let aspk = match fixed::<32>(&r.a_sign_pub_b64, "aSignPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let akx = match fixed::<32>(&r.a_kx_pub_b64, "aKxPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let bsig = match fixed::<32>(&r.b_sign_pub_b64, "bSignPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let bkx = match fixed::<32>(&r.b_kx_pub_b64, "bKxPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
         let sig = match b64(&r.a_sig_b64, "aSigB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        let payload = HelloAckPayload { session_id: h.session_id, a_device_id: r.a_device_id.clone(), a_group_id: r.a_group_id.clone(), a_kx_pub: akx, p_b: pb.clone(), nonce_a: na, nonce_b: h.nonce_b, b_device_id: h.b_device_id.clone(), b_sign_pub: bsig, b_kx_pub: bkx, p_a: h.p_a.clone(), a_roster_head_hashes: r.a_roster_head_hashes.clone(), expires_at_ms: r.expires_at_ms };
-        if let Err(e) = payload.verify(&aspk, &sig) { let _ = put_handle(r.handle, SyncHandleEntry::SpakeInitiator(h)); return err(e); }
-        let state = match h.state.take() { Some(v) => v, None => return json_err("SPAKE2 initiator already finished") };
-        let keys = match state.finish(&pb) { Ok(v) => v, Err(e) => return err(e) };
         let target_secret = match zero_secret::<32>(&r.b_sign_secret_b64, "bSignSecretB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        if !verify_device_id(&h.b_device_id, &bsig) { return json_err("bDeviceId does not match bSignPubB64"); }
-        let mut intent = JoinIntent { protocol_version: 4, group_id: r.a_group_id, inviter_device_id: r.a_device_id, inviter_sign_pub: aspk, target_device_id: h.b_device_id.clone(), target_sign_pub: bsig, target_kx_pub: bkx, requested_role: r.requested_role, session_id: h.session_id, nonce_a: na, nonce_b: h.nonce_b, spake_transcript_hash: *keys.spake_transcript_hash(), roster_head_hashes: r.a_roster_head_hashes, expires_at_ms: r.expires_at_ms, display_name: r.display_name, platform: r.platform, member_acceptance_sig: Vec::new() };
-        if let Err(e) = intent.sign(&target_secret) { return err(e); }
         let ctx = match b64(&r.device_context_plaintext_b64, "deviceContextPlaintextB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        let ctxt = match keys.encrypt_device_context(&h.session_id, &ctx) { Ok(v) => v, Err(e) => return err(e) };
-        let confirm = keys.confirm_b().to_vec();
-        let th = *keys.spake_transcript_hash();
-        h.keys = Some(keys);
-        h.nonce_a = Some(na);
-        if let Err(e) = put_handle(r.handle, SyncHandleEntry::SpakeInitiator(h)) { return json_err(e); }
-        json_ok(serde_json::json!({"confirmBB64": out_b64(&confirm), "joinIntent": intent, "deviceContextCiphertextB64": out_b64(&ctxt), "spakeTranscriptHashB64": out_b64(&th)}))
+        match with_handle(r.handle, |entry| {
+            let h = match entry { SyncHandleEntry::SpakeInitiator(v) => v, _ => return Err("handle is not a SPAKE2 initiator".into()) };
+            let payload = HelloAckPayload { session_id: h.session_id, a_device_id: r.a_device_id.clone(), a_group_id: r.a_group_id.clone(), a_kx_pub: akx, p_b: pb.clone(), nonce_a: na, nonce_b: h.nonce_b, b_device_id: h.b_device_id.clone(), b_sign_pub: bsig, b_kx_pub: bkx, p_a: h.p_a.clone(), a_roster_head_hashes: r.a_roster_head_hashes.clone(), expires_at_ms: r.expires_at_ms };
+            payload.verify(&aspk, &sig).map_err(|e| e.to_string())?;
+            if !verify_device_id(&h.b_device_id, &bsig) { return Err("bDeviceId does not match bSignPubB64".into()); }
+            let state = h.state.take().ok_or_else(|| "SPAKE2 initiator already finished".to_string())?;
+            let keys = state.finish(&pb).map_err(|e| e.to_string())?;
+            let mut intent = JoinIntent { protocol_version: 4, group_id: r.a_group_id.clone(), inviter_device_id: r.a_device_id.clone(), inviter_sign_pub: aspk, target_device_id: h.b_device_id.clone(), target_sign_pub: bsig, target_kx_pub: bkx, requested_role: r.requested_role, session_id: h.session_id, nonce_a: na, nonce_b: h.nonce_b, spake_transcript_hash: *keys.spake_transcript_hash(), roster_head_hashes: r.a_roster_head_hashes.clone(), expires_at_ms: r.expires_at_ms, display_name: r.display_name.clone(), platform: r.platform.clone(), member_acceptance_sig: Vec::new() };
+            intent.sign(&target_secret).map_err(|e| e.to_string())?;
+            let ctxt = keys.encrypt_device_context(&h.session_id, &ctx).map_err(|e| e.to_string())?;
+            let confirm = keys.confirm_b().to_vec();
+            let th = *keys.spake_transcript_hash();
+            h.keys = Some(keys);
+            h.nonce_a = Some(na);
+            Ok(serde_json::json!({"confirmBB64": out_b64(&confirm), "joinIntent": intent, "deviceContextCiphertextB64": out_b64(&ctxt), "spakeTranscriptHashB64": out_b64(&th)}))
+        }) {
+            Ok(v) => json_ok(v),
+            Err(e) => json_err(e),
+        }
     })
 }
 
@@ -353,18 +389,21 @@ struct SpakeAcceptorVerifyRequest {
 pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_verify(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: SpakeAcceptorVerifyRequest = match parse(req_json, "SPAKE2 acceptor verify") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
-        let h = match entry { SyncHandleEntry::SpakeAcceptor(v) => v, _ => return json_err("handle is not a SPAKE2 acceptor") };
         let confirm = match b64(&r.confirm_b_b64, "confirmBB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        if let Err(e) = h.keys.verify_confirm_b(&confirm) { let _ = put_handle(r.handle, SyncHandleEntry::SpakeAcceptor(h)); return err(e); }
         let inv = match fixed::<32>(&r.expected_inviter_sign_pub_b64, "expectedInviterSignPubB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        let ctx = LivePairingSessionContext { expected_group_id: &r.expected_group_id, expected_inviter_device_id: &r.expected_inviter_device_id, expected_inviter_sign_pub: &inv, expected_session_id: &h.session_id, expected_nonce_a: &h.nonce_a, expected_nonce_b: &h.nonce_b, expected_spake_transcript_hash: h.keys.spake_transcript_hash(), now_ms: r.now_ms };
-        if let Err(e) = r.join_intent.verify_against_session(&ctx) { let _ = put_handle(r.handle, SyncHandleEntry::SpakeAcceptor(h)); return err(e); }
         let ct = match b64(&r.device_context_ciphertext_b64, "deviceContextCiphertextB64") { Ok(v) => v, Err(e) => return json_err(e) };
-        let pt = match h.keys.decrypt_device_context(&h.session_id, &ct) { Ok(v) => v, Err(e) => return err(e) };
-        let th = *h.keys.spake_transcript_hash();
-        if let Err(e) = put_handle(r.handle, SyncHandleEntry::SpakeAcceptor(h)) { return json_err(e); }
-        json_ok(serde_json::json!({"deviceContextPlaintextB64": out_b64(&pt), "spakeTranscriptHashB64": out_b64(&th)}))
+        match with_handle(r.handle, |entry| {
+            let h = match entry { SyncHandleEntry::SpakeAcceptor(v) => v, _ => return Err("handle is not a SPAKE2 acceptor".into()) };
+            h.keys.verify_confirm_b(&confirm).map_err(|e| e.to_string())?;
+            let ctx = LivePairingSessionContext { expected_group_id: &r.expected_group_id, expected_inviter_device_id: &r.expected_inviter_device_id, expected_inviter_sign_pub: &inv, expected_session_id: &h.session_id, expected_nonce_a: &h.nonce_a, expected_nonce_b: &h.nonce_b, expected_spake_transcript_hash: h.keys.spake_transcript_hash(), now_ms: r.now_ms };
+            r.join_intent.verify_against_session(&ctx).map_err(|e| e.to_string())?;
+            let pt = h.keys.decrypt_device_context(&h.session_id, &ct).map_err(|e| e.to_string())?;
+            let th = *h.keys.spake_transcript_hash();
+            Ok(serde_json::json!({"deviceContextPlaintextB64": out_b64(&pt), "spakeTranscriptHashB64": out_b64(&th)}))
+        }) {
+            Ok(v) => json_ok(v),
+            Err(e) => json_err(e),
+        }
     })
 }
 
@@ -376,12 +415,15 @@ struct HandleProvisionRequest { handle: u64, provision_plaintext_b64: Option<Str
 pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_seal_provision(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: HandleProvisionRequest = match parse(req_json, "SPAKE2 seal provision") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
-        let h = match entry { SyncHandleEntry::SpakeAcceptor(v) => v, _ => return json_err("handle is not a SPAKE2 acceptor") };
-        let pt = match r.provision_plaintext_b64 { Some(v) => match b64(&v, "provisionPlaintextB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("provisionPlaintextB64 is required") };
-        let ct = match h.keys.encrypt_provision_envelope(&h.session_id, &pt) { Ok(v) => v, Err(e) => return err(e) };
-        let res = json_ok(serde_json::json!({"confirmAB64": out_b64(h.keys.confirm_a()), "provisionCiphertextB64": out_b64(&ct)}));
-        let _ = put_handle(r.handle, SyncHandleEntry::SpakeAcceptor(h)); res
+        let pt = match r.provision_plaintext_b64.as_deref() { Some(v) => match b64(v, "provisionPlaintextB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("provisionPlaintextB64 is required") };
+        match with_handle(r.handle, |entry| {
+            let h = match entry { SyncHandleEntry::SpakeAcceptor(v) => v, _ => return Err("handle is not a SPAKE2 acceptor".into()) };
+            let ct = h.keys.encrypt_provision_envelope(&h.session_id, &pt).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({"confirmAB64": out_b64(h.keys.confirm_a()), "provisionCiphertextB64": out_b64(&ct)}))
+        }) {
+            Ok(v) => json_ok(v),
+            Err(e) => json_err(e),
+        }
     })
 }
 
@@ -389,12 +431,12 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_seal_provision(req_j
 pub unsafe extern "C" fn nemessix_core_sync_spake2_initiator_open_provision(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: HandleProvisionRequest = match parse(req_json, "SPAKE2 open provision") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
+        let ca = match r.confirm_a_b64.as_deref() { Some(v) => match b64(v, "confirmAB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("confirmAB64 is required") };
+        let ct = match r.provision_ciphertext_b64.as_deref() { Some(v) => match b64(v, "provisionCiphertextB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("provisionCiphertextB64 is required") };
+        let entry = match take_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
         let h = match entry { SyncHandleEntry::SpakeInitiator(v) => v, _ => return json_err("handle is not a SPAKE2 initiator") };
         let keys = match h.keys { Some(v) => v, None => return json_err("SPAKE2 initiator has not verified HelloAck") };
-        let ca = match r.confirm_a_b64 { Some(v) => match b64(&v, "confirmAB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("confirmAB64 is required") };
         if let Err(e) = keys.verify_confirm_a(&ca) { return err(e); }
-        let ct = match r.provision_ciphertext_b64 { Some(v) => match b64(&v, "provisionCiphertextB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("provisionCiphertextB64 is required") };
         let pt = match keys.decrypt_provision_envelope(&h.session_id, &ct) { Ok(v) => v, Err(e) => return err(e) };
         json_ok(serde_json::json!({"provisionPlaintextB64": out_b64(&pt), "receiptMacB64": out_b64(keys.receipt_mac())}))
     })
@@ -404,9 +446,9 @@ pub unsafe extern "C" fn nemessix_core_sync_spake2_initiator_open_provision(req_
 pub unsafe extern "C" fn nemessix_core_sync_spake2_acceptor_verify_ack(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: HandleProvisionRequest = match parse(req_json, "SPAKE2 verify ack") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
+        let mac = match r.receipt_mac_b64.as_deref() { Some(v) => match b64(v, "receiptMacB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("receiptMacB64 is required") };
+        let entry = match take_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
         let h = match entry { SyncHandleEntry::SpakeAcceptor(v) => v, _ => return json_err("handle is not a SPAKE2 acceptor") };
-        let mac = match r.receipt_mac_b64 { Some(v) => match b64(&v, "receiptMacB64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("receiptMacB64 is required") };
         match h.keys.verify_receipt_mac(&mac) { Ok(()) => json_ok(serde_json::json!({"verified": true})), Err(e) => err(e) }
     })
 }
@@ -441,19 +483,32 @@ struct TokenOpRequest { handle: u64, op: String, now_ms: u64, claimant_id: Optio
 pub unsafe extern "C" fn nemessix_core_sync_token_machine_op(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: TokenOpRequest = match parse(req_json, "token machine op") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
-        let mut sm = match entry { SyncHandleEntry::Token(v) => v, _ => return json_err("handle is not a token machine") };
-        let result: Result<(), crate::crypto::spake2::TokenError> = match r.op.as_str() {
-            "stateAt" => { let mut d = token_state(sm.state_at(r.now_ms)); d["ok"] = Value::Bool(true); return { let _ = put_handle(r.handle, SyncHandleEntry::Token(sm)); json_ok(d) }; },
-            "beginApproval" => sm.begin_approval(r.claimant_id.unwrap_or_default(), r.now_ms).map(|_| ()),
-            "approveAndConsume" => sm.approve_and_consume(&r.claimant_id.unwrap_or_default(), r.now_ms),
-            "rejectOrRevoke" => sm.reject_or_revoke(r.now_ms),
-            "consumeUnattended" => sm.consume_unattended(r.now_ms),
-            _ => Err(crate::crypto::spake2::TokenError::InvalidMode),
-        };
-        let state = token_state(sm.state_at(r.now_ms));
-        let data = match result { Ok(()) => { let mut d = state; d["ok"] = Value::Bool(true); d }, Err(e) => serde_json::json!({"state": state.get("state").cloned().unwrap_or(Value::Null), "ok": false, "allowed": false, "httpStatus": e.http_status(), "errorCode": e.error_code()}) };
-        let _ = put_handle(r.handle, SyncHandleEntry::Token(sm)); json_ok(data)
+        match with_handle(r.handle, |entry| {
+            let sm = match entry {
+                SyncHandleEntry::Token(v) => v,
+                _ => return Err("handle is not a token machine".into()),
+            };
+            let result: Result<(), crate::crypto::spake2::TokenError> = match r.op.as_str() {
+                "stateAt" => {
+                    let mut d = token_state(sm.state_at(r.now_ms));
+                    d["ok"] = Value::Bool(true);
+                    return Ok(d);
+                }
+                "beginApproval" => sm.begin_approval(r.claimant_id.clone().unwrap_or_default(), r.now_ms).map(|_| ()),
+                "approveAndConsume" => sm.approve_and_consume(&r.claimant_id.clone().unwrap_or_default(), r.now_ms),
+                "rejectOrRevoke" => sm.reject_or_revoke(r.now_ms),
+                "consumeUnattended" => sm.consume_unattended(r.now_ms),
+                _ => Err(crate::crypto::spake2::TokenError::InvalidMode),
+            };
+            let state = token_state(sm.state_at(r.now_ms));
+            Ok(match result {
+                Ok(()) => { let mut d = state; d["ok"] = Value::Bool(true); d }
+                Err(e) => serde_json::json!({"state": state.get("state").cloned().unwrap_or(Value::Null), "ok": false, "allowed": false, "httpStatus": e.http_status(), "errorCode": e.error_code()}),
+            })
+        }) {
+            Ok(data) => json_ok(data),
+            Err(e) => json_err(e),
+        }
     })
 }
 
@@ -462,9 +517,9 @@ pub unsafe extern "C" fn nemessix_core_sync_token_machine_op(req_json: *const c_
 struct L1StartRequest { local_sign_secret_b64: String, local_kx_secret_b64: String, group_id: String, channel_generation: u64, active_key_epoch: u64, head_hashes: Vec<String> }
 
 fn identity_from_req(r: &L1StartRequest) -> Result<DeviceIdentity, String> {
-    let sign = fixed::<32>(&r.local_sign_secret_b64, "localSignSecretB64")?;
-    let kx = fixed::<32>(&r.local_kx_secret_b64, "localKxSecretB64")?;
-    Ok(DeviceIdentity::from_seeds(sign, kx))
+    let sign = zero_secret::<32>(&r.local_sign_secret_b64, "localSignSecretB64")?;
+    let kx = zero_secret::<32>(&r.local_kx_secret_b64, "localKxSecretB64")?;
+    Ok(DeviceIdentity::from_seeds(*sign, *kx))
 }
 
 #[no_mangle]
@@ -516,9 +571,13 @@ fn session_response(id: u64, msg3: Option<&[u8]>, done: &crate::crypto::noise_xx
 pub unsafe extern "C" fn nemessix_core_sync_l1_initiator_step2(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: L1Step2Request = match parse(req_json, "L1 initiator step2") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
+        let msg2 = match r.msg2_b64.as_deref() { Some(v) => match b64(v, "msg2B64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("msg2B64 is required") };
+        for peer in &r.peers {
+            if let Err(e) = fixed::<32>(&peer.sign_pub_b64, "signPubB64") { return json_err(e); }
+            if let Err(e) = fixed::<32>(&peer.kx_pub_b64, "kxPubB64") { return json_err(e); }
+        }
+        let entry = match take_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
         let mut hs = match entry { SyncHandleEntry::L1Initiator(v) => v, _ => return json_err("handle is not an L1 initiator") };
-        let msg2 = match r.msg2_b64 { Some(v) => match b64(&v, "msg2B64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("msg2B64 is required") };
         let done = match hs.process_msg2_and_write_msg3(&msg2, |id| roster_lookup(&r.peers, id).ok()) { Ok((msg3, done)) => (msg3, done), Err(e) => return err(e) };
         let response = session_response(0, Some(&done.0), &done.1);
         let keys = done.1.session_keys;
@@ -534,9 +593,13 @@ pub unsafe extern "C" fn nemessix_core_sync_l1_initiator_step2(req_json: *const 
 pub unsafe extern "C" fn nemessix_core_sync_l1_responder_step2(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: L1Step2Request = match parse(req_json, "L1 responder step2") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
+        let msg3 = match r.msg3_b64.as_deref() { Some(v) => match b64(v, "msg3B64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("msg3B64 is required") };
+        for peer in &r.peers {
+            if let Err(e) = fixed::<32>(&peer.sign_pub_b64, "signPubB64") { return json_err(e); }
+            if let Err(e) = fixed::<32>(&peer.kx_pub_b64, "kxPubB64") { return json_err(e); }
+        }
+        let entry = match take_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
         let mut hs = match entry { SyncHandleEntry::L1Responder(v) => v, _ => return json_err("handle is not an L1 responder") };
-        let msg3 = match r.msg3_b64 { Some(v) => match b64(&v, "msg3B64") { Ok(v) => v, Err(e) => return json_err(e) }, None => return json_err("msg3B64 is required") };
         let done = match hs.process_msg3(&msg3, |id| roster_lookup(&r.peers, id).ok()) { Ok(v) => v, Err(e) => return err(e) };
         let mut response = session_response(0, None, &done);
         let keys = done.session_keys;
@@ -562,17 +625,10 @@ fn with_session<F>(id: u64, f: F) -> *mut c_char
 where
     F: FnOnce(&mut L1Session) -> Result<Value, String>,
 {
-    let mut s = match remove_handle(id) {
-        Ok(Some(SyncHandleEntry::L1Session(v))) => v,
-        Ok(Some(other)) => {
-            let _ = put_handle(id, other);
-            return json_err("handle is not an L1 session");
-        }
-        Ok(None) => return json_err("unknown sync handle"),
-        Err(e) => return json_err(e),
-    };
-    let res = f(&mut s);
-    let _ = put_handle(id, SyncHandleEntry::L1Session(s));
+    let res = with_handle(id, |entry| match entry {
+        SyncHandleEntry::L1Session(session) => f(session),
+        _ => Err("handle is not an L1 session".into()),
+    });
     match res {
         Ok(v) => json_ok(v),
         Err(e) => json_err(e),
@@ -717,7 +773,7 @@ struct WrapGskRequest { group_id:String,new_key_epoch:u64,event_height:u64,paren
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct Recipient{device_id:String,kx_pub_b64:String}
 
 #[no_mangle]
-pub unsafe extern "C" fn nemessix_core_sync_wrap_gsk_batch(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:WrapGskRequest=match parse(req_json,"wrap GSK batch"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match r.gsk_b64{Some(v)=>match fixed::<32>(&v,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>{let mut v=[0u8;32];OsRng.fill_bytes(&mut v);v}};let mut map=BTreeMap::new();for p in &r.recipients{let k=match fixed::<32>(&p.kx_pub_b64,"kxPubB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let e=match wrap_gsk_for_recipient(&r.group_id,r.new_key_epoch,r.event_height,&r.parent_event_ids,&p.device_id,&k,&r.actor_device_id,&g){Ok(v)=>v,Err(e)=>return err(e)};map.insert(p.device_id.clone(),e);}json_ok(serde_json::json!({"gskB64":out_b64(&g),"keyRotation":KeyRotationSpec{wrap_version:1,new_key_epoch:r.new_key_epoch,wrapped_gsk_by_device:map}}))})}
+pub unsafe extern "C" fn nemessix_core_sync_wrap_gsk_batch(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:WrapGskRequest=match parse(req_json,"wrap GSK batch"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match r.gsk_b64{Some(v)=>match zero_secret::<32>(&v,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>{let mut v=Zeroizing::new([0u8;32]);OsRng.fill_bytes(&mut *v);v}};let mut map=BTreeMap::new();for p in &r.recipients{let k=match fixed::<32>(&p.kx_pub_b64,"kxPubB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let e=match wrap_gsk_for_recipient(&r.group_id,r.new_key_epoch,r.event_height,&r.parent_event_ids,&p.device_id,&k,&r.actor_device_id,&g){Ok(v)=>v,Err(e)=>return err(e)};map.insert(p.device_id.clone(),e);}json_ok(serde_json::json!({"gskB64":out_b64(&*g),"keyRotation":KeyRotationSpec{wrap_version:1,new_key_epoch:r.new_key_epoch,wrapped_gsk_by_device:map}}))})}
 
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct UnwrapGskRequest{recipient_kx_secret_b64:String,group_id:String,new_key_epoch:u64,event_height:u64,parent_event_ids:Vec<String>,recipient_device_id:String,actor_device_id:String,wrapped_entry:WrappedGskEntry}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_unwrap_gsk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:UnwrapGskRequest=match parse(req_json,"unwrap GSK"){Ok(v)=>v,Err(e)=>return json_err(e)};let sk=match zero_secret::<32>(&r.recipient_kx_secret_b64,"recipientKxSecretB64"){Ok(v)=>v,Err(e)=>return json_err(e)};match unwrap_gsk_for_recipient(&r.group_id,r.new_key_epoch,r.event_height,&r.parent_event_ids,&r.recipient_device_id,&sk,&r.actor_device_id,&r.wrapped_entry){Ok(v)=>json_ok(serde_json::json!({"gskB64":out_b64(&*v)})),Err(e)=>err(e)}})}
@@ -736,12 +792,12 @@ pub unsafe extern "C" fn nemessix_core_sync_wrap_gsk_batch(req_json:*const c_cha
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_choose_merge_winner(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ChooseWinnerRequest=match parse(req_json,"merge winner"){Ok(v)=>v,Err(e)=>return json_err(e)};let a=r.group_a_id.clone();let b=r.group_b_id.clone();let explicit=match r.selection{MergeWinnerSelection::ExplicitDualAdminChoice{ref winner_group_id}=>Some(winner_group_id.as_str()),MergeWinnerSelection::NonInteractiveGenesisAsc=>None};let w=match choose_merge_winner(&a,&r.genesis_a,&b,&r.genesis_b,explicit){Ok(v)=>v,Err(e)=>return err(e)};let winner=w.to_string();let loser=if w==a{b}else{a};json_ok(serde_json::json!({"winnerGroupId":winner,"loserGroupId":loser}))})}
 
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct CekRequest{gsk_b64:String,group_id:String,key_epoch:u64,key_event_id:String,origin_device_id:String,event_id:String,cek_b64:Option<String>,wrapped_cek:Option<WrappedCek>}
-#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_wrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"wrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match fixed::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let c=match r.cek_b64{Some(v)=>match fixed::<32>(&v,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("cekB64 is required")};match wrap_cek(&g,&c,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(v),Err(e)=>err(e)}})}
-#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_unwrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"unwrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match fixed::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let w=match r.wrapped_cek{Some(v)=>v,None=>return json_err("wrappedCek is required")};match unwrap_cek(&g,&w,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(serde_json::json!({"cekB64":out_b64(&*v)})),Err(e)=>err(e)}})}
+#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_wrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"wrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match zero_secret::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let c=match r.cek_b64{Some(v)=>match zero_secret::<32>(&v,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("cekB64 is required")};match wrap_cek(&g,&c,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(v),Err(e)=>err(e)}})}
+#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_unwrap_cek(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:CekRequest=match parse(req_json,"unwrap CEK"){Ok(v)=>v,Err(e)=>return json_err(e)};let g=match zero_secret::<32>(&r.gsk_b64,"gskB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let w=match r.wrapped_cek{Some(v)=>v,None=>return json_err("wrappedCek is required")};match unwrap_cek(&g,&w,&r.group_id,r.key_epoch,&r.key_event_id,&r.origin_device_id,&r.event_id){Ok(v)=>json_ok(serde_json::json!({"cekB64":out_b64(&*v)})),Err(e)=>err(e)}})}
 
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ManifestChunkRequest{cek_b64:String,group_id:String,event_id:String,event_id_bytes_b64:String,file_idx:u32,chunk_idx:u32,expected_chunk_sha256:String,plaintext_b64:Option<String>,ciphertext_b64:Option<String>}
-#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_seal_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"seal manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match fixed::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let pt=match r.plaintext_b64{Some(v)=>match b64(&v,"plaintextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("plaintextB64 is required")};match seal_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&pt){Ok((ct,h))=>json_ok(serde_json::json!({"ciphertextB64":out_b64(&ct),"chunkSha256":hex::encode(h)})),Err(e)=>err(e)}})}
-#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_open_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"open manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match fixed::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let raw=match hex::decode(&r.expected_chunk_sha256){Ok(v)=>v,Err(e)=>return json_err(e.to_string())};let exp:[u8;32]=match raw.try_into(){Ok(v)=>v,Err(v)=>return json_err(format!("expectedChunkSha256 must be 32 bytes, got {}",v.len()))};let ct=match r.ciphertext_b64{Some(v)=>match b64(&v,"ciphertextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("ciphertextB64 is required")};match open_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&exp,&ct){Ok(v)=>json_ok(serde_json::json!({"plaintextB64":out_b64(&v)})),Err(e)=>err(e)}})}
+#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_seal_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"seal manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match zero_secret::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let pt=match r.plaintext_b64{Some(v)=>match b64(&v,"plaintextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("plaintextB64 is required")};match seal_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&pt){Ok((ct,h))=>json_ok(serde_json::json!({"ciphertextB64":out_b64(&ct),"chunkSha256":hex::encode(h)})),Err(e)=>err(e)}})}
+#[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_open_manifest_chunk(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestChunkRequest=match parse(req_json,"open manifest chunk"){Ok(v)=>v,Err(e)=>return json_err(e)};let cek=match zero_secret::<32>(&r.cek_b64,"cekB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let eid=match fixed::<16>(&r.event_id_bytes_b64,"eventIdBytesB64"){Ok(v)=>v,Err(e)=>return json_err(e)};let raw=match hex::decode(&r.expected_chunk_sha256){Ok(v)=>v,Err(e)=>return json_err(e.to_string())};let exp:[u8;32]=match raw.try_into(){Ok(v)=>v,Err(v)=>return json_err(format!("expectedChunkSha256 must be 32 bytes, got {}",v.len()))};let ct=match r.ciphertext_b64{Some(v)=>match b64(&v,"ciphertextB64"){Ok(v)=>v,Err(e)=>return json_err(e)},None=>return json_err("ciphertextB64 is required")};match open_manifest_chunk(&eid,&cek,&r.group_id,&r.event_id,r.file_idx,r.chunk_idx,&exp,&ct){Ok(v)=>json_ok(serde_json::json!({"plaintextB64":out_b64(&v)})),Err(e)=>err(e)}})}
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct ManifestRequest{manifest:ContentManifest}
 #[no_mangle]pub unsafe extern "C" fn nemessix_core_sync_validate_manifest(req_json:*const c_char)->*mut c_char{ffi_guard(||{let r:ManifestRequest=match parse(req_json,"manifest validation"){Ok(v)=>v,Err(e)=>return json_err(e)};match r.manifest.validate_manifest(){Ok(())=>json_ok(serde_json::json!({"valid":true})),Err(e)=>err(e)}})}
 #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct HopRequest{local_device_id:String,hop_path:Vec<String>}
@@ -796,10 +852,12 @@ fn arbiter_op(a: &mut ChannelGenerationArbiter, r: &ArbiterOpRequest) -> Result<
 pub unsafe extern "C" fn nemessix_core_sync_channel_arbiter_op(req_json: *const c_char) -> *mut c_char {
     ffi_guard(|| {
         let r: ArbiterOpRequest = match parse(req_json, "channel arbiter op") { Ok(v) => v, Err(e) => return json_err(e) };
-        let entry = match remove_handle(r.handle) { Ok(Some(v)) => v, Ok(None) => return json_err("unknown sync handle"), Err(e) => return json_err(e) };
-        let mut a = match entry { SyncHandleEntry::Arbiter(v) => v, _ => return json_err("handle is not a channel arbiter") };
-        let out = match arbiter_op(&mut a, &r) { Ok(v) => json_ok(v), Err(e) => json_err(e) };
-        let _ = put_handle(r.handle, SyncHandleEntry::Arbiter(a));
-        out
+        match with_handle(r.handle, |entry| match entry {
+            SyncHandleEntry::Arbiter(a) => arbiter_op(a, &r),
+            _ => Err("handle is not a channel arbiter".into()),
+        }) {
+            Ok(v) => json_ok(v),
+            Err(e) => json_err(e),
+        }
     })
 }

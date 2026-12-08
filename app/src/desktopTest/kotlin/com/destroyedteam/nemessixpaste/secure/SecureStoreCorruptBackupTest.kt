@@ -13,12 +13,16 @@ import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
+import javax.crypto.AEADBadTagException
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -92,6 +96,11 @@ class SecureStoreCorruptBackupTest {
             val sealed = box.seal(secret)
             assertFalse(sealed.contentEquals(secret))
             assertContentEquals(secret, box.open(sealed))
+            val tampered =
+                sealed.copyOf().also {
+                    it[it.lastIndex] = (it.last().toInt() xor 0x01).toByte()
+                }
+            assertFailsWith<AEADBadTagException> { box.open(tampered) }
             assertEquals(1, keyring.size)
             assertEquals(SecureStorageMode.LINUX_SECRET_SERVICE, SecureStorageStatusRegistry.notice.value?.mode)
         }
@@ -116,6 +125,10 @@ class SecureStoreCorruptBackupTest {
             val keyFile = pathProvider.resolve("syncgroup-v4.key", AppFileType.ENCRYPT).toFile()
             assertTrue(keyFile.exists())
             assertEquals(SecureStorageMode.LINUX_FILE_0600_FALLBACK, SecureStorageStatusRegistry.notice.value?.mode)
+            assertEquals(
+                PosixFilePermissions.fromString("rw-------"),
+                Files.getPosixFilePermissions(keyFile.toPath()),
+            )
         }
 
     @Test
@@ -135,16 +148,24 @@ class SecureStoreCorruptBackupTest {
                     linuxSetPassword = { _, _, _ -> false },
                 )
 
-            val sealed = box.seal("fresh-payload".encodeToByteArray())
-            assertContentEquals("fresh-payload".encodeToByteArray(), box.open(sealed))
+            val error =
+                assertFailsWith<CorruptSecureStorageException> {
+                    box.seal("fresh-payload".encodeToByteArray())
+                }
 
             val notice = SecureStorageStatusRegistry.notice.value
             assertNotNull(notice)
             assertTrue(notice.requiresRecoveryPrompt)
             val backupPath = assertNotNull(notice.corruptBackupPath)
+            assertEquals(backupPath, error.backupPath)
             val backupFile = File(backupPath)
             assertTrue(backupFile.exists(), "Corrupt key backup must be preserved on disk")
             assertContentEquals(garbage, backupFile.readBytes())
+
+            box.resetCorruptKeyAfterUserConfirmation()
+            assertFalse(SecureStorageStatusRegistry.notice.value?.requiresRecoveryPrompt == true)
+            val sealed = box.seal("fresh-payload".encodeToByteArray())
+            assertContentEquals("fresh-payload".encodeToByteArray(), box.open(sealed))
         }
 
     @Test
@@ -181,5 +202,64 @@ class SecureStoreCorruptBackupTest {
         val key = EncryptUtils.generateAESKey()
         val enc = EncryptUtils.encryptData(key, "ok".encodeToByteArray())
         assertContentEquals("ok".encodeToByteArray(), EncryptUtils.decryptData(key, enc))
+    }
+
+    @Test
+    fun `Linux Secret Service namespace is isolated by secure data directory`() {
+        val serviceNames = mutableListOf<String>()
+        val serializer =
+            mockk<SecureKeyPairSerializer>(relaxed = true) {
+                io.mockk.coEvery { encodeSecureKeyPair(any()) } returns byteArrayOf(1, 2, 3)
+            }
+        val secureIO = mockk<SecureIO>(relaxed = true)
+        val firstRoot = Files.createTempDirectory(tempDir, "profile-a-")
+        val secondRoot = Files.createTempDirectory(tempDir, "profile-b-")
+
+        LinuxSecureStoreFactory(
+            appPathProvider = testPathProvider(firstRoot),
+            secureKeyPairSerializer = serializer,
+            secureIO = secureIO,
+            secretServiceGet = { service, _ ->
+                serviceNames += service
+                null
+            },
+            secretServiceSet = { _, _, _ -> false },
+        ).createSecureStore()
+        LinuxSecureStoreFactory(
+            appPathProvider = testPathProvider(secondRoot),
+            secureKeyPairSerializer = serializer,
+            secureIO = secureIO,
+            secretServiceGet = { service, _ ->
+                serviceNames += service
+                null
+            },
+            secretServiceSet = { _, _, _ -> false },
+        ).createSecureStore()
+
+        assertEquals(2, serviceNames.size)
+        assertNotEquals(serviceNames[0], serviceNames[1])
+    }
+
+    @Test
+    fun `MacosSecureStoreFactory reports malformed keychain credential without crashing`() {
+        val serializer =
+            mockk<SecureKeyPairSerializer>(relaxed = true) {
+                io.mockk.coEvery { encodeSecureKeyPair(any()) } returns byteArrayOf(9, 8, 7)
+            }
+        val factory =
+            MacosSecureStoreFactory(
+                appInfo = testAppInfo(),
+                appPathProvider = testPathProvider(tempDir),
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                macosGetPassword = { _, _ -> "malformed-keychain-value" },
+                macosSetPassword = { _, _, _ -> true },
+            )
+
+        assertNotNull(factory.createSecureStore())
+        val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertTrue(notice.requiresRecoveryPrompt)
+        assertEquals(SecureStorageMode.OS_KEYCHAIN, notice.mode)
+        assertEquals("macOS Keychain credential malformed; recovery required", notice.detail)
     }
 }

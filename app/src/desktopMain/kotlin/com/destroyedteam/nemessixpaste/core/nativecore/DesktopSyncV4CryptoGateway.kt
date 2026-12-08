@@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 
 /**
  * Desktop JVM implementation of [SyncV4CryptoGateway] backed by the Rust `nemessix-core`
@@ -20,6 +21,11 @@ import kotlinx.serialization.json.put
 class DesktopSyncV4CryptoGateway(
     private val apiProvider: () -> NemessixCoreApi? = { NemessixCoreApi.INSTANCE },
 ) : SyncV4CryptoGateway {
+    private companion object {
+        const val MAX_FFI_RESPONSE_BYTES = 16 * 1024 * 1024
+        const val FFI_READ_CHUNK_BYTES = 4 * 1024
+    }
+
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -37,7 +43,20 @@ class DesktopSyncV4CryptoGateway(
     ): String {
         if (ptr == null) error("nemessix_core FFI returned null pointer")
         return try {
-            ptr.getString(0, "UTF-8")
+            val bytes = ByteArrayOutputStream()
+            var offset = 0L
+            while (offset < MAX_FFI_RESPONSE_BYTES) {
+                val length = minOf(FFI_READ_CHUNK_BYTES, MAX_FFI_RESPONSE_BYTES - offset.toInt())
+                val chunk = ptr.getByteArray(offset, length)
+                val nul = chunk.indexOf(0)
+                if (nul >= 0) {
+                    bytes.write(chunk, 0, nul)
+                    return String(bytes.toByteArray(), Charsets.UTF_8)
+                }
+                bytes.write(chunk)
+                offset += length
+            }
+            error("nemessix_core FFI response exceeds $MAX_FFI_RESPONSE_BYTES bytes")
         } finally {
             api.nemessix_core_free_string(ptr)
         }

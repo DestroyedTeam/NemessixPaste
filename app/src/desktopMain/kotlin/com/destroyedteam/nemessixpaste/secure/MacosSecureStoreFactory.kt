@@ -36,6 +36,8 @@ class MacosSecureStoreFactory(
     appPathProvider: AppPathProvider,
     private val secureKeyPairSerializer: SecureKeyPairSerializer,
     private val secureIO: SecureIO,
+    private val macosGetPassword: (String, String) -> String? = MacosKeychainHelper::getPassword,
+    private val macosSetPassword: (String, String, String) -> Boolean = MacosKeychainHelper::setPassword,
 ) : SecureStoreFactory {
 
     private val logger = KotlinLogging.logger {}
@@ -52,6 +54,7 @@ class MacosSecureStoreFactory(
             val serviceSuffix = "${appEnvUtils.getCurrentAppEnv().name}-${appInfo.appInstanceId}"
             val service = "$NEMESSIXPASTE_KEYCHAIN_SERVICE_PREFIX$serviceSuffix"
             val file = filePersist.path.toFile()
+            val keychainPassword = runCatching { macosGetPassword(service, appInfo.userName) }.getOrNull()
             if (file.exists()) {
                 logger.info { "Found secureKeyPair encrypt file" }
                 val bytes = file.readBytes()
@@ -59,7 +62,7 @@ class MacosSecureStoreFactory(
                     resolveKeychainValue(
                         service = service,
                         account = appInfo.userName,
-                        getPassword = MacosKeychainHelper::getPassword,
+                        getPassword = { _, _ -> keychainPassword },
                     ) { candidateService, password ->
                         runCatching {
                             val secretKey = EncryptUtils.stringToSecretKey(password)
@@ -106,9 +109,20 @@ class MacosSecureStoreFactory(
                         detail = "macOS Keychain could not unlock secure.data; original and backup preserved",
                     ),
                 )
-                error(
-                    "NemessixPaste could not unlock the existing secure identity; " +
-                        "the encrypted file and keychain items were preserved",
+                val malformedKeychain =
+                    !keychainPassword.isNullOrBlank() &&
+                        runCatching {
+                            val key = EncryptUtils.stringToSecretKey(keychainPassword)
+                            require(key.encoded.size == 32) { "macOS Keychain credential is not AES-256" }
+                        }.isFailure
+                if (!malformedKeychain) {
+                    error(
+                        "NemessixPaste could not unlock the existing secure identity; " +
+                            "the encrypted file and keychain items were preserved",
+                    )
+                }
+                reportMalformedKeychainCredential(
+                    IllegalArgumentException("macOS Keychain credential is malformed"),
                 )
             } else {
                 logger.info { "Not found secureKeyPair encrypt file" }
@@ -121,27 +135,55 @@ class MacosSecureStoreFactory(
                 resolveKeychainPassword(
                     service = service,
                     account = appInfo.userName,
-                    getPassword = MacosKeychainHelper::getPassword,
+                    getPassword = macosGetPassword,
                 )
 
             val secretKey =
                 password?.let {
                     logger.info { "Found NemessixPaste credential in keychain" }
-                    EncryptUtils.stringToSecretKey(it)
+                    runCatching {
+                        EncryptUtils.stringToSecretKey(it).also { key ->
+                            check(key.encoded.size == 32) { "macOS Keychain credential is not AES-256" }
+                        }
+                    }.getOrElse { error ->
+                        reportMalformedKeychainCredential(error)
+                        null
+                    }
                 } ?: run {
                     logger.info { "NemessixPaste credential not found; creating it" }
                     val secretKey = EncryptUtils.generateAESKey()
-                    check(
-                        MacosKeychainHelper.setPassword(
-                            service,
-                            appInfo.userName,
-                            EncryptUtils.secretKeyToString(secretKey),
-                        ),
-                    ) { "Failed to store NemessixPaste credential in the macOS Keychain" }
+                    val stored =
+                        runCatching {
+                            macosSetPassword(
+                                service,
+                                appInfo.userName,
+                                EncryptUtils.secretKeyToString(secretKey),
+                            )
+                        }.getOrDefault(false)
+                    if (!stored) {
+                        SecureStorageStatusRegistry.report(
+                            SecureStorageNotice(
+                                mode = SecureStorageMode.OS_KEYCHAIN,
+                                requiresRecoveryPrompt = true,
+                                detail = "macOS Keychain credential could not be stored; recovery required",
+                            ),
+                        )
+                    }
                     secretKey
                 }
             val encryptData = EncryptUtils.encryptData(secretKey, data)
             filePersist.saveBytes(encryptData)
             GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
         }
+
+    private fun reportMalformedKeychainCredential(cause: Throwable) {
+        logger.warn(cause) { "macOS Keychain credential malformed; recovery required" }
+        SecureStorageStatusRegistry.report(
+            SecureStorageNotice(
+                mode = SecureStorageMode.OS_KEYCHAIN,
+                requiresRecoveryPrompt = true,
+                detail = "macOS Keychain credential malformed; recovery required",
+            ),
+        )
+    }
 }

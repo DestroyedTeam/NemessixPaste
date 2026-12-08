@@ -42,6 +42,7 @@ class SqlSyncGroupDao(
         withContext(ioDispatcher) {
             writeMutex.withLock {
                 database.transaction {
+                    queries.deleteSyncGroupsOtherThan(group.groupId)
                     upsertSyncGroupInternal(group)
                 }
             }
@@ -100,10 +101,15 @@ class SqlSyncGroupDao(
         withContext(ioDispatcher) {
             writeMutex.withLock {
                 database.transaction {
-                    // Enforce the single active SyncGroup invariant atomically.
-                    queries.deleteAllSyncGroups()
-                    queries.deleteAllGroupMembers()
+                    // Enforce the single active SyncGroup invariant and wipe all group-owned state
+                    // atomically while preserving historical PasteDataEntity rows.
                     queries.deleteAllRosterEvents()
+                    queries.deleteAllGroupMembers()
+                    queries.deleteAllOriginWatermarks()
+                    queries.deleteAllSeenSyncEvents()
+                    queries.deleteAllPasteEventIndexes()
+                    queries.deleteAllPeerEndpointHealth()
+                    queries.deleteAllSyncGroups()
                     upsertSyncGroupInternal(group)
                     for (member in members) {
                         upsertGroupMemberInternal(member)
@@ -130,44 +136,59 @@ class SqlSyncGroupDao(
         withContext(ioDispatcher) {
             writeMutex.withLock {
                 database.transaction {
-                    val existingByDeviceId =
-                        queries
-                            .getMembersByGroupId(group.groupId, GroupMemberRecord::mapper)
-                            .executeAsList()
-                            .associateBy { it.deviceId }
+                    commitCompiledRosterInternal(group, members, newEvents)
+                }
+            }
+        }
+    }
 
-                    queries.deleteSyncGroupsExcept(group.groupId)
-                    upsertSyncGroupInternal(group)
-
-                    for (event in newEvents) {
-                        insertRosterEventIgnoreInternal(event)
+    override suspend fun commitGroupUpdateAndMarkLegacyMigrated(
+        group: SyncGroupRecord,
+        members: List<GroupMemberRecord>,
+        newEvents: List<GroupRosterEventRecord>,
+        peerDeviceId: String,
+        legacyAppInstanceId: String,
+        updatedAt: Long,
+    ) {
+        require(members.all { it.groupId == group.groupId }) {
+            "All members in commitGroupUpdateAndMarkLegacyMigrated must belong to groupId=${group.groupId}"
+        }
+        require(newEvents.all { it.groupId == group.groupId }) {
+            "All events in commitGroupUpdateAndMarkLegacyMigrated must belong to groupId=${group.groupId}"
+        }
+        require(peerDeviceId.isNotBlank()) {
+            "peerDeviceId must not be blank in commitGroupUpdateAndMarkLegacyMigrated"
+        }
+        require(legacyAppInstanceId.isNotBlank()) {
+            "legacyAppInstanceId must not be blank in commitGroupUpdateAndMarkLegacyMigrated"
+        }
+        require(members.any { it.deviceId == peerDeviceId }) {
+            "peerDeviceId=$peerDeviceId must be present in members for commitGroupUpdateAndMarkLegacyMigrated"
+        }
+        withContext(ioDispatcher) {
+            writeMutex.withLock {
+                database.transaction {
+                    commitCompiledRosterInternal(group, members, newEvents)
+                    queries.markMigratedToV4(
+                        legacyAppInstanceId = legacyAppInstanceId,
+                        updatedAt = updatedAt,
+                        groupId = group.groupId,
+                        deviceId = peerDeviceId,
+                    )
+                    val marked = queries.change().executeAsOne() > 0
+                    check(marked) {
+                        "Failed to mark peerDeviceId=$peerDeviceId as migratedToV4 for legacyAppInstanceId=$legacyAppInstanceId"
                     }
+                }
+            }
+        }
+    }
 
-                    val incomingDeviceIds = HashSet<String>(members.size)
-                    for (member in members) {
-                        incomingDeviceIds.add(member.deviceId)
-                        val existing = existingByDeviceId[member.deviceId]
-                        val merged =
-                            if (existing != null) {
-                                member.copy(
-                                    // Preserve local-only preferences and the monotonic v4 downgrade lock.
-                                    allowSend = existing.allowSend,
-                                    allowReceive = existing.allowReceive,
-                                    noteName = existing.noteName ?: member.noteName,
-                                    legacyAppInstanceId = existing.legacyAppInstanceId ?: member.legacyAppInstanceId,
-                                    migratedToV4 = existing.migratedToV4 || member.migratedToV4,
-                                )
-                            } else {
-                                member
-                            }
-                        upsertGroupMemberInternal(merged)
-                    }
-
-                    for (existingDeviceId in existingByDeviceId.keys) {
-                        if (existingDeviceId !in incomingDeviceIds) {
-                            queries.deleteMember(groupId = group.groupId, deviceId = existingDeviceId)
-                        }
-                    }
+    override suspend fun runInTransaction(block: () -> Unit) {
+        withContext(ioDispatcher) {
+            writeMutex.withLock {
+                database.transaction {
+                    block()
                 }
             }
         }
@@ -392,10 +413,19 @@ class SqlSyncGroupDao(
         originDeviceId: String,
     ): OriginWatermarkRecord? =
         withContext(ioDispatcher) {
-            queries.getWatermark(groupId, originDeviceId, OriginWatermarkRecord::mapper).executeAsOneOrNull()
+            queries
+                .getWatermark(groupId, originDeviceId, OriginWatermarkRecord::mapper)
+                .executeAsOneOrNull()
+                ?.let(::validateWatermarkOnRead)
         }
 
     override suspend fun upsertWatermark(watermark: OriginWatermarkRecord) {
+        require(watermark.highSeq >= 0L) {
+            "OriginWatermarkRecord.highSeq must be >= 0, got ${watermark.highSeq}"
+        }
+        require(watermark.seenBitmap.size == OriginWatermarkRecord.BITMAP_BYTES) {
+            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, got ${watermark.seenBitmap.size}"
+        }
         withContext(ioDispatcher) {
             writeMutex.withLock {
                 database.transaction {
@@ -406,6 +436,47 @@ class SqlSyncGroupDao(
                         seenBitmap = watermark.seenBitmap,
                         updatedAt = watermark.updatedAt,
                     )
+                }
+            }
+        }
+    }
+
+    override suspend fun allocateNextOriginSeq(
+        groupId: String,
+        originDeviceId: String,
+        updatedAtMs: Long,
+    ): Long {
+        require(groupId.isNotBlank()) { "groupId must not be blank" }
+        require(originDeviceId.isNotBlank()) { "originDeviceId must not be blank" }
+        return withContext(ioDispatcher) {
+            writeMutex.withLock {
+                database.transactionWithResult {
+                    val existing =
+                        queries
+                            .getWatermark(groupId, originDeviceId, OriginWatermarkRecord::mapper)
+                            .executeAsOneOrNull()
+                            ?.let(::validateWatermarkOnRead)
+                    val currentHighSeq = existing?.highSeq ?: 0L
+                    check(currentHighSeq < Long.MAX_VALUE) {
+                        "OriginWatermark highSeq overflow for groupId=$groupId originDeviceId=$originDeviceId"
+                    }
+                    val nextSeq = currentHighSeq + 1L
+                    val nextBitmap =
+                        if (existing == null) {
+                            ByteArray(OriginWatermarkRecord.BITMAP_BYTES).also {
+                                it[OriginWatermarkRecord.BITMAP_BYTES - 1] = 1
+                            }
+                        } else {
+                            shiftBigEndianBitmapLeftByOneAndSetBitZero(existing.seenBitmap)
+                        }
+                    queries.upsertWatermark(
+                        groupId = groupId,
+                        originDeviceId = originDeviceId,
+                        highSeq = nextSeq,
+                        seenBitmap = nextBitmap,
+                        updatedAt = updatedAtMs,
+                    )
+                    nextSeq
                 }
             }
         }
@@ -557,6 +628,75 @@ class SqlSyncGroupDao(
                 }
             }
         }
+    }
+
+    private fun commitCompiledRosterInternal(
+        group: SyncGroupRecord,
+        members: List<GroupMemberRecord>,
+        newEvents: List<GroupRosterEventRecord>,
+    ) {
+        val existingByDeviceId =
+            queries
+                .getMembersByGroupId(group.groupId, GroupMemberRecord::mapper)
+                .executeAsList()
+                .associateBy { it.deviceId }
+
+        queries.deleteSyncGroupsOtherThan(group.groupId)
+        upsertSyncGroupInternal(group)
+
+        for (event in newEvents) {
+            insertRosterEventIgnoreInternal(event)
+        }
+
+        val incomingDeviceIds = HashSet<String>(members.size)
+        for (member in members) {
+            incomingDeviceIds.add(member.deviceId)
+            val existing = existingByDeviceId[member.deviceId]
+            val merged =
+                if (existing != null) {
+                    member.copy(
+                        // Preserve local-only preferences and the monotonic v4 downgrade lock.
+                        allowSend = existing.allowSend,
+                        allowReceive = existing.allowReceive,
+                        noteName = existing.noteName ?: member.noteName,
+                        legacyAppInstanceId = existing.legacyAppInstanceId ?: member.legacyAppInstanceId,
+                        migratedToV4 = existing.migratedToV4 || member.migratedToV4,
+                    )
+                } else {
+                    member
+                }
+            upsertGroupMemberInternal(merged)
+        }
+
+        for (existingDeviceId in existingByDeviceId.keys) {
+            if (existingDeviceId !in incomingDeviceIds) {
+                queries.deleteMember(groupId = group.groupId, deviceId = existingDeviceId)
+            }
+        }
+    }
+
+    private fun validateWatermarkOnRead(record: OriginWatermarkRecord): OriginWatermarkRecord {
+        check(record.highSeq >= 0L) {
+            "Corrupt OriginWatermarkEntity row for groupId=${record.groupId} " +
+                "originDeviceId=${record.originDeviceId}: highSeq=${record.highSeq} < 0"
+        }
+        check(record.seenBitmap.size == OriginWatermarkRecord.BITMAP_BYTES) {
+            "Corrupt OriginWatermarkEntity row for groupId=${record.groupId} " +
+                "originDeviceId=${record.originDeviceId}: seenBitmap length=${record.seenBitmap.size} != " +
+                "${OriginWatermarkRecord.BITMAP_BYTES}"
+        }
+        return record
+    }
+
+    private fun shiftBigEndianBitmapLeftByOneAndSetBitZero(source: ByteArray): ByteArray {
+        val result = ByteArray(OriginWatermarkRecord.BITMAP_BYTES)
+        var carry = 1
+        for (i in OriginWatermarkRecord.BITMAP_BYTES - 1 downTo 0) {
+            val unsigned = source[i].toInt() and 0xFF
+            result[i] = (((unsigned shl 1) and 0xFF) or carry).toByte()
+            carry = (unsigned ushr 7) and 1
+        }
+        return result
     }
 
     private fun upsertSyncGroupInternal(group: SyncGroupRecord) {

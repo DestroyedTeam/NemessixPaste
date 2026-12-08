@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS PeerEndpointHealthEntity (
 CREATE TABLE IF NOT EXISTS OriginWatermarkEntity (
     groupId TEXT NOT NULL,
     originDeviceId TEXT NOT NULL,
-    highSeq INTEGER NOT NULL DEFAULT 0,
-    seenBitmap BLOB NOT NULL,
+    highSeq INTEGER NOT NULL DEFAULT 0 CHECK(highSeq >= 0),
+    seenBitmap BLOB NOT NULL CHECK(length(seenBitmap) = 32),
     updatedAt INTEGER NOT NULL,
     PRIMARY KEY (groupId, originDeviceId)
 );
@@ -159,6 +159,10 @@ DELETE FROM SyncGroupEntity
 WHERE groupId = :groupId;
 
 deleteSyncGroupsExcept:
+DELETE FROM SyncGroupEntity
+WHERE groupId != :groupId;
+
+deleteSyncGroupsOtherThan:
 DELETE FROM SyncGroupEntity
 WHERE groupId != :groupId;
 
@@ -371,6 +375,9 @@ deleteEndpointsByDeviceId:
 DELETE FROM PeerEndpointHealthEntity
 WHERE deviceId = :deviceId;
 
+deleteAllPeerEndpointHealth:
+DELETE FROM PeerEndpointHealthEntity;
+
 clearQuarantineByDeviceId:
 UPDATE PeerEndpointHealthEntity
 SET consecutiveFailures = 0,
@@ -414,6 +421,13 @@ deleteWatermarksByGroupId:
 DELETE FROM OriginWatermarkEntity
 WHERE groupId = :groupId;
 
+deleteOriginWatermarksByGroup:
+DELETE FROM OriginWatermarkEntity
+WHERE groupId = :groupId;
+
+deleteAllOriginWatermarks:
+DELETE FROM OriginWatermarkEntity;
+
 -- =========================================================================
 -- SeenSyncEvent queries
 -- =========================================================================
@@ -451,6 +465,13 @@ WHERE groupId = :groupId
 deleteSeenEventsByGroupId:
 DELETE FROM SeenSyncEventEntity
 WHERE groupId = :groupId;
+
+deleteSeenSyncEventsByGroup:
+DELETE FROM SeenSyncEventEntity
+WHERE groupId = :groupId;
+
+deleteAllSeenSyncEvents:
+DELETE FROM SeenSyncEventEntity;
 
 -- =========================================================================
 -- PasteEventIndex queries
@@ -520,6 +541,13 @@ WHERE groupId = :groupId
 deletePasteEventsByGroupId:
 DELETE FROM PasteEventIndexEntity
 WHERE groupId = :groupId;
+
+deletePasteEventIndexesByGroup:
+DELETE FROM PasteEventIndexEntity
+WHERE groupId = :groupId;
+
+deleteAllPasteEventIndexes:
+DELETE FROM PasteEventIndexEntity;
 
 change:
 SELECT changes() AS changes;

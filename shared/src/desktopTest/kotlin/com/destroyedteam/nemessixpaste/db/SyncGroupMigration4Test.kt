@@ -177,6 +177,21 @@ class SyncGroupMigration4Test {
         }
     }
 
+    private fun countRows(
+        driver: SqlDriver,
+        table: String,
+    ): Long =
+        driver
+            .executeQuery(
+                identifier = null,
+                sql = "SELECT COUNT(*) FROM $table",
+                mapper = { cursor ->
+                    cursor.next()
+                    QueryResult.Value(cursor.getLong(0) ?: 0L)
+                },
+                parameters = 0,
+            ).value
+
     private fun queryMasterNames(
         driver: SqlDriver,
         type: String,
@@ -876,6 +891,417 @@ class SyncGroupMigration4Test {
         assertEquals(w1.hashCode(), w2.hashCode())
         assertNotEquals(w1, wDiff)
     }
+
+    @Test
+    fun `replaceActiveGroupAtomically wipes 6 group-owned tables preserves pastes and allows groupId reuse`(): Unit =
+        runBlocking {
+            val (driver, db) = createFreshV5Database()
+            try {
+                val dao = SqlSyncGroupDao(db)
+
+                // Seed a historical PasteDataEntity row that must survive group replacement.
+                db.pasteDatabaseQueries.createPasteDataEntity(
+                    appInstanceId = "dev-local",
+                    favorite = true,
+                    pasteAppearItem = """{"type":"text","value":"precious history"}""",
+                    pasteCollection = """[{"type":"text","value":"precious history"}]""",
+                    pasteType = 0L,
+                    source = "Editor",
+                    size = 16L,
+                    hash = "hash-history-preserve",
+                    createTime = 1700000100000L,
+                    pasteSearchContent = "precious history",
+                    pasteState = 1L,
+                    remote = false,
+                )
+                val preservedPasteId = db.pasteDatabaseQueries.getLastId().executeAsOne()
+
+                // Populate group-1 across ALL 7 SyncGroup tables.
+                val group1 = sampleGroup("group-reuse", groupName = "Incarnation 1", epoch = 5L, updatedAt = 1000L)
+                val member1 = sampleMember("group-reuse", "dev-local", updatedAt = 1000L)
+                val member2 = sampleMember("group-reuse", "dev-peer", updatedAt = 1000L)
+                val rosterEvent1 = sampleEvent("evt-r1", "group-reuse", height = 1L, receivedAt = 1000L)
+                dao.replaceActiveGroupAtomically(group1, listOf(member1, member2), listOf(rosterEvent1))
+
+                dao.upsertWatermark(
+                    OriginWatermarkRecord(
+                        groupId = "group-reuse",
+                        originDeviceId = "dev-local",
+                        highSeq = 42L,
+                        seenBitmap = ByteArray(32) { 0x01 },
+                        updatedAt = 1001L,
+                    ),
+                )
+                assertTrue(
+                    dao.insertSeenEventIgnore(
+                        SeenSyncEventRecord("group-reuse", "dev-local", "sync-evt-42", 42L, 1002L),
+                    ),
+                )
+                dao.upsertPasteEventIndex(
+                    PasteEventIndexRecord(
+                        groupId = "group-reuse",
+                        originDeviceId = "dev-local",
+                        eventId = "sync-evt-42",
+                        originSeq = 42L,
+                        contentSha256 = "hash-history-preserve",
+                        canonicalImageSha256 = null,
+                        pasteDataId = preservedPasteId,
+                        transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                        manifestJson = null,
+                        createdAt = 1003L,
+                    ),
+                )
+                dao.upsertEndpointHealth(
+                    PeerEndpointHealthRecord(
+                        deviceId = "dev-peer",
+                        endpoint = "192.168.1.99:13129",
+                        localRouteHintTier = 100,
+                        source = PeerEndpointHealthRecord.SOURCE_MDNS,
+                        ewmaRttMs = 3.5,
+                        consecutiveFailures = 0,
+                        quarantineUntil = 0L,
+                        lastSeenAt = 1004L,
+                    ),
+                )
+
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertEquals(2L, countRows(driver, "GroupMemberEntity"))
+                assertEquals(1L, countRows(driver, "GroupRosterEventEntity"))
+                assertEquals(1L, countRows(driver, "OriginWatermarkEntity"))
+                assertEquals(1L, countRows(driver, "SeenSyncEventEntity"))
+                assertEquals(1L, countRows(driver, "PasteEventIndexEntity"))
+                assertEquals(1L, countRows(driver, "PeerEndpointHealthEntity"))
+
+                // Replace active group reusing the EXACT same groupId ("group-reuse").
+                val groupReused = sampleGroup("group-reuse", groupName = "Incarnation 2", epoch = 1L, updatedAt = 2000L)
+                val memberFresh = sampleMember("group-reuse", "dev-local", updatedAt = 2000L)
+                val rosterFresh = sampleEvent("evt-r2", "group-reuse", height = 1L, receivedAt = 2000L)
+                dao.replaceActiveGroupAtomically(groupReused, listOf(memberFresh), listOf(rosterFresh))
+
+                // All 6 prior group-owned tables must be cleanly wiped (only new members/events remain).
+                assertEquals(groupReused, dao.getActiveSyncGroup())
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertEquals(listOf(memberFresh), dao.getMembersByGroupId("group-reuse"))
+                assertEquals(listOf(rosterFresh), dao.getRosterEventsByGroupId("group-reuse"))
+                assertEquals(0L, countRows(driver, "OriginWatermarkEntity"))
+                assertEquals(0L, countRows(driver, "SeenSyncEventEntity"))
+                assertEquals(0L, countRows(driver, "PasteEventIndexEntity"))
+                assertEquals(0L, countRows(driver, "PeerEndpointHealthEntity"))
+                assertNull(dao.getWatermark("group-reuse", "dev-local"))
+                assertFalse(dao.existsSeenEvent("group-reuse", "dev-local", "sync-evt-42"))
+                assertNull(dao.getPasteEventByKey("group-reuse", "dev-local", "sync-evt-42"))
+                assertTrue(dao.getAllEndpointHealth().isEmpty())
+
+                // Reused groupId can allocate fresh sequence starting at 1 with zero stale state.
+                assertEquals(1L, dao.allocateNextOriginSeq("group-reuse", "dev-local", updatedAtMs = 2005L))
+
+                // Historical PasteDataEntity row MUST remain 100% preserved.
+                val pastes = db.pasteDatabaseQueries.getPasteDataListLimit(10L).executeAsList()
+                assertEquals(1, pastes.size)
+                assertEquals(preservedPasteId, pastes.single().id)
+                assertEquals("hash-history-preserve", pastes.single().hash)
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun `upsertSyncGroup enforces single active group invariant across distinct groupIds`(): Unit =
+        runBlocking {
+            val (driver, db) = createFreshV5Database()
+            try {
+                val dao = SqlSyncGroupDao(db)
+                val g1 = sampleGroup("group-alpha", groupName = "Alpha", updatedAt = 100L)
+                val g2 = sampleGroup("group-beta", groupName = "Beta", updatedAt = 200L)
+                val g3 = sampleGroup("group-gamma", groupName = "Gamma", updatedAt = 50L)
+
+                dao.upsertSyncGroup(g1)
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertEquals(g1, dao.getActiveSyncGroup())
+
+                dao.upsertSyncGroup(g2)
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertEquals(g2, dao.getActiveSyncGroup())
+
+                // Even with an older updatedAt, g3 must be the sole row in SyncGroupEntity.
+                dao.upsertSyncGroup(g3)
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertEquals(g3, dao.getActiveSyncGroup())
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun `OriginWatermarkEntity CHECK constraints and DAO validation reject corrupt rows`(): Unit =
+        runBlocking {
+            // Verify on BOTH fresh v5 schema AND migrated v4 -> v5 schema.
+            val freshDriver = openInMemoryDriver()
+            val migratedDriver = openInMemoryDriver()
+            try {
+                Database.Schema.create(freshDriver).value
+                createLegacyV4Schema(migratedDriver)
+                Database.Schema.migrate(migratedDriver, 4, 5).value
+
+                for ((label, driver) in listOf("fresh-v5" to freshDriver, "migrated-v4-to-v5" to migratedDriver)) {
+                    val db = wrapDatabase(driver)
+                    val dao = SqlSyncGroupDao(db)
+
+                    // 1. SQLite schema CHECK(length(seenBitmap) = 32) rejects short and long blobs directly.
+                    val insertPrefix =
+                        "INSERT INTO OriginWatermarkEntity" +
+                            "(groupId, originDeviceId, highSeq, seenBitmap, updatedAt) "
+                    assertFailsWith<Exception>("$label must reject 0-byte seenBitmap via CHECK") {
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g1', 'd1', 1, X'', 100)",
+                            parameters = 0,
+                        )
+                    }
+                    assertFailsWith<Exception>("$label must reject 31-byte seenBitmap via CHECK") {
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g1', 'd1', 1, zeroblob(31), 100)",
+                            parameters = 0,
+                        )
+                    }
+                    assertFailsWith<Exception>("$label must reject 33-byte seenBitmap via CHECK") {
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g1', 'd1', 1, zeroblob(33), 100)",
+                            parameters = 0,
+                        )
+                    }
+
+                    // 2. SQLite schema CHECK(highSeq >= 0) rejects negative highSeq directly.
+                    assertFailsWith<Exception>("$label must reject negative highSeq via CHECK") {
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g1', 'd1', -1, zeroblob(32), 100)",
+                            parameters = 0,
+                        )
+                    }
+
+                    // 3. DAO upsertWatermark rejects invalid bitmap sizes and negative highSeq.
+                    assertFailsWith<IllegalArgumentException> {
+                        dao.upsertWatermark(OriginWatermarkRecord("g1", "d1", 1L, ByteArray(16), 100L))
+                    }
+                    assertFailsWith<IllegalArgumentException> {
+                        dao.upsertWatermark(OriginWatermarkRecord("g1", "d1", -5L, ByteArray(32), 100L))
+                    }
+
+                    // 4. DAO getWatermark rejects corrupt persisted rows with IllegalStateException.
+                    driver.execute(null, "PRAGMA ignore_check_constraints = ON", 0)
+                    try {
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g-corrupt', 'd-bad-len', 1, zeroblob(12), 100)",
+                            parameters = 0,
+                        )
+                        driver.execute(
+                            identifier = null,
+                            sql = "${insertPrefix}VALUES ('g-corrupt', 'd-neg-seq', -7, zeroblob(32), 100)",
+                            parameters = 0,
+                        )
+                    } finally {
+                        driver.execute(null, "PRAGMA ignore_check_constraints = OFF", 0)
+                    }
+
+                    assertFailsWith<IllegalStateException> {
+                        dao.getWatermark("g-corrupt", "d-bad-len")
+                    }
+                    assertFailsWith<IllegalStateException> {
+                        dao.getWatermark("g-corrupt", "d-neg-seq")
+                    }
+                }
+            } finally {
+                freshDriver.close()
+                migratedDriver.close()
+            }
+        }
+
+    @Test
+    fun `allocateNextOriginSeq is strictly monotonic persistent across restarts and keeps 32-byte bitmap`(): Unit =
+        runBlocking {
+            val (driver, db) = createFreshV5Database()
+            try {
+                val dao1 = SqlSyncGroupDao(db)
+
+                val allocated = mutableListOf<Long>()
+                for (i in 1..9) {
+                    allocated += dao1.allocateNextOriginSeq("group-seq", "dev-local", updatedAtMs = 1000L + i)
+                }
+                assertEquals((1L..9L).toList(), allocated)
+
+                val wmAfter9 = dao1.getWatermark("group-seq", "dev-local")
+                assertNotNull(wmAfter9)
+                assertEquals(9L, wmAfter9.highSeq)
+                assertEquals(OriginWatermarkRecord.BITMAP_BYTES, wmAfter9.seenBitmap.size)
+                // After 9 consecutive allocations (seqs 1..9), bits 0..8 are set in big-endian layout:
+                // byte 31 == 0xFF (bits 0..7), byte 30 == 0x01 (bit 8), bytes 0..29 == 0x00.
+                assertEquals(0xFF.toByte(), wmAfter9.seenBitmap[31])
+                assertEquals(0x01.toByte(), wmAfter9.seenBitmap[30])
+                assertTrue(wmAfter9.seenBitmap.sliceArray(0..29).all { it == 0.toByte() })
+
+                // Re-instantiating DAO simulates process restart: counter resumes strictly at 10.
+                val dao2 = SqlSyncGroupDao(db)
+                assertEquals(10L, dao2.allocateNextOriginSeq("group-seq", "dev-local", updatedAtMs = 2000L))
+
+                // Independent (groupId, originDeviceId) tuples maintain independent counters.
+                assertEquals(1L, dao2.allocateNextOriginSeq("group-seq", "dev-other", updatedAtMs = 2001L))
+                assertEquals(1L, dao2.allocateNextOriginSeq("group-other", "dev-local", updatedAtMs = 2002L))
+                assertEquals(11L, dao2.allocateNextOriginSeq("group-seq", "dev-local", updatedAtMs = 2003L))
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun `commitGroupUpdateAndMarkLegacyMigrated is atomic and rolls back cleanly on invalid peer`(): Unit =
+        runBlocking {
+            val (driver, db) = createFreshV5Database()
+            try {
+                val dao = SqlSyncGroupDao(db)
+                val groupV1 = sampleGroup("group-mig", epoch = 1L, updatedAt = 100L)
+                val localMember = sampleMember("group-mig", "dev-local", updatedAt = 100L)
+                val evt1 = sampleEvent("evt-1", "group-mig", height = 1L, receivedAt = 100L)
+                dao.replaceActiveGroupAtomically(groupV1, listOf(localMember), listOf(evt1))
+
+                // Invalid call (peerDeviceId absent from members) must fail without mutating groupV1.
+                val groupV2 = groupV1.copy(epoch = 2L, updatedAt = 200L)
+                val evt2 = sampleEvent("evt-2", "group-mig", height = 2L, receivedAt = 200L)
+                assertFailsWith<IllegalArgumentException> {
+                    dao.commitGroupUpdateAndMarkLegacyMigrated(
+                        group = groupV2,
+                        members = listOf(localMember),
+                        newEvents = listOf(evt2),
+                        peerDeviceId = "dev-missing",
+                        legacyAppInstanceId = "legacy-win-999",
+                        updatedAt = 200L,
+                    )
+                }
+                assertEquals(1L, dao.getActiveSyncGroup()?.epoch)
+                assertNull(dao.getRosterEventById("evt-2"))
+                assertFalse(dao.isLegacyAppInstanceMigratedToV4("legacy-win-999"))
+
+                // Valid call commits groupV2, new member, new roster event, and migratedToV4=1 atomically.
+                val peerMember = sampleMember("group-mig", "dev-win", migratedToV4 = false, updatedAt = 200L)
+                dao.commitGroupUpdateAndMarkLegacyMigrated(
+                    group = groupV2,
+                    members = listOf(localMember, peerMember),
+                    newEvents = listOf(evt2),
+                    peerDeviceId = "dev-win",
+                    legacyAppInstanceId = "legacy-win-999",
+                    updatedAt = 250L,
+                )
+
+                assertEquals(2L, dao.getActiveSyncGroup()?.epoch)
+                assertEquals(1L, countRows(driver, "SyncGroupEntity"))
+                assertNotNull(dao.getRosterEventById("evt-2"))
+                assertTrue(dao.isLegacyAppInstanceMigratedToV4("legacy-win-999"))
+                val storedPeer = dao.getMember("group-mig", "dev-win")
+                assertNotNull(storedPeer)
+                assertTrue(storedPeer.migratedToV4)
+                assertEquals("legacy-win-999", storedPeer.legacyAppInstanceId)
+
+                // Verify runInTransaction rolls back on thrown exception.
+                assertFailsWith<IllegalStateException> {
+                    dao.runInTransaction {
+                        db.syncGroupDatabaseQueries.updateGroupName("ShouldRollback", 999L, "group-mig")
+                        error("simulated crash")
+                    }
+                }
+                assertEquals("My Sync Group", dao.getActiveSyncGroup()?.groupName)
+            } finally {
+                driver.close()
+            }
+        }
+
+    @Test
+    fun `PRAGMA foreign_keys ON enforces PasteEventIndexEntity FK and ON DELETE SET NULL after migration`(): Unit =
+        runBlocking {
+            val driver = openInMemoryDriver()
+            try {
+                createLegacyV4Schema(driver)
+                Database.Schema.migrate(driver, 4, 5).value
+                val db = wrapDatabase(driver)
+                val dao = SqlSyncGroupDao(db)
+
+                // Confirm PRAGMA foreign_keys is active (1).
+                val fkEnabled =
+                    driver
+                        .executeQuery(
+                            identifier = null,
+                            sql = "PRAGMA foreign_keys",
+                            mapper = { cursor ->
+                                cursor.next()
+                                QueryResult.Value(cursor.getLong(0) ?: 0L)
+                            },
+                            parameters = 0,
+                        ).value
+                assertEquals(1L, fkEnabled)
+
+                // Inserting a PasteEventIndexEntity referencing a non-existent PasteDataEntity must fail.
+                assertFailsWith<Exception> {
+                    dao.upsertPasteEventIndex(
+                        PasteEventIndexRecord(
+                            groupId = "group-fk-mig",
+                            originDeviceId = "dev-a",
+                            eventId = "evt-orphan",
+                            originSeq = 1L,
+                            contentSha256 = "hash-orphan",
+                            canonicalImageSha256 = null,
+                            pasteDataId = 999_999L,
+                            transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                            manifestJson = null,
+                            createdAt = 1000L,
+                        ),
+                    )
+                }
+
+                // Insert a real PasteDataEntity, link PasteEventIndexEntity, then delete PasteDataEntity.
+                db.pasteDatabaseQueries.createPasteDataEntity(
+                    appInstanceId = "dev-a",
+                    favorite = false,
+                    pasteAppearItem = """{"type":"text","value":"fk test"}""",
+                    pasteCollection = """[{"type":"text","value":"fk test"}]""",
+                    pasteType = 0L,
+                    source = "Test",
+                    size = 7L,
+                    hash = "hash-fk-mig",
+                    createTime = 1700002000000L,
+                    pasteSearchContent = "fk test",
+                    pasteState = 1L,
+                    remote = true,
+                )
+                val pasteId = db.pasteDatabaseQueries.getLastId().executeAsOne()
+
+                dao.upsertPasteEventIndex(
+                    PasteEventIndexRecord(
+                        groupId = "group-fk-mig",
+                        originDeviceId = "dev-a",
+                        eventId = "evt-linked",
+                        originSeq = 2L,
+                        contentSha256 = "hash-fk-mig",
+                        canonicalImageSha256 = null,
+                        pasteDataId = pasteId,
+                        transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                        manifestJson = """{"v":1}""",
+                        createdAt = 1001L,
+                    ),
+                )
+                assertEquals(pasteId, dao.getPasteEventByKey("group-fk-mig", "dev-a", "evt-linked")?.pasteDataId)
+
+                db.pasteDatabaseQueries.deletePasteData(listOf(pasteId))
+
+                val afterDelete = dao.getPasteEventByKey("group-fk-mig", "dev-a", "evt-linked")
+                assertNotNull(afterDelete)
+                assertNull(afterDelete.pasteDataId)
+                assertEquals("hash-fk-mig", afterDelete.contentSha256)
+            } finally {
+                driver.close()
+            }
+        }
 
     private fun sampleGroup(
         groupId: String,

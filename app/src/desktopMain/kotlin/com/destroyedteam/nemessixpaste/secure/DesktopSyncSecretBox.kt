@@ -12,9 +12,16 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
+import javax.crypto.Cipher
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * OS-backed SyncGroup v4 secret box:
@@ -31,6 +38,7 @@ class DesktopSyncSecretBox(
     private val linuxGetPassword: (String, String) -> String? = LinuxSecretServiceHelper::getPassword,
     private val linuxSetPassword: (String, String, String) -> Boolean = LinuxSecretServiceHelper::setPassword,
 ) : SyncSecretBox {
+    private val secureRandom = SecureRandom()
     private val logger = KotlinLogging.logger {}
     private val appEnvUtils = getAppEnvUtils()
     private val keyMutex = Mutex()
@@ -41,13 +49,22 @@ class DesktopSyncSecretBox(
     private fun serviceName(): String =
         "nemessixpaste-v4-${appEnvUtils.getCurrentAppEnv().name}-${appInfo.appInstanceId}"
 
+    private fun associatedData(): ByteArray =
+        "nemessixpaste-v4-secret-box|${serviceName()}|${appInfo.userName}".encodeToByteArray()
+
     override suspend fun seal(plaintext: ByteArray): ByteArray {
         if (platform.isWindows()) {
             return WindowDapiHelper.encryptData(plaintext)
                 ?: error("Windows DPAPI encryption failed for SyncGroup v4 secret")
         }
         val key = getOrCreateMasterKey()
-        return EncryptUtils.encryptData(key, plaintext)
+        validateAes256Key(key)
+        val iv = ByteArray(GCM_IV_BYTES).also(secureRandom::nextBytes)
+        val cipher = Cipher.getInstance(GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(associatedData())
+        val encrypted = cipher.doFinal(plaintext)
+        return SYNC_SECRET_BOX_MAGIC + iv + encrypted
     }
 
     override suspend fun open(ciphertext: ByteArray): ByteArray {
@@ -56,7 +73,48 @@ class DesktopSyncSecretBox(
                 ?: error("Windows DPAPI decryption failed for SyncGroup v4 secret")
         }
         val key = getOrCreateMasterKey()
-        return EncryptUtils.decryptData(key, ciphertext)
+        validateAes256Key(key)
+        require(ciphertext.size >= ENVELOPE_OVERHEAD) { "SyncGroup v4 secret box envelope is truncated" }
+        require(ciphertext.copyOfRange(0, SYNC_SECRET_BOX_MAGIC.size).contentEquals(SYNC_SECRET_BOX_MAGIC)) {
+            "SyncGroup v4 secret box envelope has an invalid magic/version"
+        }
+        val ivOffset = SYNC_SECRET_BOX_MAGIC.size
+        val iv = ciphertext.copyOfRange(ivOffset, ivOffset + GCM_IV_BYTES)
+        val encrypted = ciphertext.copyOfRange(ivOffset + GCM_IV_BYTES, ciphertext.size)
+        val cipher = Cipher.getInstance(GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(associatedData())
+        return cipher.doFinal(encrypted)
+    }
+
+    override suspend fun resetCorruptKeyAfterUserConfirmation() {
+        keyMutex.withLock {
+            cachedKey = null
+            val freshKey = EncryptUtils.generateAESKey()
+            val encoded = EncryptUtils.secretKeyToString(freshKey)
+            val storedMode =
+                when {
+                    platform.isMacos() &&
+                        runCatching {
+                            macosSetPassword(serviceName(), appInfo.userName, encoded)
+                        }.getOrDefault(false) -> SecureStorageMode.OS_KEYCHAIN
+                    platform.isLinux() &&
+                        runCatching {
+                            linuxSetPassword(
+                                serviceName(),
+                                appInfo.userName.ifBlank { "default" },
+                                encoded,
+                            )
+                        }.getOrDefault(false) -> SecureStorageMode.LINUX_SECRET_SERVICE
+                    else -> {
+                        persistFallbackFileKey(freshKey, SecureStorageMode.LINUX_FILE_0600_FALLBACK)
+                        SecureStorageMode.LINUX_FILE_0600_FALLBACK
+                    }
+                }
+            cachedKey = freshKey
+            SecureStorageStatusRegistry.clear()
+            logger.info { "Reset corrupt SyncGroup v4 secure storage using $storedMode" }
+        }
     }
 
     private suspend fun getOrCreateMasterKey(): SecretKey =
@@ -77,7 +135,14 @@ class DesktopSyncSecretBox(
         val account = appInfo.userName
         val existing = runCatching { macosGetPassword(service, account) }.getOrNull()
         if (!existing.isNullOrBlank()) {
-            return EncryptUtils.stringToSecretKey(existing)
+            return runCatching { decodeAes256Key(existing) }.getOrElse { error ->
+                throwCorruptKey(
+                    keyFile(),
+                    SecureStorageMode.OS_KEYCHAIN,
+                    "macOS Keychain credential was malformed; recovery required",
+                    error,
+                )
+            }
         }
         val file = keyFile()
         if (file.exists()) {
@@ -103,7 +168,14 @@ class DesktopSyncSecretBox(
             SecureStorageStatusRegistry.report(
                 SecureStorageNotice(mode = SecureStorageMode.LINUX_SECRET_SERVICE),
             )
-            return EncryptUtils.stringToSecretKey(existing)
+            return runCatching { decodeAes256Key(existing) }.getOrElse { error ->
+                throwCorruptKey(
+                    keyFile(),
+                    SecureStorageMode.LINUX_SECRET_SERVICE,
+                    "Linux Secret Service credential was malformed; recovery required",
+                    error,
+                )
+            }
         }
         val file = keyFile()
         if (file.exists()) {
@@ -133,25 +205,52 @@ class DesktopSyncSecretBox(
     private suspend fun resolveFallbackFileKey(mode: SecureStorageMode): SecretKey {
         val file = keyFile()
         if (file.exists()) {
-            val encoded = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrNull()
-            if (!encoded.isNullOrBlank()) {
-                val decoded = runCatching { EncryptUtils.stringToSecretKey(encoded) }.getOrNull()
-                if (decoded != null) {
-                    return decoded
+            val decoded =
+                runCatching {
+                    val encoded = file.readText(Charsets.UTF_8).trim()
+                    require(encoded.isNotBlank()) { "empty key file" }
+                    decodeAes256Key(encoded)
                 }
-            }
-            val backup = preserveCorruptSecureFile(file)
-            SecureStorageStatusRegistry.report(
-                SecureStorageNotice(
-                    mode = mode,
-                    corruptBackupPath = backup?.absolutePath ?: file.absolutePath,
-                    requiresRecoveryPrompt = true,
-                    detail = "SyncGroup v4 key file was unreadable and preserved as backup",
-                ),
+            decoded.getOrNull()?.let { return it }
+            throwCorruptKey(
+                file,
+                mode,
+                "SyncGroup v4 key file was unreadable and preserved as backup",
+                decoded.exceptionOrNull(),
             )
         }
         val generated = EncryptUtils.generateAESKey()
         return persistFallbackFileKey(generated, mode)
+    }
+
+    private fun decodeAes256Key(encoded: String): SecretKey {
+        val key = EncryptUtils.stringToSecretKey(encoded)
+        validateAes256Key(key)
+        return key
+    }
+
+    private fun validateAes256Key(key: SecretKey) {
+        require(key.algorithm.equals("AES", ignoreCase = true)) { "SyncGroup v4 key is not AES" }
+        require(key.encoded.size == AES_256_BYTES) { "SyncGroup v4 key is not AES-256" }
+    }
+
+    private fun throwCorruptKey(
+        file: File,
+        mode: SecureStorageMode,
+        detail: String,
+        cause: Throwable?,
+    ): Nothing {
+        val backup = preserveCorruptSecureFile(file)
+        val backupPath = backup?.absolutePath ?: file.absolutePath
+        SecureStorageStatusRegistry.report(
+            SecureStorageNotice(
+                mode = mode,
+                corruptBackupPath = backupPath,
+                requiresRecoveryPrompt = true,
+                detail = detail,
+            ),
+        )
+        throw CorruptSecureStorageException(backupPath, detail, cause)
     }
 
     private fun persistFallbackFileKey(
@@ -159,11 +258,10 @@ class DesktopSyncSecretBox(
         mode: SecureStorageMode,
     ): SecretKey {
         val file = keyFile()
-        file.parentFile?.mkdirs()
-        file.writeText(EncryptUtils.secretKeyToString(key), Charsets.UTF_8)
-        runCatching {
-            Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"))
-        }
+        writeSecretFileAtomic0600(
+            file.toPath(),
+            EncryptUtils.secretKeyToString(key).encodeToByteArray(),
+        )
         if (mode == SecureStorageMode.LINUX_FILE_0600_FALLBACK &&
             SecureStorageStatusRegistry.notice.value == null
         ) {
@@ -175,5 +273,52 @@ class DesktopSyncSecretBox(
             )
         }
         return key
+    }
+
+    private companion object {
+        const val AES_256_BYTES = 32
+        const val GCM_IV_BYTES = 12
+        const val GCM_TAG_BITS = 128
+        const val GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        val SYNC_SECRET_BOX_MAGIC =
+            byteArrayOf('N'.code.toByte(), 'P'.code.toByte(), 'G'.code.toByte(), 'M'.code.toByte(), 1)
+        const val ENVELOPE_OVERHEAD = 5 + GCM_IV_BYTES + 16
+    }
+}
+
+internal fun writeSecretFileAtomic0600(
+    target: Path,
+    bytes: ByteArray,
+) {
+    val parent = requireNotNull(target.parent) { "Secret file target must have a parent directory" }
+    Files.createDirectories(parent)
+    val posixAttribute =
+        if (Files.getFileAttributeView(parent, PosixFileAttributeView::class.java) != null) {
+            PosixFilePermissions.asFileAttribute(
+                PosixFilePermissions.fromString("rw-------"),
+            )
+        } else {
+            null
+        }
+    val temporary =
+        if (posixAttribute != null) {
+            Files.createTempFile(parent, ".np-sec-", ".tmp", posixAttribute)
+        } else {
+            Files.createTempFile(parent, ".np-sec-", ".tmp")
+        }
+    try {
+        Files.write(temporary, bytes)
+        try {
+            Files.move(
+                temporary,
+                target,
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(temporary)
     }
 }

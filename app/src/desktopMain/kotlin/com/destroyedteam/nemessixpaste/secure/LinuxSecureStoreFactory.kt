@@ -9,11 +9,16 @@ import com.destroyedteam.nemessixpaste.utils.EncryptUtils
 import com.destroyedteam.nemessixpaste.utils.getAppEnvUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.runBlocking
-import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.Path
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
-private val LINUX_SECRET_SERVICE_MAGIC =
+private val LINUX_SECRET_SERVICE_MAGIC_V1 =
     byteArrayOf('N'.code.toByte(), 'P'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 1)
+private val LINUX_SECRET_SERVICE_MAGIC_V2 =
+    byteArrayOf('N'.code.toByte(), 'P'.code.toByte(), 'S'.code.toByte(), 'S'.code.toByte(), 2)
 
 class LinuxSecureStoreFactory(
     appPathProvider: AppPathProvider,
@@ -25,13 +30,24 @@ class LinuxSecureStoreFactory(
 
     private val logger = KotlinLogging.logger {}
     private val appEnvUtils = getAppEnvUtils()
+    private val secureDataDirectory: Path =
+        requireNotNull(appPathProvider.resolve("secure.data", AppFileType.ENCRYPT).parent)
+            .toNioPath()
+            .toAbsolutePath()
+            .normalize()
+    private val profileHash =
+        MessageDigest
+            .getInstance("SHA-256")
+            .digest(secureDataDirectory.toString().encodeToByteArray())
+            .take(PROFILE_HASH_BYTES / 2)
+            .joinToString("") { "%02x".format(it) }
 
     private val filePersist =
         FilePersist.createOneFilePersist(
             appPathProvider.resolve("secure.data", AppFileType.ENCRYPT),
         )
 
-    private fun secretServiceName(): String = "nemessixpaste-linux-${appEnvUtils.getCurrentAppEnv().name}"
+    private fun secretServiceName(): String = "nemessixpaste-linux-${appEnvUtils.getCurrentAppEnv().name}-$profileHash"
 
     private fun secretAccountName(): String = System.getProperty("user.name").orEmpty().ifBlank { "default" }
 
@@ -83,7 +99,7 @@ class LinuxSecureStoreFactory(
             val data = secureKeyPairSerializer.encodeSecureKeyPair(secureKeyPair)
             val persistedWithSecretService = persistWithSecretService(data, service, account)
             if (!persistedWithSecretService) {
-                filePersist.saveBytes(data)
+                writeSecretFileAtomic0600(filePersist.path.toNioPath(), data)
                 SecureStorageStatusRegistry.report(
                     SecureStorageNotice(
                         mode = SecureStorageMode.LINUX_FILE_0600_FALLBACK,
@@ -103,10 +119,6 @@ class LinuxSecureStoreFactory(
                     ),
                 )
             }
-            val permissions = PosixFilePermissions.fromString("rw-------")
-            runCatching {
-                Files.setPosixFilePermissions(filePersist.path.toNioPath(), permissions)
-            }
             GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
         }
 
@@ -115,15 +127,19 @@ class LinuxSecureStoreFactory(
         service: String,
         account: String,
     ): Pair<SecureKeyPair, SecureStorageMode>? {
-        val isWrapped =
-            rawBytes.size > LINUX_SECRET_SERVICE_MAGIC.size &&
-                LINUX_SECRET_SERVICE_MAGIC.indices.all { rawBytes[it] == LINUX_SECRET_SERVICE_MAGIC[it] }
-        return if (isWrapped) {
+        val isV1 = hasMagic(rawBytes, LINUX_SECRET_SERVICE_MAGIC_V1)
+        val isV2 = hasMagic(rawBytes, LINUX_SECRET_SERVICE_MAGIC_V2)
+        return if (isV1 || isV2) {
             runCatching {
                 val password = secretServiceGet(service, account) ?: return null
-                val secretKey = EncryptUtils.stringToSecretKey(password)
-                val ciphertext = rawBytes.copyOfRange(LINUX_SECRET_SERVICE_MAGIC.size, rawBytes.size)
-                val decrypted = EncryptUtils.decryptData(secretKey, ciphertext)
+                val secretKey = decodeAes256Key(password)
+                val decrypted =
+                    if (isV2) {
+                        decryptSecretServiceV2(secretKey, rawBytes, service, account)
+                    } else {
+                        val ciphertext = rawBytes.copyOfRange(LINUX_SECRET_SERVICE_MAGIC_V1.size, rawBytes.size)
+                        EncryptUtils.decryptData(secretKey, ciphertext)
+                    }
                 secureKeyPairSerializer.decodeSecureKeyPair(decrypted) to SecureStorageMode.LINUX_SECRET_SERVICE
             }.onFailure { e ->
                 logger.error(e) { "Failed to decrypt Linux Secret Service wrapped secureKeyPair" }
@@ -145,18 +161,75 @@ class LinuxSecureStoreFactory(
         runCatching {
             val existing = secretServiceGet(service, account)
             val secretKey =
-                existing?.let { EncryptUtils.stringToSecretKey(it) } ?: run {
+                existing?.let { decodeAes256Key(it) } ?: run {
                     val generated = EncryptUtils.generateAESKey()
                     if (!secretServiceSet(service, account, EncryptUtils.secretKeyToString(generated))) {
                         return false
                     }
                     generated
                 }
-            val encrypted = EncryptUtils.encryptData(secretKey, plaintext)
-            val wrapped = ByteArray(LINUX_SECRET_SERVICE_MAGIC.size + encrypted.size)
-            LINUX_SECRET_SERVICE_MAGIC.copyInto(wrapped, 0)
-            encrypted.copyInto(wrapped, LINUX_SECRET_SERVICE_MAGIC.size)
-            filePersist.saveBytes(wrapped)
+            val encrypted = encryptSecretServiceV2(secretKey, plaintext, service, account)
+            val wrapped = ByteArray(LINUX_SECRET_SERVICE_MAGIC_V2.size + encrypted.size)
+            LINUX_SECRET_SERVICE_MAGIC_V2.copyInto(wrapped, 0)
+            encrypted.copyInto(wrapped, LINUX_SECRET_SERVICE_MAGIC_V2.size)
+            writeSecretFileAtomic0600(filePersist.path.toNioPath(), wrapped)
             true
         }.getOrDefault(false)
+
+    private fun decodeAes256Key(encoded: String): SecretKey {
+        val key = EncryptUtils.stringToSecretKey(encoded)
+        require(key.algorithm.equals("AES", ignoreCase = true)) { "Linux secure-store key is not AES" }
+        require(key.encoded.size == AES_256_BYTES) { "Linux secure-store key is not AES-256" }
+        return key
+    }
+
+    private fun hasMagic(
+        bytes: ByteArray,
+        magic: ByteArray,
+    ): Boolean = bytes.size >= magic.size && magic.indices.all { bytes[it] == magic[it] }
+
+    private fun secretServiceAad(
+        service: String,
+        account: String,
+    ): ByteArray = "nemessixpaste-linux-secure-store|$service|$account".encodeToByteArray()
+
+    private fun encryptSecretServiceV2(
+        key: SecretKey,
+        plaintext: ByteArray,
+        service: String,
+        account: String,
+    ): ByteArray {
+        val iv = ByteArray(GCM_IV_BYTES).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance(GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(secretServiceAad(service, account))
+        return iv + cipher.doFinal(plaintext)
+    }
+
+    private fun decryptSecretServiceV2(
+        key: SecretKey,
+        wrapped: ByteArray,
+        service: String,
+        account: String,
+    ): ByteArray {
+        val payloadOffset = LINUX_SECRET_SERVICE_MAGIC_V2.size
+        require(wrapped.size >= payloadOffset + GCM_IV_BYTES + GCM_TAG_BYTES) {
+            "Linux Secret Service secure.data envelope is truncated"
+        }
+        val iv = wrapped.copyOfRange(payloadOffset, payloadOffset + GCM_IV_BYTES)
+        val ciphertext = wrapped.copyOfRange(payloadOffset + GCM_IV_BYTES, wrapped.size)
+        val cipher = Cipher.getInstance(GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(secretServiceAad(service, account))
+        return cipher.doFinal(ciphertext)
+    }
+
+    private companion object {
+        const val AES_256_BYTES = 32
+        const val GCM_IV_BYTES = 12
+        const val GCM_TAG_BITS = 128
+        const val GCM_TAG_BYTES = GCM_TAG_BITS / 8
+        const val GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        const val PROFILE_HASH_BYTES = 16
+    }
 }

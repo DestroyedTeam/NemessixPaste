@@ -56,6 +56,11 @@ class DesktopDriverFactory(
                 addDataSourceProperty("journal_mode", "WAL")
                 addDataSourceProperty("synchronous", "NORMAL")
                 addDataSourceProperty("busy_timeout", "10000")
+                addDataSourceProperty("transaction_mode", "IMMEDIATE")
+                addDataSourceProperty("foreign_keys", "true")
+                // Single-statement init SQL reinforces PRAGMA foreign_keys = ON on every
+                // pooled SQLite connection so ON DELETE SET NULL / CASCADE always execute.
+                connectionInitSql = "PRAGMA foreign_keys = ON;"
             }
 
         val hikariDataSource = HikariDataSource(config)

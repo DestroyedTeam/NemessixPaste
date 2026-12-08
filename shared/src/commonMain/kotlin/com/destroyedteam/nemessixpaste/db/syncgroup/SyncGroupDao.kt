@@ -38,6 +38,17 @@ interface SyncGroupDao {
         newEvents: List<GroupRosterEventRecord>,
     )
 
+    suspend fun commitGroupUpdateAndMarkLegacyMigrated(
+        group: SyncGroupRecord,
+        members: List<GroupMemberRecord>,
+        newEvents: List<GroupRosterEventRecord>,
+        peerDeviceId: String,
+        legacyAppInstanceId: String,
+        updatedAt: Long = nowEpochMilliseconds(),
+    )
+
+    suspend fun runInTransaction(block: () -> Unit)
+
     // GroupMember
     suspend fun getMembersByGroupId(groupId: String): List<GroupMemberRecord>
 
@@ -112,6 +123,12 @@ interface SyncGroupDao {
     ): OriginWatermarkRecord?
 
     suspend fun upsertWatermark(watermark: OriginWatermarkRecord)
+
+    suspend fun allocateNextOriginSeq(
+        groupId: String,
+        originDeviceId: String,
+        updatedAtMs: Long = nowEpochMilliseconds(),
+    ): Long
 
     suspend fun deleteWatermarksByGroupId(groupId: String)
 
