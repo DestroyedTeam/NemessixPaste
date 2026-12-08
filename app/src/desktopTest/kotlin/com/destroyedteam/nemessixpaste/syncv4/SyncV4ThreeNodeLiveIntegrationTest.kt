@@ -10,6 +10,7 @@ import com.destroyedteam.nemessixpaste.core.nativecore.DesktopSyncV4CryptoGatewa
 import com.destroyedteam.nemessixpaste.db.DesktopDriverFactory
 import com.destroyedteam.nemessixpaste.db.createDatabase
 import com.destroyedteam.nemessixpaste.db.paste.SqlPasteDao
+import com.destroyedteam.nemessixpaste.db.secure.MemorySecureIO
 import com.destroyedteam.nemessixpaste.db.sync.ConnectInfo
 import com.destroyedteam.nemessixpaste.db.sync.HostInfo
 import com.destroyedteam.nemessixpaste.db.sync.SqlSyncRuntimeInfoDao
@@ -21,7 +22,12 @@ import com.destroyedteam.nemessixpaste.db.task.PullExtraInfo
 import com.destroyedteam.nemessixpaste.db.task.SyncExtraInfo
 import com.destroyedteam.nemessixpaste.db.task.TaskType
 import com.destroyedteam.nemessixpaste.dto.pull.PullFileRequest
+import com.destroyedteam.nemessixpaste.formatHostPort
 import com.destroyedteam.nemessixpaste.net.clientapi.PasteClientApi
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpRequest
+import com.destroyedteam.nemessixpaste.net.routing.LegacyUpgradeHttpResponse
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeRequest
+import com.destroyedteam.nemessixpaste.net.routing.PairingMergeExchangeResponse
 import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
 import com.destroyedteam.nemessixpaste.net.routing.pasteRouting
 import com.destroyedteam.nemessixpaste.net.routing.pullRouting
@@ -51,6 +57,8 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.presist.FilesIndexBuilder
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
 import com.destroyedteam.nemessixpaste.secure.DesktopSyncSecretBox
+import com.destroyedteam.nemessixpaste.secure.GeneralSecureStore
+import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
 import com.destroyedteam.nemessixpaste.secure.SecureStore
 import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.FilePullService
@@ -78,6 +86,7 @@ import com.destroyedteam.nemessixpaste.task.PullFileTaskExecutor
 import com.destroyedteam.nemessixpaste.task.SuccessPasteTaskResult
 import com.destroyedteam.nemessixpaste.task.SyncPasteTaskExecutor
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
+import com.destroyedteam.nemessixpaste.utils.CryptographyUtils
 import com.destroyedteam.nemessixpaste.utils.HEADER_APP_INSTANCE_ID
 import com.destroyedteam.nemessixpaste.utils.HEADER_TARGET_APP_INSTANCE_ID
 import com.destroyedteam.nemessixpaste.utils.getDateUtils
@@ -90,6 +99,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
@@ -374,6 +384,14 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                 every { it.getSyncHandlers() } answers { legacySyncHandlers.toMap() }
             }
 
+        val legacyKeyPairSerializer = SecureKeyPairSerializer()
+        val legacySecureKeyPair = runBlocking { CryptographyUtils.generateSecureKeyPair() }
+        val legacySecureStore =
+            GeneralSecureStore(
+                secureKeyPair = legacySecureKeyPair,
+                secureKeyPairSerializer = legacyKeyPairSerializer,
+                secureIO = MemorySecureIO(),
+            )
         val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         lateinit var server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>
         lateinit var syncPasteTaskExecutor: SyncPasteTaskExecutor
@@ -423,6 +441,7 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                     localLegacyAppInstanceIdProvider = { legacyAppInstanceId },
                     localEndpointsProvider = { listOf(endpoint) },
                     onPeerPaired = { peerId, eps -> runtimeService.onPeerPaired(peerId, eps) },
+                    secureStoreProvider = { legacySecureStore },
                 )
 
             pairingCoordinator =
@@ -991,10 +1010,18 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                 assertEquals(groupBetaId, b1.syncGroupService.getActiveGroup().groupId)
                 val pendingOnB1 = assertNotNull(b1.pairingCoordinator.state.value.pendingMerge)
                 assertTrue(pendingOnB1.peerEndpoints.contains(a1.endpoint))
-                assertNotNull(a1.pairingCoordinator.state.value.pendingMerge)
+                val pendingOnA1 = assertNotNull(a1.pairingCoordinator.state.value.pendingMerge)
 
-                // Execute explicit dual-admin GROUP_MERGE over real HTTP choosing Group Alpha as winner
-                val mergeResult = b1.pairingCoordinator.resolvePendingMerge(pendingOnB1.sessionId, groupAlphaId)
+                // Before A1 approves, B1's merge attempt MUST NOT mutate A1 (awaits peer approval)
+                val b1PreApprove = b1.pairingCoordinator.resolvePendingMerge(pendingOnB1.sessionId, groupAlphaId)
+                assertTrue(b1PreApprove.isSuccess, "Local approval should succeed while awaiting peer approval")
+                assertEquals(groupAlphaId, a1.syncGroupService.getActiveGroup().groupId)
+                assertEquals(groupBetaId, b1.syncGroupService.getActiveGroup().groupId)
+                assertEquals(2, a1.syncGroupService.getActiveMembers().size)
+                assertEquals(2, b1.syncGroupService.getActiveMembers().size)
+
+                // Now A1 explicitly approves the same winnerGroupId -> dual-admin AEAD GROUP_MERGE completes!
+                val mergeResult = a1.pairingCoordinator.resolvePendingMerge(pendingOnA1.sessionId, groupAlphaId)
                 assertTrue(
                     mergeResult.isSuccess,
                     "Dual-admin GROUP_MERGE failed: ${mergeResult.exceptionOrNull()?.message}",
@@ -1074,6 +1101,19 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                 nodeB.legacySyncHandlers[nodeA.legacyAppInstanceId] =
                     mockk<SyncHandler>(relaxed = true) { every { currentSyncRuntimeInfo } returns runtimeAOnB }
 
+                nodeA.legacySecureStore.saveCryptPublicKey(
+                    nodeB.legacyAppInstanceId,
+                    nodeB.legacyKeyPairSerializer.encodeCryptPublicKey(
+                        nodeB.legacySecureKeyPair.cryptKeyPair.publicKey,
+                    ),
+                )
+                nodeB.legacySecureStore.saveCryptPublicKey(
+                    nodeA.legacyAppInstanceId,
+                    nodeA.legacyKeyPairSerializer.encodeCryptPublicKey(
+                        nodeA.legacySecureKeyPair.cryptKeyPair.publicKey,
+                    ),
+                )
+
                 val snapA = assertNotNull(nodeA.syncGroupService.reloadStatusSnapshot())
                 val snapB = assertNotNull(nodeB.syncGroupService.reloadStatusSnapshot())
                 val codeOnA =
@@ -1091,7 +1131,53 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                     "Both legacy peers must derive the exact same 6-digit upgrade verification code",
                 )
 
-                // Trigger real 1-Click Legacy v2 -> v4 Upgrade over HTTP!
+                // Before nodeB explicitly approves, upgrade MUST fail closed with LEGACY_UPGRADE_APPROVAL_REQUIRED
+                val groupIdBBefore = nodeB.syncGroupService.getActiveGroup().groupId
+                val preApproveResult = nodeA.syncGroupService.initiateLegacyV2ToV4Upgrade(nodeB.legacyAppInstanceId)
+                assertTrue(
+                    preApproveResult.isFailure,
+                    "Legacy upgrade must fail closed before receiver explicitly confirms",
+                )
+                assertTrue(
+                    preApproveResult.exceptionOrNull()?.message?.contains("LEGACY_UPGRADE_APPROVAL_REQUIRED") == true,
+                    "Expected LEGACY_UPGRADE_APPROVAL_REQUIRED, got: ${preApproveResult.exceptionOrNull()?.message}",
+                )
+                assertEquals(
+                    groupIdBBefore,
+                    nodeB.syncGroupService.getActiveGroup().groupId,
+                    "Unapproved legacy upgrade attempt must NOT mutate receiver SyncGroup",
+                )
+                val pendingPeerOnB =
+                    assertNotNull(nodeB.syncGroupService.reloadStatusSnapshot())
+                        .legacyPeers
+                        .first { it.appInstanceId == nodeA.legacyAppInstanceId }
+                assertTrue(
+                    pendingPeerOnB.awaitingLocalConfirmation,
+                    "Receiver must surface awaitingLocalConfirmation after authenticated peer request",
+                )
+
+                // Wrong 6-digit verification code on receiver must be rejected
+                assertTrue(
+                    nodeB.syncGroupService.approveLegacyV2ToV4Upgrade(nodeA.legacyAppInstanceId, "000000").let { res ->
+                        if (codeOnB == "000000") {
+                            nodeB.syncGroupService
+                                .approveLegacyV2ToV4Upgrade(
+                                    nodeA.legacyAppInstanceId,
+                                    "999999",
+                                ).isFailure
+                        } else {
+                            res.isFailure
+                        }
+                    },
+                    "Receiver approval with mismatched 6-digit verification code must fail",
+                )
+
+                // Receiver explicitly confirms with matching 6-digit code -> encrypted ECDH+code upgrade succeeds!
+                assertTrue(
+                    nodeB.syncGroupService.approveLegacyV2ToV4Upgrade(nodeA.legacyAppInstanceId, codeOnB!!).isSuccess,
+                )
+
+                // Trigger real 1-Click Legacy v2 -> v4 Upgrade over encrypted HTTP!
                 val upgradeResult = nodeA.syncGroupService.initiateLegacyV2ToV4Upgrade(nodeB.legacyAppInstanceId)
                 assertTrue(
                     upgradeResult.isSuccess,
@@ -1105,7 +1191,7 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                 assertTrue(nodeA.syncGroupService.isLegacyMigratedToV4(nodeB.legacyAppInstanceId))
                 assertTrue(nodeB.syncGroupService.isLegacyMigratedToV4(nodeA.legacyAppInstanceId))
 
-                // Downgrade attempts on legacy /pull/pasteBatch and /paste/sync MUST return 426 Upgrade Required!
+                // Downgrade attempts on legacy /pull/pasteBatch, /sync/paste, and /sync/v4/legacy/upgrade MUST return 426!
                 val legacyPullResp =
                     plainClient.get("http://${nodeA.endpoint}/pull/pasteBatch") {
                         header(HEADER_APP_INSTANCE_ID, nodeB.legacyAppInstanceId)
@@ -1129,10 +1215,161 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                     legacyPasteResp.status,
                     "Migrated peer calling legacy /sync/paste must receive 426 UPGRADE_REQUIRED",
                 )
+
+                val replayLegacyUpgradeResp =
+                    plainClient.post("http://${nodeB.endpoint}/sync/v4/legacy/upgrade") {
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            json.encodeToString(
+                                LegacyUpgradeHttpRequest(
+                                    legacyAppInstanceId = nodeA.legacyAppInstanceId,
+                                    phase = 1,
+                                    ciphertextB64 = "AAAA",
+                                ),
+                            ),
+                        )
+                    }
+                assertEquals(
+                    HttpStatusCode.UpgradeRequired,
+                    replayLegacyUpgradeResp.status,
+                    "Already-migrated peer calling /sync/v4/legacy/upgrade must receive 426 UPGRADE_REQUIRED",
+                )
             } finally {
                 plainClient.close()
                 nodeA.stop()
                 nodeB.stop()
             }
         }
+
+    @Test
+    fun `unauthenticated LAN attacker is rejected on pairing merge even when pairing window is open`() =
+        runBlocking {
+            val victim = LiveV4Node("VictimAdmin", "legacy-victim-merge")
+            val attacker = LiveV4Node("Attacker", "legacy-attacker-merge")
+            val plainClient = HttpClient(CIO)
+            try {
+                victim.start()
+                attacker.start()
+                val victimGroupId = victim.syncGroupService.getActiveGroup().groupId
+                val attackerId = attacker.syncGroupService.getLocalIdentity().deviceId
+
+                // Open an active pairing window on victim (the old R2 vulnerability allowed unauthenticated merge here!)
+                victim.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(victim.pairingCoordinator.state.value.windowOpen)
+
+                val forgedResp =
+                    plainClient.post("http://${victim.endpoint}/sync/v4/pairing/merge") {
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            json.encodeToString(
+                                PairingMergeExchangeRequest(
+                                    sessionId = "forged-session-without-spake2",
+                                    senderDeviceId = attackerId,
+                                    ciphertextB64 = "AAAAAAAAAAAAAAAAAAAAAA==",
+                                ),
+                            ),
+                        )
+                    }
+                assertEquals(
+                    HttpStatusCode.Unauthorized,
+                    forgedResp.status,
+                    "Unauthenticated /sync/v4/pairing/merge must return 401 even when pairing window is open",
+                )
+                val body = json.decodeFromString<PairingMergeExchangeResponse>(forgedResp.bodyAsText())
+                assertFalse(body.ok)
+                assertEquals("PAIRING_MERGE_UNAUTHORIZED", body.errorCode)
+                assertEquals(victimGroupId, victim.syncGroupService.getActiveGroup().groupId)
+                assertEquals(1, victim.syncGroupService.getActiveMembers().size)
+            } finally {
+                plainClient.close()
+                victim.stop()
+                attacker.stop()
+            }
+        }
+
+    @Test
+    fun `unauthenticated or wrong-key attacker is rejected with 401 on legacy upgrade endpoint`() =
+        runBlocking {
+            val victim = LiveV4Node("VictimLegacy", "legacy-victim-up")
+            val pairedPeer = LiveV4Node("PairedLegacy", "legacy-paired-up")
+            val plainClient = HttpClient(CIO)
+            try {
+                victim.start()
+                pairedPeer.start()
+                val victimGroupId = victim.syncGroupService.getActiveGroup().groupId
+
+                // Register pairedPeer in victim's legacy DB + SecureStore with real keypair
+                val syncInfo =
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = pairedPeer.legacyAppInstanceId,
+                        deviceId = "dev-paired-up",
+                        deviceName = "PairedLegacy",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1")),
+                        port = pairedPeer.port,
+                    )
+                victim.syncRuntimeInfoDao.insertOrUpdateSyncInfo(
+                    syncInfo,
+                    ConnectInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1"),
+                )
+                victim.legacySecureStore.saveCryptPublicKey(
+                    pairedPeer.legacyAppInstanceId,
+                    pairedPeer.legacyKeyPairSerializer.encodeCryptPublicKey(
+                        pairedPeer.legacySecureKeyPair.cryptKeyPair.publicKey,
+                    ),
+                )
+
+                // 1. Unknown legacyAppInstanceId -> 401 Unauthorized
+                val unknownResp =
+                    plainClient.post("http://${victim.endpoint}/sync/v4/legacy/upgrade") {
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            json.encodeToString(
+                                LegacyUpgradeHttpRequest(
+                                    legacyAppInstanceId = "unknown-spoofed-legacy-id",
+                                    phase = 1,
+                                    ciphertextB64 = "AAAAAAAAAAAAAAAAAAAAAA==",
+                                ),
+                            ),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Unauthorized, unknownResp.status)
+                val unknownBody = json.decodeFromString<LegacyUpgradeHttpResponse>(unknownResp.bodyAsText())
+                assertFalse(unknownBody.ok)
+                assertEquals("LEGACY_UPGRADE_UNAUTHORIZED", unknownBody.errorCode)
+
+                // 2. Spoofed paired legacyAppInstanceId without real legacy ECDH key / tampered ciphertext -> 401
+                val tamperedResp =
+                    plainClient.post("http://${victim.endpoint}/sync/v4/legacy/upgrade") {
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            json.encodeToString(
+                                LegacyUpgradeHttpRequest(
+                                    legacyAppInstanceId = pairedPeer.legacyAppInstanceId,
+                                    phase = 1,
+                                    ciphertextB64 = "AAAAAAAAAAAAAAAAAAAAAA==",
+                                ),
+                            ),
+                        )
+                    }
+                assertEquals(HttpStatusCode.Unauthorized, tamperedResp.status)
+                val tamperedBody = json.decodeFromString<LegacyUpgradeHttpResponse>(tamperedResp.bodyAsText())
+                assertFalse(tamperedBody.ok)
+                assertEquals("LEGACY_UPGRADE_UNAUTHORIZED", tamperedBody.errorCode)
+                assertEquals(victimGroupId, victim.syncGroupService.getActiveGroup().groupId)
+                assertFalse(victim.syncGroupService.isLegacyMigratedToV4(pairedPeer.legacyAppInstanceId))
+            } finally {
+                plainClient.close()
+                victim.stop()
+                pairedPeer.stop()
+            }
+        }
+
+    @Test
+    fun `formatHostPort brackets bare IPv6 literals without double-bracketing`() {
+        assertEquals("192.168.1.5:9999", formatHostPort("192.168.1.5", 9999))
+        assertEquals("[2001:db8::1]:9999", formatHostPort("2001:db8::1", 9999))
+        assertEquals("[fe80::1]:8443", formatHostPort("fe80::1", 8443))
+        assertEquals("[2001:db8::1]:9999", formatHostPort("[2001:db8::1]", 9999))
+        assertEquals("macbook.local:9999", formatHostPort("macbook.local", 9999))
+    }
 }

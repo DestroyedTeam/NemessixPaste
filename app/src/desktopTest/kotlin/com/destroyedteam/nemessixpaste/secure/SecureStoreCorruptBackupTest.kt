@@ -5,7 +5,6 @@ import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.db.secure.SecureIO
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
-import com.destroyedteam.nemessixpaste.utils.EncryptUtils
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -174,6 +173,7 @@ class SecureStoreCorruptBackupTest {
         val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
         val corruptBytes = "corrupted-secure-store-blob".encodeToByteArray()
         secureFile.writeBytes(corruptBytes)
+        var secretServiceWrites = 0
 
         val serializer =
             mockk<SecureKeyPairSerializer>(relaxed = true) {
@@ -186,10 +186,16 @@ class SecureStoreCorruptBackupTest {
                 secureKeyPairSerializer = serializer,
                 secureIO = mockk<SecureIO>(relaxed = true),
                 secretServiceGet = { _, _ -> null },
-                secretServiceSet = { _, _, _ -> false },
+                secretServiceSet = { _, _, _ ->
+                    secretServiceWrites += 1
+                    true
+                },
             )
         val store = factory.createSecureStore()
         assertNotNull(store)
+        assertNotNull(store.secureKeyPair)
+        assertEquals(0, secretServiceWrites, "Corrupt storage must never overwrite Secret Service")
+        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
 
         val notice = SecureStorageStatusRegistry.notice.value
         assertNotNull(notice)
@@ -199,9 +205,11 @@ class SecureStoreCorruptBackupTest {
         assertTrue(backupFile.exists(), "Corrupt secure.data must be preserved as .bak")
         assertContentEquals(corruptBytes, backupFile.readBytes())
 
-        val key = EncryptUtils.generateAESKey()
-        val enc = EncryptUtils.encryptData(key, "ok".encodeToByteArray())
-        assertContentEquals("ok".encodeToByteArray(), EncryptUtils.decryptData(key, enc))
+        val resetStore = factory.resetCorruptStoreAfterUserConfirmation()
+        assertNotNull(resetStore.secureKeyPair)
+        assertEquals(1, secretServiceWrites, "Confirmed reset should create a fresh Secret Service key")
+        assertTrue(secureFile.exists(), "Confirmed reset should persist a fresh secure.data")
+        assertFalse(SecureStorageStatusRegistry.notice.value?.requiresRecoveryPrompt == true)
     }
 
     @Test
@@ -242,6 +250,7 @@ class SecureStoreCorruptBackupTest {
 
     @Test
     fun `MacosSecureStoreFactory reports malformed keychain credential without crashing`() {
+        var keychainWrites = 0
         val serializer =
             mockk<SecureKeyPairSerializer>(relaxed = true) {
                 io.mockk.coEvery { encodeSecureKeyPair(any()) } returns byteArrayOf(9, 8, 7)
@@ -253,13 +262,32 @@ class SecureStoreCorruptBackupTest {
                 secureKeyPairSerializer = serializer,
                 secureIO = mockk<SecureIO>(relaxed = true),
                 macosGetPassword = { _, _ -> "malformed-keychain-value" },
-                macosSetPassword = { _, _, _ -> true },
+                macosSetPassword = { _, _, _ ->
+                    keychainWrites += 1
+                    true
+                },
             )
 
-        assertNotNull(factory.createSecureStore())
+        val store = factory.createSecureStore()
+        assertNotNull(store)
+        assertNotNull(store.secureKeyPair)
+        assertEquals(0, keychainWrites, "Corrupt storage must never overwrite the Keychain")
+        assertFalse(
+            testPathProvider(tempDir).resolve("secure.data", AppFileType.ENCRYPT).toFile().exists(),
+            "Corrupt storage must not silently create secure.data",
+        )
         val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
         assertTrue(notice.requiresRecoveryPrompt)
         assertEquals(SecureStorageMode.OS_KEYCHAIN, notice.mode)
         assertEquals("macOS Keychain credential malformed; recovery required", notice.detail)
+
+        val resetStore = factory.resetCorruptStoreAfterUserConfirmation()
+        assertNotNull(resetStore.secureKeyPair)
+        assertEquals(1, keychainWrites, "Confirmed reset should create a fresh Keychain credential")
+        assertTrue(
+            testPathProvider(tempDir).resolve("secure.data", AppFileType.ENCRYPT).toFile().exists(),
+            "Confirmed reset should persist a fresh secure.data",
+        )
+        assertFalse(SecureStorageStatusRegistry.notice.value?.requiresRecoveryPrompt == true)
     }
 }

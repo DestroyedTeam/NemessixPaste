@@ -90,6 +90,17 @@ fn test_lock() -> MutexGuard<'static, ()> {
 }
 
 #[test]
+fn bounded_c_string_length_never_reads_past_requested_limit() {
+    let empty = CString::new("").unwrap();
+    let hello = CString::new("hello").unwrap();
+
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(std::ptr::null(), 5) }, -1);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(empty.as_ptr(), 0) }, 0);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 5) }, 5);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 4) }, -1);
+}
+
+#[test]
 fn identity_hash_and_signature_exports_use_json_envelopes() {
     let _guard = test_lock();
     let gid_ptr = unsafe { nemessix_core_sync_generate_group_id() };
