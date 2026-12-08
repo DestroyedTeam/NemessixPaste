@@ -31,6 +31,11 @@ type HmacSha256 = Hmac<Sha256>;
 /// Hard sequence cap for L1 WebSocket stream frames (`2^32`).
 pub const MAX_WS_FRAME_SEQ: u64 = 1u64 << 32;
 
+/// Maximum plaintext size for a single L1 HTTP streaming AEAD block (256 KiB).
+pub const MAX_HTTP_STREAM_BLOCK_PLAINTEXT: usize = 256 * 1024;
+/// Maximum ciphertext size (including 16-byte Poly1305 tag) for a single L1 HTTP streaming block.
+pub const MAX_HTTP_STREAM_BLOCK_CIPHERTEXT: usize = MAX_HTTP_STREAM_BLOCK_PLAINTEXT + 16;
+
 pub const WS_AAD_DOMAIN: &str = "np-l1-ws-aad-v4";
 
 pub const HTTP_DIR_REQUEST: u8 = 0x11;
@@ -68,6 +73,7 @@ pub enum AeadError {
     LowOrderDhPoint,
     InvalidKeyLength,
     InvalidFrame,
+    BlockTooLarge,
     ChunkHashMismatch,
 }
 
@@ -88,6 +94,10 @@ impl std::fmt::Display for AeadError {
             Self::LowOrderDhPoint => write!(f, "X25519 DH produced all-zero low-order shared secret"),
             Self::InvalidKeyLength => write!(f, "unwrapped key plaintext is not 32 bytes"),
             Self::InvalidFrame => write!(f, "invalid AEAD frame parameters"),
+            Self::BlockTooLarge => write!(
+                f,
+                "HTTP stream block exceeds MAX_HTTP_STREAM_BLOCK_PLAINTEXT/CIPHERTEXT"
+            ),
             Self::ChunkHashMismatch => {
                 write!(f, "decrypted manifest chunk SHA-256 does not match expected hash")
             }
@@ -688,6 +698,9 @@ pub fn seal_http_stream_blocks(
     let mut out = Vec::new();
     let total = effective_blocks.len();
     for (idx, pt) in effective_blocks.iter().enumerate() {
+        if pt.len() > MAX_HTTP_STREAM_BLOCK_PLAINTEXT {
+            return Err(AeadError::BlockTooLarge);
+        }
         let block_index = u32::try_from(idx).map_err(|_| AeadError::InvalidFrame)?;
         let is_final: u8 = if idx + 1 == total { 0x01 } else { 0x00 };
         let nonce = http_block_nonce(ctx.direction_u8, block_index, ctx.chunk_index);
@@ -714,7 +727,8 @@ pub fn seal_http_stream_blocks(
 
 /// Open HTTP streaming body blocks framed as `[u32_be ct_len][u8 is_final_block][ct_bytes]`.
 ///
-/// Enforces sequential `block_index = 0, 1, ...`, unique `is_final_block == 0x01`, valid flag byte
+/// Enforces `16 <= ct_len <= MAX_HTTP_STREAM_BLOCK_CIPHERTEXT` before slicing or allocating,
+/// sequential `block_index = 0, 1, ...`, unique `is_final_block == 0x01`, valid flag byte
 /// (`0x00` or `0x01`), and exact EOF immediately after the final block. Any premature EOF, missing
 /// final flag, invalid flag byte, or trailing byte returns `AeadError::TruncatedResponse`.
 pub fn open_http_stream_blocks(
@@ -743,6 +757,12 @@ pub fn open_http_stream_blocks(
         let is_final = framed_body[pos + 4];
         if is_final != 0x00 && is_final != 0x01 {
             return Err(AeadError::TruncatedResponse);
+        }
+        if ct_len < 16 {
+            return Err(AeadError::InvalidFrame);
+        }
+        if ct_len > MAX_HTTP_STREAM_BLOCK_CIPHERTEXT {
+            return Err(AeadError::BlockTooLarge);
         }
         pos += 5;
 
@@ -1637,6 +1657,49 @@ mod tests {
         assert_eq!(
             verify_and_open_http_response(&master_key, &mac_key, &sent, &forged_resp).unwrap_err(),
             AeadError::DecryptionFailed
+        );
+
+        // 9. Oversized block length headers (256 KiB + 17 and u32::MAX) rejected before allocation
+        for bad_ct_len in [(MAX_HTTP_STREAM_BLOCK_CIPHERTEXT as u32) + 1, u32::MAX] {
+            let mut bad_hdr = Vec::with_capacity(5);
+            bad_hdr.extend_from_slice(&bad_ct_len.to_be_bytes());
+            bad_hdr.push(0x01);
+            assert_eq!(
+                open_http_stream_blocks(&resp_key, &resp_ctx, &bad_hdr).unwrap_err(),
+                AeadError::BlockTooLarge
+            );
+            let mut oversized_resp = valid_resp.clone();
+            oversized_resp.framed_body = &bad_hdr;
+            assert_eq!(
+                verify_and_open_http_response(&master_key, &mac_key, &sent, &oversized_resp)
+                    .unwrap_err(),
+                AeadError::BlockTooLarge
+            );
+        }
+
+        // 10. Undersized block length headers (< 16-byte Poly1305 tag) rejected as InvalidFrame
+        for tiny_ct_len in [0u32, 15u32] {
+            let mut tiny_hdr = Vec::with_capacity(5);
+            tiny_hdr.extend_from_slice(&tiny_ct_len.to_be_bytes());
+            tiny_hdr.push(0x01);
+            assert_eq!(
+                open_http_stream_blocks(&resp_key, &resp_ctx, &tiny_hdr).unwrap_err(),
+                AeadError::InvalidFrame
+            );
+        }
+
+        // 11. Sealing rejects plaintext block > MAX_HTTP_STREAM_BLOCK_PLAINTEXT, accepts exact boundary
+        let too_big_pt = vec![0xABu8; MAX_HTTP_STREAM_BLOCK_PLAINTEXT + 1];
+        assert_eq!(
+            seal_http_stream_blocks(&resp_key, &resp_ctx, &[&too_big_pt]).unwrap_err(),
+            AeadError::BlockTooLarge
+        );
+        let exact_max_pt = vec![0xCDu8; MAX_HTTP_STREAM_BLOCK_PLAINTEXT];
+        let exact_framed =
+            seal_http_stream_blocks(&resp_key, &resp_ctx, &[&exact_max_pt]).unwrap();
+        assert_eq!(
+            open_http_stream_blocks(&resp_key, &resp_ctx, &exact_framed).unwrap(),
+            exact_max_pt
         );
     }
 

@@ -17,7 +17,9 @@
 
 use crate::canonical::{sha256_bytes, sha256_hex, CanonicalError, CanonicalWriter};
 use crate::crypto::aead::WrappedGskEntry;
-use crate::crypto::identity::{ed25519_sign, ed25519_verify_strict, verify_device_id};
+use crate::crypto::identity::{
+    ed25519_sign, ed25519_verify_strict, is_low_order_x25519_public_key, verify_device_id,
+};
 use crate::crypto::spake2::{JoinIntent, MemberRole};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -25,10 +27,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub const ROSTER_SCHEMA_VERSION: u32 = 4;
 pub const ROSTER_EVENT_SIG_DOMAIN: &str = "NemessixPaste-RosterEvent-v4";
 pub const ROSTER_EVENT_BODY_DOMAIN: &str = "NemessixPaste-RosterEventBody-v4";
+pub const ROSTER_EVENT_CONSENSUS_DOMAIN: &str = "NemessixPaste-RosterEventConsensus-v4";
 pub const GROUP_MERGE_SIG_DOMAIN: &str = "np-v4-group-merge";
 pub const CHECKPOINT_SIG_DOMAIN: &str = "np-v4-checkpoint-v1";
 pub const LEADER_BACKOFF_STEP_MS: u64 = 3_000;
 pub const CHECKPOINT_MIN_EVENTS_FOR_PRUNE: usize = 200;
+pub const WRAPPED_GSK_CIPHERTEXT_LEN: usize = 48;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterError {
@@ -149,6 +153,20 @@ pub struct EndorsementRecord {
     pub target_add_event_id: String,
 }
 
+/// Explicit winner-group selection declaration carried inside `GROUP_MERGE` (M1A-CG-01).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MergeWinnerSelection {
+    /// Interactive dual-admin confirmation dialog explicitly selected `winner_group_id`.
+    ExplicitDualAdminChoice {
+        #[serde(rename = "winnerGroupId")]
+        winner_group_id: String,
+    },
+    /// Non-interactive deterministic anti-Sybil fallback (`genesisEventId ASC`).
+    #[default]
+    NonInteractiveGenesisAsc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeSpec {
@@ -160,6 +178,13 @@ pub struct MergeSpec {
     pub co_signer_sign_pub: [u8; 32],
     pub co_signature: Vec<u8>,
     pub loser_roster_proof_hash: String,
+    /// Mandatory SHA-256 proof hash of the winner group's full `SignedGroupRoster` DAG
+    /// when `direction == MergeDirection::RedirectToWinner` (M1A-CG-01).
+    #[serde(default)]
+    pub winner_roster_proof_hash: Option<String>,
+    /// Co-signed winner selection rule enforced via `choose_merge_winner()` (M1A-CG-01).
+    #[serde(default)]
+    pub winner_selection: MergeWinnerSelection,
     pub imported_members: Vec<MemberSnapshot>,
     pub imported_revoked_ids: Vec<String>,
 }
@@ -175,6 +200,8 @@ pub struct CheckpointSignature {
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointSpec {
     pub compiled_state_hash: String,
+    pub active_key_epoch: u64,
+    pub active_key_event_id: String,
     pub covered_head_hashes: Vec<String>,
     pub quorum_signatures: Vec<CheckpointSignature>,
     pub snapshot_active_members: Vec<MemberSnapshot>,
@@ -312,6 +339,8 @@ pub struct ConflictDetail {
 pub struct ValidKeyRotationRef {
     pub key_epoch: u64,
     pub key_event_id: String,
+    /// Timestamp-independent canonical tie-break digest used for consensus ordering (M1A-CG-04).
+    pub consensus_tiebreak_id: String,
     pub actor_device_id: String,
     pub height: u64,
     pub parent_event_ids: Vec<String>,
@@ -427,7 +456,22 @@ pub fn canonical_revoked_ids_bytes(revoked_ids: &[String]) -> Result<Vec<u8>, Ca
     Ok(w.finish())
 }
 
-/// Exact canonical preimage for `GROUP_MERGE.coSignature` (RFC-004 v2.1 §2.3.1, R2-AG-04).
+fn encode_winner_selection(sel: &MergeWinnerSelection) -> Result<Vec<u8>, CanonicalError> {
+    let mut w = CanonicalWriter::new("np-v4-merge-winner-sel");
+    match sel {
+        MergeWinnerSelection::NonInteractiveGenesisAsc => {
+            w.write_str(1, "NON_INTERACTIVE_GENESIS_ASC")?;
+        }
+        MergeWinnerSelection::ExplicitDualAdminChoice { winner_group_id } => {
+            w.write_str(1, "EXPLICIT_DUAL_ADMIN_CHOICE")?;
+            w.write_str(2, winner_group_id)?;
+        }
+    }
+    Ok(w.finish())
+}
+
+/// Exact canonical preimage for `GROUP_MERGE.coSignature` (RFC-004 v2.1 §2.3.1, R2-AG-04, M1A-CG-01).
+#[allow(clippy::too_many_arguments)]
 pub fn canonical_group_merge_preimage(
     winner_group_id: &str,
     loser_group_id: &str,
@@ -435,9 +479,11 @@ pub fn canonical_group_merge_preimage(
     loser_heads: &[String],
     imported_members: &[MemberSnapshot],
     imported_revoked_ids: &[String],
+    winner_selection: &MergeWinnerSelection,
 ) -> Result<Vec<u8>, CanonicalError> {
     let members_hash = sha256_bytes(&canonical_members_bytes(imported_members)?);
     let revoked_hash = sha256_bytes(&canonical_revoked_ids_bytes(imported_revoked_ids)?);
+    let sel_bytes = encode_winner_selection(winner_selection)?;
     let mut w = CanonicalWriter::new(GROUP_MERGE_SIG_DOMAIN);
     w.write_str(1, winner_group_id)?;
     w.write_str(2, loser_group_id)?;
@@ -445,14 +491,18 @@ pub fn canonical_group_merge_preimage(
     w.write_sorted_str_list(4, loser_heads)?;
     w.write_bytes(5, &members_hash)?;
     w.write_bytes(6, &revoked_hash)?;
+    w.write_bytes(7, &sel_bytes)?;
     Ok(w.finish())
 }
 
-/// Exact canonical preimage for `CHECKPOINT.quorumSignatures` (RFC-004 v2.1 §2.3.1 & §2.4.1, R2-AG-04).
+/// Exact canonical preimage for `CHECKPOINT.quorumSignatures` (RFC-004 v2.1 §2.3.1 & §2.4.1, R2-AG-04, M1A-CG-02).
+#[allow(clippy::too_many_arguments)]
 pub fn canonical_checkpoint_preimage(
     group_id: &str,
     height: u64,
     compiled_state_hash: &str,
+    active_key_epoch: u64,
+    active_key_event_id: &str,
     covered_head_hashes: &[String],
     snapshot_active_members: &[MemberSnapshot],
     snapshot_revoked_ids: &[String],
@@ -466,6 +516,8 @@ pub fn canonical_checkpoint_preimage(
     w.write_sorted_str_list(4, covered_head_hashes)?;
     w.write_bytes(5, &active_hash)?;
     w.write_bytes(6, &revoked_hash)?;
+    w.write_u64_be(7, active_key_epoch)?;
+    w.write_str(8, active_key_event_id)?;
     Ok(w.finish())
 }
 
@@ -491,6 +543,8 @@ fn encode_merge_spec(ms: &MergeSpec) -> Result<Vec<u8>, CanonicalError> {
     w.write_str(8, &ms.loser_roster_proof_hash)?;
     w.write_bytes(9, &canonical_members_bytes(&ms.imported_members)?)?;
     w.write_bytes(10, &canonical_revoked_ids_bytes(&ms.imported_revoked_ids)?)?;
+    w.write_opt_str(11, ms.winner_roster_proof_hash.as_deref())?;
+    w.write_bytes(12, &encode_winner_selection(&ms.winner_selection)?)?;
     Ok(w.finish())
 }
 
@@ -510,6 +564,8 @@ fn encode_checkpoint_spec(cs: &CheckpointSpec) -> Result<Vec<u8>, CanonicalError
     w.write_bytes_list(3, &sig_items)?;
     w.write_bytes(4, &canonical_members_bytes(&cs.snapshot_active_members)?)?;
     w.write_bytes(5, &canonical_revoked_ids_bytes(&cs.snapshot_revoked_ids)?)?;
+    w.write_u64_be(6, cs.active_key_epoch)?;
+    w.write_str(7, &cs.active_key_event_id)?;
     Ok(w.finish())
 }
 
@@ -596,9 +652,29 @@ pub fn canonical_event_body_bytes(event: &RosterEvent) -> Result<Vec<u8>, Roster
     Ok(w.finish())
 }
 
+/// Compute the timestamp-free canonical bytes of a `RosterEvent` used exclusively for consensus
+/// tie-breaking (`ROTATE_KEY` epoch ties, conflict pair ordering, revocation attribution) so that
+/// modifying `displayTimestampMs` can NEVER manipulate consensus outcomes (M1A-CG-04).
+pub fn canonical_event_consensus_bytes(event: &RosterEvent) -> Result<Vec<u8>, RosterError> {
+    let mut w = CanonicalWriter::new(ROSTER_EVENT_CONSENSUS_DOMAIN);
+    w.write_u32_be(1, event.schema_version)?;
+    w.write_str(2, &event.group_id)?;
+    w.write_u64_be(3, event.height)?;
+    w.write_str_list(4, &event.parent_event_ids)?;
+    w.write_str(5, &event.actor_device_id)?;
+    // Field 6 (`display_timestamp_ms`) is intentionally OMITTED!
+    w.write_bytes(7, &encode_op(&event.op)?)?;
+    Ok(w.finish())
+}
+
 /// Compute deterministic SHA-256 hex `eventId` over canonical event body.
 pub fn compute_event_id(event: &RosterEvent) -> Result<String, RosterError> {
     Ok(sha256_hex(&canonical_event_body_bytes(event)?))
+}
+
+/// Compute timestamp-independent consensus tie-break digest (M1A-CG-04).
+pub fn compute_consensus_tiebreak_id(event: &RosterEvent) -> Result<String, RosterError> {
+    Ok(sha256_hex(&canonical_event_consensus_bytes(event)?))
 }
 
 /// Canonical preimage signed by `actorSignature`: `Canonical("NemessixPaste-RosterEvent-v4", 1:eventId)`.
@@ -746,6 +822,7 @@ pub fn compile_roster_with_context(
 
     // 1. Deduplicate identical events & run per-event structural/hash checks.
     let mut by_id: BTreeMap<String, RosterEvent> = BTreeMap::new();
+    let mut tiebreak_map: HashMap<String, String> = HashMap::with_capacity(events.len());
     let expected_group_id = events[0].group_id.clone();
 
     for ev in events {
@@ -778,6 +855,8 @@ pub fn compile_roster_with_context(
             }
             continue;
         }
+        let tiebreak_id = compute_consensus_tiebreak_id(ev)?;
+        tiebreak_map.insert(ev.event_id.clone(), tiebreak_id);
         by_id.insert(ev.event_id.clone(), ev.clone());
     }
 
@@ -815,6 +894,7 @@ pub fn compile_roster_with_context(
         match &ev.op {
             RosterOp::Genesis {
                 creator_sign_pub,
+                creator_kx_pub,
                 key_rotation,
                 ..
             } => {
@@ -839,10 +919,17 @@ pub fn compile_roster_with_context(
                         reason: "genesis actorDeviceId does not match creatorSignPub".into(),
                     });
                 }
-                verify_actor_sig(ev, creator_sign_pub)?;
-                if key_rotation.wrap_version != 1 || key_rotation.new_key_epoch == 0 {
-                    return Err(RosterError::InvalidKeyRotation(ev.event_id.clone()));
+                if is_low_order_x25519_public_key(creator_kx_pub) {
+                    return Err(RosterError::InvalidKeyRotation(format!(
+                        "genesis creatorKxPub is low-order in {}",
+                        ev.event_id
+                    )));
                 }
+                verify_actor_sig(ev, creator_sign_pub)?;
+                let mut eligible = HashSet::new();
+                eligible.insert(ev.actor_device_id.as_str());
+                let revoked = HashSet::new();
+                validate_key_rotation(ev, key_rotation, &eligible, &revoked)?;
             }
             _ => {
                 if pruned_checkpoint_root.as_deref() == Some(ev.event_id.as_str()) {
@@ -877,12 +964,15 @@ pub fn compile_roster_with_context(
         }
     }
 
-    // 3. Topological sort by (height ASC, event_id ASC) — 100% deterministic, zero timestamp use.
+    // 3. Topological sort by (height ASC, consensus_tiebreak_id ASC, event_id ASC) — zero timestamp influence (M1A-CG-04).
     let mut topo_ids: Vec<String> = by_id.keys().cloned().collect();
     topo_ids.sort_by(|a, b| {
         let ea = &by_id[a];
         let eb = &by_id[b];
-        ea.height.cmp(&eb.height).then_with(|| a.cmp(b))
+        ea.height
+            .cmp(&eb.height)
+            .then_with(|| tiebreak_map[a].cmp(&tiebreak_map[b]))
+            .then_with(|| a.cmp(b))
     });
 
     // Precompute strict ancestor sets Anc(e) for every event in topo order.
@@ -926,6 +1016,7 @@ pub fn compile_roster_with_context(
             anc_ids,
             &by_id,
             &anc_map,
+            &tiebreak_map,
             &verified_merges,
             pruned_checkpoint_root.as_deref(),
         )?;
@@ -949,6 +1040,11 @@ pub fn compile_roster_with_context(
         }
         verify_actor_sig(ev, &actor_member.sign_public_key)?;
 
+        let anc_active_ids: HashSet<&str> =
+            anc_state.members.iter().map(|m| m.device_id.as_str()).collect();
+        let anc_revoked_ids: HashSet<&str> =
+            anc_state.revoked.iter().map(|r| r.device_id.as_str()).collect();
+
         // Per-op cryptographic & semantic validation in Anc(e)
         match &ev.op {
             RosterOp::Genesis { .. } => unreachable!(),
@@ -964,7 +1060,9 @@ pub fn compile_roster_with_context(
                     &anc_state,
                 )?;
                 if let Some(kr) = key_rotation {
-                    validate_key_rotation_basic(ev, kr, None)?;
+                    let mut eligible = anc_active_ids.clone();
+                    eligible.insert(join_intent.target_device_id.as_str());
+                    validate_key_rotation(ev, kr, &eligible, &anc_revoked_ids)?;
                 }
             }
             RosterOp::RevokeMember {
@@ -990,7 +1088,11 @@ pub fn compile_roster_with_context(
                         "REVOKE_MEMBER must have replacementDeviceId = None".into(),
                     ));
                 }
-                validate_key_rotation_basic(ev, key_rotation, Some(&revoke_spec.target_device_id))?;
+                let mut eligible = anc_active_ids.clone();
+                eligible.remove(revoke_spec.target_device_id.as_str());
+                let mut revoked = anc_revoked_ids.clone();
+                revoked.insert(revoke_spec.target_device_id.as_str());
+                validate_key_rotation(ev, key_rotation, &eligible, &revoked)?;
             }
             RosterOp::ReplaceMember {
                 join_intent,
@@ -1027,7 +1129,12 @@ pub fn compile_roster_with_context(
                         "REPLACE_MEMBER cannot replace a device with the same deviceId".into(),
                     ));
                 }
-                validate_key_rotation_basic(ev, key_rotation, Some(&revoke_spec.target_device_id))?;
+                let mut eligible = anc_active_ids.clone();
+                eligible.remove(revoke_spec.target_device_id.as_str());
+                eligible.insert(join_intent.target_device_id.as_str());
+                let mut revoked = anc_revoked_ids.clone();
+                revoked.insert(revoke_spec.target_device_id.as_str());
+                validate_key_rotation(ev, key_rotation, &eligible, &revoked)?;
             }
             RosterOp::EndorseMember { endorse_spec } => {
                 if !anc_ids.contains(&endorse_spec.target_add_event_id) {
@@ -1058,18 +1165,30 @@ pub fn compile_roster_with_context(
                 }
             }
             RosterOp::RotateKey { key_rotation } => {
-                validate_key_rotation_basic(ev, key_rotation, None)?;
+                validate_key_rotation(ev, key_rotation, &anc_active_ids, &anc_revoked_ids)?;
             }
             RosterOp::GroupMerge {
                 merge_spec,
                 key_rotation,
             } => {
+                let peer_compiled =
+                    verify_group_merge_op(ev, merge_spec, &anc_state, loser_proofs)?;
                 if let Some(kr) = key_rotation {
-                    validate_key_rotation_basic(ev, kr, None)?;
+                    let mut revoked = anc_revoked_ids.clone();
+                    for rid in &merge_spec.imported_revoked_ids {
+                        revoked.insert(rid.as_str());
+                    }
+                    let mut eligible = anc_active_ids.clone();
+                    if merge_spec.direction == MergeDirection::AbsorbLoser {
+                        for m in &peer_compiled.members {
+                            eligible.insert(m.device_id.as_str());
+                        }
+                    }
+                    eligible.retain(|id| !revoked.contains(id));
+                    validate_key_rotation(ev, kr, &eligible, &revoked)?;
                 }
-                let loser_compiled_opt = verify_group_merge_op(ev, merge_spec, loser_proofs)?;
-                if let Some(loser_compiled) = loser_compiled_opt {
-                    verified_merges.insert(ev.event_id.clone(), loser_compiled);
+                if merge_spec.direction == MergeDirection::AbsorbLoser {
+                    verified_merges.insert(ev.event_id.clone(), peer_compiled);
                 }
             }
             RosterOp::Checkpoint { checkpoint_spec } => {
@@ -1078,6 +1197,7 @@ pub fn compile_roster_with_context(
                     checkpoint_spec,
                     &by_id,
                     &anc_map,
+                    &tiebreak_map,
                     &verified_merges,
                     pruned_checkpoint_root.as_deref(),
                 )?;
@@ -1091,6 +1211,7 @@ pub fn compile_roster_with_context(
         &all_ids,
         &by_id,
         &anc_map,
+        &tiebreak_map,
         &verified_merges,
         pruned_checkpoint_root.as_deref(),
     )
@@ -1107,21 +1228,48 @@ fn verify_actor_sig(ev: &RosterEvent, sign_pub: &[u8; 32]) -> Result<(), RosterE
         .map_err(|_| RosterError::InvalidActorSignature(ev.event_id.clone()))
 }
 
-fn validate_key_rotation_basic(
+fn validate_key_rotation(
     ev: &RosterEvent,
     kr: &KeyRotationSpec,
-    must_exclude_device: Option<&str>,
+    eligible_active: &HashSet<&str>,
+    revoked: &HashSet<&str>,
 ) -> Result<(), RosterError> {
-    if kr.wrap_version != 1 || kr.new_key_epoch == 0 {
+    if kr.wrap_version != 1 || kr.new_key_epoch == 0 || kr.new_key_epoch == u64::MAX {
         return Err(RosterError::InvalidKeyRotation(format!(
-            "invalid wrapVersion or epoch in {}",
+            "invalid wrapVersion or key epoch ({}) in {}",
+            kr.new_key_epoch, ev.event_id
+        )));
+    }
+    if kr.wrapped_gsk_by_device.is_empty() {
+        return Err(RosterError::InvalidKeyRotation(format!(
+            "wrappedGskByDevice cannot be empty in {}",
             ev.event_id
         )));
     }
-    if let Some(excluded) = must_exclude_device {
-        if kr.wrapped_gsk_by_device.contains_key(excluded) {
+    for (recipient_id, entry) in &kr.wrapped_gsk_by_device {
+        if revoked.contains(recipient_id.as_str()) {
             return Err(RosterError::InvalidKeyRotation(format!(
-                "revoked target {excluded} must not receive wrapped GSK in {}",
+                "revoked device {recipient_id} must not receive wrapped GSK in {}",
+                ev.event_id
+            )));
+        }
+        if !eligible_active.contains(recipient_id.as_str()) {
+            return Err(RosterError::InvalidKeyRotation(format!(
+                "unknown or ineligible device {recipient_id} cannot receive wrapped GSK in {}",
+                ev.event_id
+            )));
+        }
+        if is_low_order_x25519_public_key(&entry.ephemeral_kx_pub) {
+            return Err(RosterError::InvalidKeyRotation(format!(
+                "low-order ephemeral X25519 public key for {recipient_id} in {}",
+                ev.event_id
+            )));
+        }
+        if entry.ciphertext.len() != WRAPPED_GSK_CIPHERTEXT_LEN {
+            return Err(RosterError::InvalidKeyRotation(format!(
+                "invalid wrapped GSK ciphertext length ({}, expected {}) for {recipient_id} in {}",
+                entry.ciphertext.len(),
+                WRAPPED_GSK_CIPHERTEXT_LEN,
                 ev.event_id
             )));
         }
@@ -1135,8 +1283,15 @@ fn validate_join_intent_in_context(
     actor_sign_pub: &[u8; 32],
     anc_state: &CompiledRoster,
 ) -> Result<(), RosterError> {
-    ji.verify()
+    // Historical DAG verification: JoinIntent::expires_at_ms is live-pairing only (RFC §2.3.1),
+    // while live /verify paths MUST use `JoinIntent::verify_against_session()` (M1A-CG-06).
+    ji.verify_historical_signature_only()
         .map_err(|e| RosterError::InvalidJoinIntent(e.to_string()))?;
+    if is_low_order_x25519_public_key(&ji.target_kx_pub) {
+        return Err(RosterError::InvalidJoinIntent(
+            "targetKxPub is a low-order X25519 public key".into(),
+        ));
+    }
     if ji.group_id != ev.group_id {
         return Err(RosterError::InvalidJoinIntent("groupId mismatch".into()));
     }
@@ -1166,8 +1321,14 @@ fn validate_join_intent_in_context(
 fn verify_group_merge_op(
     ev: &RosterEvent,
     ms: &MergeSpec,
-    loser_proofs: &HashMap<String, Vec<RosterEvent>>,
-) -> Result<Option<CompiledRoster>, RosterError> {
+    anc_state: &CompiledRoster,
+    peer_proofs: &HashMap<String, Vec<RosterEvent>>,
+) -> Result<CompiledRoster, RosterError> {
+    if ms.peer_group_id == ev.group_id {
+        return Err(RosterError::InvalidMergeProof(
+            "cannot GROUP_MERGE a group with itself".into(),
+        ));
+    }
     if !verify_device_id(&ms.co_signer_device_id, &ms.co_signer_sign_pub) {
         return Err(RosterError::InvalidMergeProof(
             "coSignerDeviceId does not match coSignerSignPub".into(),
@@ -1179,20 +1340,51 @@ fn verify_group_merge_op(
         .try_into()
         .map_err(|_| RosterError::InvalidMergeProof("invalid coSignature length".into()))?;
 
-    let (winner_gid, loser_gid, winner_heads, loser_heads) = match ms.direction {
-        MergeDirection::AbsorbLoser => (
-            ev.group_id.as_str(),
-            ms.peer_group_id.as_str(),
-            ev.parent_event_ids.as_slice(),
-            ms.peer_head_hashes.as_slice(),
-        ),
-        MergeDirection::RedirectToWinner => (
-            ms.peer_group_id.as_str(),
-            ev.group_id.as_str(),
-            ms.peer_head_hashes.as_slice(),
-            ev.parent_event_ids.as_slice(),
-        ),
+    let local_genesis_hash = anc_state.genesis_event_id.as_deref().ok_or_else(|| {
+        RosterError::InvalidMergeProof(
+            "local group genesisEventId is required for GROUP_MERGE winner verification".into(),
+        )
+    })?;
+
+    let (winner_gid, winner_genesis, loser_gid, loser_genesis, winner_heads, loser_heads) =
+        match ms.direction {
+            MergeDirection::AbsorbLoser => (
+                ev.group_id.as_str(),
+                local_genesis_hash,
+                ms.peer_group_id.as_str(),
+                ms.peer_genesis_hash.as_str(),
+                ev.parent_event_ids.as_slice(),
+                ms.peer_head_hashes.as_slice(),
+            ),
+            MergeDirection::RedirectToWinner => (
+                ms.peer_group_id.as_str(),
+                ms.peer_genesis_hash.as_str(),
+                ev.group_id.as_str(),
+                local_genesis_hash,
+                ms.peer_head_hashes.as_slice(),
+                ev.parent_event_ids.as_slice(),
+            ),
+        };
+
+    // Enforce co-signed winner selection rule via choose_merge_winner() (M1A-CG-01)
+    let explicit_choice = match &ms.winner_selection {
+        MergeWinnerSelection::ExplicitDualAdminChoice { winner_group_id } => {
+            Some(winner_group_id.as_str())
+        }
+        MergeWinnerSelection::NonInteractiveGenesisAsc => None,
     };
+    let expected_winner = choose_merge_winner(
+        winner_gid,
+        winner_genesis,
+        loser_gid,
+        loser_genesis,
+        explicit_choice,
+    )?;
+    if expected_winner != winner_gid {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "winner selection rule chose {expected_winner}, conflicting with claimed winner {winner_gid}"
+        )));
+    }
 
     let preimage = canonical_group_merge_preimage(
         winner_gid,
@@ -1201,83 +1393,100 @@ fn verify_group_merge_op(
         loser_heads,
         &ms.imported_members,
         &ms.imported_revoked_ids,
+        &ms.winner_selection,
     )?;
     ed25519_verify_strict(&ms.co_signer_sign_pub, &preimage, &co_sig)
         .map_err(|_| RosterError::InvalidMergeProof("coSignature verification failed".into()))?;
 
-    if ms.direction == MergeDirection::RedirectToWinner {
-        return Ok(None);
-    }
+    // BOTH ABSORB_LOSER and REDIRECT_TO_WINNER MUST independently verify the peer group's
+    // complete SignedGroupRoster DAG proof and verify coSigner is an ACTIVE ADMIN in that peer!
+    let (proof_hash, peer_label) = match ms.direction {
+        MergeDirection::AbsorbLoser => (ms.loser_roster_proof_hash.as_str(), "loser"),
+        MergeDirection::RedirectToWinner => (
+            ms.winner_roster_proof_hash
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    RosterError::InvalidMergeProof(
+                        "REDIRECT_TO_WINNER requires non-empty winnerRosterProofHash".into(),
+                    )
+                })?,
+            "winner",
+        ),
+    };
 
-    // ABSORB_LOSER: MUST verify complete loserRosterProof independently via compile_roster!
-    let loser_events = loser_proofs.get(&ms.loser_roster_proof_hash).ok_or_else(|| {
-        RosterError::InvalidMergeProof(format!(
-            "missing loserRosterProof for hash {}",
-            ms.loser_roster_proof_hash
-        ))
+    let peer_events = peer_proofs.get(proof_hash).ok_or_else(|| {
+        RosterError::InvalidMergeProof(format!("missing {peer_label} roster proof for hash {proof_hash}"))
     })?;
-    let actual_proof_hash = compute_roster_proof_hash(loser_events)?;
-    if actual_proof_hash != ms.loser_roster_proof_hash {
-        return Err(RosterError::InvalidMergeProof(
-            "loserRosterProofHash mismatch".into(),
-        ));
+    let actual_proof_hash = compute_roster_proof_hash(peer_events)?;
+    if actual_proof_hash != proof_hash {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "{peer_label} roster proof hash mismatch"
+        )));
     }
 
-    let loser_compiled = compile_roster_with_context(loser_events, loser_proofs, None)?;
-    if loser_compiled.compile_status != CompileStatus::Converged {
-        return Err(RosterError::InvalidMergeProof(
-            "loser group is in unresolved conflict state".into(),
-        ));
+    let peer_compiled = compile_roster_with_context(peer_events, peer_proofs, None)?;
+    if peer_compiled.compile_status != CompileStatus::Converged {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "{peer_label} group is in unresolved conflict state"
+        )));
     }
-    if loser_compiled.group_id != ms.peer_group_id {
-        return Err(RosterError::InvalidMergeProof(
-            "loserRosterProof groupId mismatch".into(),
-        ));
+    if peer_compiled.group_id != ms.peer_group_id {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "{peer_label} roster proof groupId mismatch"
+        )));
     }
-    if loser_compiled.genesis_event_id.as_deref() != Some(ms.peer_genesis_hash.as_str()) {
-        return Err(RosterError::InvalidMergeProof(
-            "loserRosterProof genesisEventId mismatch".into(),
-        ));
+    if peer_compiled.genesis_event_id.as_deref() != Some(ms.peer_genesis_hash.as_str()) {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "{peer_label} roster proof genesisEventId mismatch"
+        )));
     }
-    let mut expected_loser_heads = ms.peer_head_hashes.clone();
-    expected_loser_heads.sort();
-    if loser_compiled.head_hashes != expected_loser_heads {
-        return Err(RosterError::InvalidMergeProof(
-            "loserRosterProof headHashes mismatch".into(),
-        ));
+    let mut expected_peer_heads = ms.peer_head_hashes.clone();
+    expected_peer_heads.sort();
+    expected_peer_heads.dedup();
+    if expected_peer_heads.len() != ms.peer_head_hashes.len()
+        || peer_compiled.head_hashes != expected_peer_heads
+    {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "{peer_label} roster proof headHashes mismatch"
+        )));
     }
 
-    // Verify coSigner is ACTIVE ADMIN in loser_compiled with matching public key
-    let loser_admin = loser_compiled
+    // Verify coSigner is ACTIVE ADMIN in peer_compiled with matching public key
+    let peer_admin = peer_compiled
         .members
         .iter()
         .find(|m| m.device_id == ms.co_signer_device_id && m.role == MemberRole::Admin)
         .ok_or_else(|| {
-            RosterError::InvalidMergeProof(
-                "coSignerDeviceId is not an ACTIVE ADMIN in loserRosterProof".into(),
-            )
+            RosterError::InvalidMergeProof(format!(
+                "coSignerDeviceId is not an ACTIVE ADMIN in {peer_label} roster proof"
+            ))
         })?;
-    if loser_admin.sign_public_key != ms.co_signer_sign_pub {
-        return Err(RosterError::InvalidMergeProof(
-            "coSignerSignPub does not match loser admin public key".into(),
-        ));
+    if peer_admin.sign_public_key != ms.co_signer_sign_pub {
+        return Err(RosterError::InvalidMergeProof(format!(
+            "coSignerSignPub does not match {peer_label} admin public key"
+        )));
     }
 
-    // Verify importedMembers strictly equals loser_compiled.members
+    // Verify importedMembers & importedRevokedIds match the loser group's compiled state
+    let loser_state = match ms.direction {
+        MergeDirection::AbsorbLoser => &peer_compiled,
+        MergeDirection::RedirectToWinner => anc_state,
+    };
+
     let mut claimed_members = ms.imported_members.clone();
     claimed_members.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-    let mut actual_members = loser_compiled.members.clone();
+    let mut actual_members = loser_state.members.clone();
     actual_members.sort_by(|a, b| a.device_id.cmp(&b.device_id));
     if claimed_members != actual_members {
         return Err(RosterError::InvalidMergeProof(
-            "importedMembers does not match compile_roster(loserRosterProof).members".into(),
+            "importedMembers does not match compiled loser active members".into(),
         ));
     }
 
-    // Verify importedRevokedIds is a superset of loser_compiled.revoked
     let claimed_revoked: HashSet<&str> =
         ms.imported_revoked_ids.iter().map(String::as_str).collect();
-    for rev in &loser_compiled.revoked {
+    for rev in &loser_state.revoked {
         if !claimed_revoked.contains(rev.device_id.as_str()) {
             return Err(RosterError::InvalidMergeProof(format!(
                 "importedRevokedIds omits revoked loser member {}",
@@ -1286,7 +1495,7 @@ fn verify_group_merge_op(
         }
     }
 
-    Ok(Some(loser_compiled))
+    Ok(peer_compiled)
 }
 
 fn verify_checkpoint_op(
@@ -1294,6 +1503,7 @@ fn verify_checkpoint_op(
     cs: &CheckpointSpec,
     by_id: &BTreeMap<String, RosterEvent>,
     anc_map: &HashMap<String, HashSet<String>>,
+    tiebreak_map: &HashMap<String, String>,
     verified_merges: &HashMap<String, CompiledRoster>,
     pruned_checkpoint_root: Option<&str>,
 ) -> Result<(), RosterError> {
@@ -1302,22 +1512,37 @@ fn verify_checkpoint_op(
             "coveredHeadHashes cannot be empty".into(),
         ));
     }
-    let mut covered_subset = HashSet::new();
-    for hid in &cs.covered_head_hashes {
-        if !anc_map[&ev.event_id].contains(hid) {
-            return Err(RosterError::InvalidCheckpoint(format!(
-                "coveredHeadHash {hid} is not in Anc({})",
-                ev.event_id
-            )));
+    // Enforce exact sorted_unique(coveredHeadHashes) == sorted_unique(ev.parent_event_ids) (M1A-CG-02)
+    let mut sorted_covered = cs.covered_head_hashes.clone();
+    sorted_covered.sort();
+    sorted_covered.dedup();
+    if sorted_covered.len() != cs.covered_head_hashes.len() {
+        return Err(RosterError::InvalidCheckpoint(
+            "coveredHeadHashes contains duplicate entries".into(),
+        ));
+    }
+    if sorted_covered != ev.parent_event_ids {
+        return Err(RosterError::InvalidCheckpoint(
+            "coveredHeadHashes must exactly equal parentEventIds".into(),
+        ));
+    }
+    // Enforce parents form an antichain (maximal frontier of Anc(ev), no redundant ancestor)
+    for (idx, p1) in sorted_covered.iter().enumerate() {
+        for (jdx, p2) in sorted_covered.iter().enumerate() {
+            if idx != jdx && anc_map[p2].contains(p1) {
+                return Err(RosterError::InvalidCheckpoint(format!(
+                    "coveredHeadHash {p1} is an ancestor of {p2}; not a maximal frontier"
+                )));
+            }
         }
-        covered_subset.insert(hid.clone());
-        covered_subset.extend(anc_map[hid].iter().cloned());
     }
 
+    let covered_subset = &anc_map[&ev.event_id];
     let pre_state = compile_validated_subset(
-        &covered_subset,
+        covered_subset,
         by_id,
         anc_map,
+        tiebreak_map,
         verified_merges,
         pruned_checkpoint_root,
     )?;
@@ -1325,6 +1550,18 @@ fn verify_checkpoint_op(
     if pre_state.compile_status != CompileStatus::Converged {
         return Err(RosterError::InvalidCheckpoint(
             "cannot checkpoint an unresolved conflict state".into(),
+        ));
+    }
+    if pre_state.head_hashes != sorted_covered {
+        return Err(RosterError::InvalidCheckpoint(
+            "coveredHeadHashes does not match exact maximal frontier of Anc(ev)".into(),
+        ));
+    }
+    if cs.active_key_epoch != pre_state.active_key_epoch
+        || cs.active_key_event_id != pre_state.active_key_event_id
+    {
+        return Err(RosterError::InvalidCheckpoint(
+            "checkpoint activeKeyEpoch/activeKeyEventId does not match pre-checkpoint state".into(),
         ));
     }
 
@@ -1376,10 +1613,100 @@ fn verify_pruned_checkpoint_root(
         RosterOp::Checkpoint { checkpoint_spec } => checkpoint_spec,
         _ => return Err(RosterError::MissingGenesisOrAnchor),
     };
-    let anchor_map: HashMap<&str, &[u8; 32]> = anchors
-        .iter()
-        .map(|a| (a.device_id.as_str(), &a.sign_public_key))
-        .collect();
+    if cs.covered_head_hashes.is_empty() {
+        return Err(RosterError::InvalidCheckpoint(
+            "pruned checkpoint coveredHeadHashes cannot be empty".into(),
+        ));
+    }
+    let mut sorted_covered = cs.covered_head_hashes.clone();
+    sorted_covered.sort();
+    sorted_covered.dedup();
+    if sorted_covered.len() != cs.covered_head_hashes.len() || sorted_covered != ev.parent_event_ids
+    {
+        return Err(RosterError::InvalidCheckpoint(
+            "pruned checkpoint coveredHeadHashes must be unique and match parentEventIds".into(),
+        ));
+    }
+    if cs.snapshot_active_members.is_empty() {
+        return Err(RosterError::InvalidCheckpoint(
+            "pruned checkpoint snapshotActiveMembers cannot be empty".into(),
+        ));
+    }
+    if cs.active_key_epoch == 0
+        || cs.active_key_epoch == u64::MAX
+        || cs.active_key_event_id.is_empty()
+    {
+        return Err(RosterError::InvalidCheckpoint(
+            "pruned checkpoint has invalid activeKeyEpoch or empty activeKeyEventId".into(),
+        ));
+    }
+
+    // Self-check every active member identity, uniqueness, and zero intersection with revokedIds (M1A-CG-02)
+    let mut active_ids: HashSet<&str> = HashSet::with_capacity(cs.snapshot_active_members.len());
+    for m in &cs.snapshot_active_members {
+        if !active_ids.insert(m.device_id.as_str()) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "pruned checkpoint contains duplicate active member {}",
+                m.device_id
+            )));
+        }
+        if !verify_device_id(&m.device_id, &m.sign_public_key) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "pruned checkpoint member {} fails self-certifying deviceId verification",
+                m.device_id
+            )));
+        }
+        if is_low_order_x25519_public_key(&m.kx_public_key) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "pruned checkpoint member {} has low-order kxPublicKey",
+                m.device_id
+            )));
+        }
+    }
+    let mut revoked_ids: HashSet<&str> = HashSet::with_capacity(cs.snapshot_revoked_ids.len());
+    for rid in &cs.snapshot_revoked_ids {
+        if rid.is_empty() {
+            return Err(RosterError::InvalidCheckpoint(
+                "pruned checkpoint contains empty revoked deviceId".into(),
+            ));
+        }
+        if !revoked_ids.insert(rid.as_str()) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "pruned checkpoint contains duplicate revoked deviceId {rid}"
+            )));
+        }
+        if active_ids.contains(rid.as_str()) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "pruned checkpoint violates active ∩ revoked == ∅ for {rid}"
+            )));
+        }
+    }
+
+    // Recompute and verify compiledStateHash (M1A-CG-02)
+    let recomputed_hash = compute_compiled_state_hash(
+        &ev.group_id,
+        cs.active_key_epoch,
+        &cs.active_key_event_id,
+        &sorted_covered,
+        &cs.snapshot_active_members,
+        &cs.snapshot_revoked_ids,
+    )?;
+    if recomputed_hash != cs.compiled_state_hash {
+        return Err(RosterError::InvalidCheckpoint(
+            "pruned checkpoint compiledStateHash mismatch".into(),
+        ));
+    }
+
+    let mut anchor_map: HashMap<&str, &[u8; 32]> = HashMap::with_capacity(anchors.len());
+    for a in anchors {
+        if !verify_device_id(&a.device_id, &a.sign_public_key) {
+            return Err(RosterError::InvalidCheckpoint(format!(
+                "trusted anchor {} fails self-certifying deviceId verification",
+                a.device_id
+            )));
+        }
+        anchor_map.insert(a.device_id.as_str(), &a.sign_public_key);
+    }
     let actor_pub = anchor_map.get(ev.actor_device_id.as_str()).ok_or_else(|| {
         RosterError::UnauthorizedActor {
             event_id: ev.event_id.clone(),
@@ -1400,6 +1727,8 @@ fn verify_checkpoint_quorum_signatures(
         &ev.group_id,
         ev.height,
         &cs.compiled_state_hash,
+        cs.active_key_epoch,
+        &cs.active_key_event_id,
         &cs.covered_head_hashes,
         &cs.snapshot_active_members,
         &cs.snapshot_revoked_ids,
@@ -1452,6 +1781,7 @@ fn verify_checkpoint_quorum_signatures(
 #[derive(Debug, Clone)]
 struct RevokeAction {
     event_id: String,
+    tiebreak_id: String,
     actor: String,
     target: String,
     reason: RevokeReason,
@@ -1462,11 +1792,17 @@ fn compile_validated_subset(
     subset: &HashSet<String>,
     by_id: &BTreeMap<String, RosterEvent>,
     anc_map: &HashMap<String, HashSet<String>>,
+    tiebreak_map: &HashMap<String, String>,
     verified_merges: &HashMap<String, CompiledRoster>,
     pruned_checkpoint_root: Option<&str>,
 ) -> Result<CompiledRoster, RosterError> {
     let mut sub_topo: Vec<&RosterEvent> = subset.iter().map(|id| &by_id[id]).collect();
-    sub_topo.sort_by(|a, b| a.height.cmp(&b.height).then_with(|| a.event_id.cmp(&b.event_id)));
+    sub_topo.sort_by(|a, b| {
+        a.height
+            .cmp(&b.height)
+            .then_with(|| tiebreak_map[&a.event_id].cmp(&tiebreak_map[&b.event_id]))
+            .then_with(|| a.event_id.cmp(&b.event_id))
+    });
 
     let group_id = sub_topo[0].group_id.clone();
     let mut group_name = String::new();
@@ -1484,6 +1820,7 @@ fn compile_validated_subset(
             RosterOp::RevokeMember { revoke_spec, .. } => {
                 revoke_actions.push(RevokeAction {
                     event_id: ev.event_id.clone(),
+                    tiebreak_id: tiebreak_map[&ev.event_id].clone(),
                     actor: ev.actor_device_id.clone(),
                     target: revoke_spec.target_device_id.clone(),
                     reason: revoke_spec.reason,
@@ -1493,6 +1830,7 @@ fn compile_validated_subset(
             RosterOp::ReplaceMember { revoke_spec, .. } => {
                 revoke_actions.push(RevokeAction {
                     event_id: ev.event_id.clone(),
+                    tiebreak_id: tiebreak_map[&ev.event_id].clone(),
                     actor: ev.actor_device_id.clone(),
                     target: revoke_spec.target_device_id.clone(),
                     reason: revoke_spec.reason,
@@ -1579,7 +1917,8 @@ fn compile_validated_subset(
     let mut conflict_common_anc: Option<HashSet<String>> = None;
 
     if !unresolved.is_empty() {
-        // Find canonical mutual concurrent pair (r_a, r_b) where r_a.actor == r_b.target && r_b.actor == r_a.target
+        // Find canonical mutual concurrent pair (r_a, r_b) ordered strictly by timestamp-free
+        // consensus_tiebreak_id so displayTimestampMs can never flip conflict ordering (M1A-CG-04).
         let mut pairs: Vec<(&RevokeAction, &RevokeAction)> = Vec::new();
         for i in 0..unresolved.len() {
             for j in (i + 1)..unresolved.len() {
@@ -1589,7 +1928,7 @@ fn compile_validated_subset(
                 let is_concurrent = !anc_map[&a.event_id].contains(&b.event_id)
                     && !anc_map[&b.event_id].contains(&a.event_id);
                 if is_mutual && is_concurrent {
-                    if a.event_id <= b.event_id {
+                    if (&a.tiebreak_id, &a.event_id) <= (&b.tiebreak_id, &b.event_id) {
                         pairs.push((a, b));
                     } else {
                         pairs.push((b, a));
@@ -1598,9 +1937,12 @@ fn compile_validated_subset(
             }
         }
         pairs.sort_by(|x, y| {
-            x.0.event_id
-                .cmp(&y.0.event_id)
-                .then_with(|| x.1.event_id.cmp(&y.1.event_id))
+            (&x.0.tiebreak_id, &x.0.event_id, &x.1.tiebreak_id, &x.1.event_id).cmp(&(
+                &y.0.tiebreak_id,
+                &y.0.event_id,
+                &y.1.tiebreak_id,
+                &y.1.event_id,
+            ))
         });
 
         if let Some((ra, rb)) = pairs.first() {
@@ -1693,10 +2035,15 @@ fn compile_validated_subset(
     let mut pruned_key_event_ids: Vec<String> = Vec::new();
 
     // Seed from pruned checkpoint root if present
+    let mut pruned_root_key_state: Option<(u64, String)> = None;
     if let Some(root_id) = pruned_checkpoint_root {
         if subset.contains(root_id) {
             if let RosterOp::Checkpoint { checkpoint_spec } = &by_id[root_id].op {
                 latest_checkpoint_id = Some(root_id.to_string());
+                pruned_root_key_state = Some((
+                    checkpoint_spec.active_key_epoch,
+                    checkpoint_spec.active_key_event_id.clone(),
+                ));
                 for m in &checkpoint_spec.snapshot_active_members {
                     members_map.insert(m.device_id.clone(), m.clone());
                 }
@@ -1719,7 +2066,11 @@ fn compile_validated_subset(
     // Apply all definitely valid revocations first so tombstones are permanent
     for (target, rlist) in &valid_revokes_of {
         let mut sorted_r = rlist.clone();
-        sorted_r.sort_by(|a, b| a.event_id.cmp(&b.event_id));
+        sorted_r.sort_by(|a, b| {
+            a.tiebreak_id
+                .cmp(&b.tiebreak_id)
+                .then_with(|| a.event_id.cmp(&b.event_id))
+        });
         let first = &sorted_r[0];
         revoked_map.insert(
             target.clone(),
@@ -1745,6 +2096,7 @@ fn compile_validated_subset(
                 valid_key_rotations.push(ValidKeyRotationRef {
                     key_epoch: kr.new_key_epoch,
                     key_event_id: ev.event_id.clone(),
+                    consensus_tiebreak_id: tiebreak_map[&ev.event_id].clone(),
                     actor_device_id: ev.actor_device_id.clone(),
                     height: ev.height,
                     parent_event_ids: ev.parent_event_ids.clone(),
@@ -1895,10 +2247,12 @@ fn compile_validated_subset(
 
     let epoch = sub_topo.iter().map(|e| e.height).max().unwrap_or(0);
 
-    // Deterministic winning active key epoch: (newKeyEpoch DESC, eventId ASC)
+    // Deterministic winning active key epoch: (newKeyEpoch DESC, consensus_tiebreak_id ASC, eventId ASC).
+    // Strictly immune to displayTimestampMs grinding (M1A-CG-04)!
     valid_key_rotations.sort_by(|a, b| {
         b.key_epoch
             .cmp(&a.key_epoch)
+            .then_with(|| a.consensus_tiebreak_id.cmp(&b.consensus_tiebreak_id))
             .then_with(|| a.key_event_id.cmp(&b.key_event_id))
     });
     pruned_key_event_ids.sort();
@@ -1909,6 +2263,8 @@ fn compile_validated_subset(
                 .keys()
                 .any(|dev_id| !winner.wrapped_gsk_by_device.contains_key(dev_id));
             (winner.key_epoch, winner.key_event_id.clone(), missing_any)
+        } else if let Some((cp_epoch, cp_key_event_id)) = pruned_root_key_state {
+            (cp_epoch, cp_key_event_id, false)
         } else {
             (0, String::new(), !members_map.is_empty())
         };
@@ -2315,6 +2671,8 @@ mod tests {
             gid,
             4,
             &pre.compiled_state_hash,
+            pre.active_key_epoch,
+            &pre.active_key_event_id,
             &pre.head_hashes,
             &pre.members,
             &[],
@@ -2335,6 +2693,8 @@ mod tests {
             RosterOp::Checkpoint {
                 checkpoint_spec: CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: vec![
                         CheckpointSignature {
@@ -2368,6 +2728,8 @@ mod tests {
             RosterOp::Checkpoint {
                 checkpoint_spec: CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: vec![
                         CheckpointSignature {
@@ -2401,6 +2763,8 @@ mod tests {
             RosterOp::Checkpoint {
                 checkpoint_spec: CheckpointSpec {
                     compiled_state_hash: pre.compiled_state_hash.clone(),
+                    active_key_epoch: pre.active_key_epoch,
+                    active_key_event_id: pre.active_key_event_id.clone(),
                     covered_head_hashes: pre.head_hashes.clone(),
                     quorum_signatures: vec![
                         CheckpointSignature {
@@ -2511,6 +2875,10 @@ mod tests {
         let mut proofs = HashMap::new();
         proofs.insert(proof_hash.clone(), loser_events);
 
+        let explicit_win = MergeWinnerSelection::ExplicitDualAdminChoice {
+            winner_group_id: gid_w.to_string(),
+        };
+
         // Attempt 1: omit l_revoked from importedRevokedIds -> MUST FAIL!
         let bad_pre = canonical_group_merge_preimage(
             gid_w,
@@ -2519,6 +2887,7 @@ mod tests {
             &loser_compiled.head_hashes,
             &loser_compiled.members,
             &[],
+            &explicit_win,
         )
         .unwrap();
         let bad_merge = build_and_sign_event(
@@ -2538,6 +2907,8 @@ mod tests {
                     co_signer_sign_pub: *l_admin.sign_public(),
                     co_signature: l_admin.sign(&bad_pre).to_vec(),
                     loser_roster_proof_hash: proof_hash.clone(),
+                    winner_roster_proof_hash: None,
+                    winner_selection: explicit_win.clone(),
                     imported_members: loser_compiled.members.clone(),
                     imported_revoked_ids: vec![], // omits revoked member!
                 },
@@ -2559,6 +2930,7 @@ mod tests {
             &loser_compiled.head_hashes,
             &loser_compiled.members,
             &imported_revoked,
+            &explicit_win,
         )
         .unwrap();
         let w_kr2 = make_key_rotation(
@@ -2587,6 +2959,8 @@ mod tests {
                     co_signer_sign_pub: *l_admin.sign_public(),
                     co_signature: l_admin.sign(&good_pre).to_vec(),
                     loser_roster_proof_hash: proof_hash,
+                    winner_roster_proof_hash: None,
+                    winner_selection: explicit_win,
                     imported_members: loser_compiled.members.clone(),
                     imported_revoked_ids: imported_revoked,
                 },
@@ -2598,5 +2972,559 @@ mod tests {
         assert_eq!(merged.members.len(), 2);
         assert!(merged.revoked.iter().any(|r| r.device_id == l_revoked.device_id()));
         assert!(!merged.needs_convergence_rotation);
+    }
+
+    #[test]
+    fn redirect_to_winner_requires_verified_winner_proof_admin_cosigner_and_winner_rule() {
+        let w_admin = DeviceIdentity::from_seeds([71; 32], [81; 32]);
+        let l_admin = DeviceIdentity::from_seeds([72; 32], [82; 32]);
+        let fake_signer = DeviceIdentity::from_seeds([73; 32], [83; 32]);
+        let gid_w = "npg_redirectwinner000000000000";
+        let gid_l = "npg_redirectloser0000000000000";
+
+        let w1 = build_and_sign_event(
+            gid_w,
+            1,
+            vec![],
+            w_admin.device_id(),
+            w_admin.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "Winner".into(),
+                creator_display_name: "W".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *w_admin.sign_public(),
+                creator_kx_pub: *w_admin.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid_w, 1, 1, &[], &w_admin, &[&w_admin], &[0x11; 32]),
+            },
+        )
+        .unwrap();
+
+        let l1 = build_and_sign_event(
+            gid_l,
+            1,
+            vec![],
+            l_admin.device_id(),
+            l_admin.sign_secret(),
+            100,
+            RosterOp::Genesis {
+                group_name: "Loser".into(),
+                creator_display_name: "L".into(),
+                creator_platform: "LINUX".into(),
+                creator_sign_pub: *l_admin.sign_public(),
+                creator_kx_pub: *l_admin.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid_l, 1, 1, &[], &l_admin, &[&l_admin], &[0x22; 32]),
+            },
+        )
+        .unwrap();
+
+        let winner_events = vec![w1.clone()];
+        let winner_compiled = compile_roster(&winner_events).unwrap();
+        let winner_proof_hash = compute_roster_proof_hash(&winner_events).unwrap();
+        let loser_compiled = compile_roster(std::slice::from_ref(&l1)).unwrap();
+        let loser_proof_hash = compute_roster_proof_hash(std::slice::from_ref(&l1)).unwrap();
+
+        let mut proofs = HashMap::new();
+        proofs.insert(winner_proof_hash.clone(), winner_events);
+
+        let explicit_win = MergeWinnerSelection::ExplicitDualAdminChoice {
+            winner_group_id: gid_w.to_string(),
+        };
+
+        // 1. Missing winnerRosterProofHash -> REJECTED (closes M1A-CG-01 P0!)
+        let pre = canonical_group_merge_preimage(
+            gid_w,
+            gid_l,
+            &winner_compiled.head_hashes,
+            std::slice::from_ref(&l1.event_id),
+            &loser_compiled.members,
+            &[],
+            &explicit_win,
+        )
+        .unwrap();
+        let bad_no_proof = build_and_sign_event(
+            gid_l,
+            2,
+            vec![l1.event_id.clone()],
+            l_admin.device_id(),
+            l_admin.sign_secret(),
+            200,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::RedirectToWinner,
+                    peer_group_id: gid_w.to_string(),
+                    peer_genesis_hash: w1.event_id.clone(),
+                    peer_head_hashes: winner_compiled.head_hashes.clone(),
+                    co_signer_device_id: fake_signer.device_id().to_string(),
+                    co_signer_sign_pub: *fake_signer.sign_public(),
+                    co_signature: fake_signer.sign(&pre).to_vec(),
+                    loser_roster_proof_hash: loser_proof_hash.clone(),
+                    winner_roster_proof_hash: None,
+                    winner_selection: explicit_win.clone(),
+                    imported_members: loser_compiled.members.clone(),
+                    imported_revoked_ids: vec![],
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            compile_roster_with_context(&[l1.clone(), bad_no_proof], &proofs, None),
+            Err(RosterError::InvalidMergeProof(_))
+        ));
+
+        // 2. Non-admin fake_signer co-signs even with real winner proof -> REJECTED!
+        let bad_non_admin = build_and_sign_event(
+            gid_l,
+            2,
+            vec![l1.event_id.clone()],
+            l_admin.device_id(),
+            l_admin.sign_secret(),
+            200,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::RedirectToWinner,
+                    peer_group_id: gid_w.to_string(),
+                    peer_genesis_hash: w1.event_id.clone(),
+                    peer_head_hashes: winner_compiled.head_hashes.clone(),
+                    co_signer_device_id: fake_signer.device_id().to_string(),
+                    co_signer_sign_pub: *fake_signer.sign_public(),
+                    co_signature: fake_signer.sign(&pre).to_vec(),
+                    loser_roster_proof_hash: loser_proof_hash.clone(),
+                    winner_roster_proof_hash: Some(winner_proof_hash.clone()),
+                    winner_selection: explicit_win.clone(),
+                    imported_members: loser_compiled.members.clone(),
+                    imported_revoked_ids: vec![],
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            compile_roster_with_context(&[l1.clone(), bad_non_admin], &proofs, None),
+            Err(RosterError::InvalidMergeProof(_))
+        ));
+
+        // 3. Valid REDIRECT_TO_WINNER with verified winner proof & active winner admin co-signer -> PASS!
+        let good_redirect = build_and_sign_event(
+            gid_l,
+            2,
+            vec![l1.event_id.clone()],
+            l_admin.device_id(),
+            l_admin.sign_secret(),
+            200,
+            RosterOp::GroupMerge {
+                merge_spec: MergeSpec {
+                    direction: MergeDirection::RedirectToWinner,
+                    peer_group_id: gid_w.to_string(),
+                    peer_genesis_hash: w1.event_id.clone(),
+                    peer_head_hashes: winner_compiled.head_hashes.clone(),
+                    co_signer_device_id: w_admin.device_id().to_string(),
+                    co_signer_sign_pub: *w_admin.sign_public(),
+                    co_signature: w_admin.sign(&pre).to_vec(),
+                    loser_roster_proof_hash: loser_proof_hash,
+                    winner_roster_proof_hash: Some(winner_proof_hash),
+                    winner_selection: explicit_win,
+                    imported_members: loser_compiled.members.clone(),
+                    imported_revoked_ids: vec![],
+                },
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        assert!(compile_roster_with_context(&[l1, good_redirect], &proofs, None).is_ok());
+    }
+
+    #[test]
+    fn checkpoint_blocks_partial_branch_omission_and_pruned_root_self_checks_snapshot() {
+        let a = DeviceIdentity::from_seeds([91; 32], [101; 32]);
+        let b = DeviceIdentity::from_seeds([92; 32], [102; 32]);
+        let c = DeviceIdentity::from_seeds([93; 32], [103; 32]);
+        let gid = "npg_cpfrontiercheck00000000000";
+
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            a.device_id(),
+            a.sign_secret(),
+            10,
+            RosterOp::Genesis {
+                group_name: "CP2".into(),
+                creator_display_name: "A".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *a.sign_public(),
+                creator_kx_pub: *a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid, 1, 1, &[], &a, &[&a], &[1; 32]),
+            },
+        )
+        .unwrap();
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            20,
+            RosterOp::AddMember {
+                join_intent: make_signed_join_intent(gid, &a, &b, MemberRole::Admin, vec![e1.event_id.clone()], "B"),
+                computed_machine_hint: None,
+                key_rotation: Some(make_key_rotation(gid, 2, 2, std::slice::from_ref(&e1.event_id), &a, &[&a, &b], &[2; 32])),
+            },
+        )
+        .unwrap();
+        let e3 = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            30,
+            RosterOp::AddMember {
+                join_intent: make_signed_join_intent(gid, &a, &c, MemberRole::Member, vec![e2.event_id.clone()], "C"),
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+
+        // Two concurrent branches from e3: branch1 rotates key; branch2 revokes C
+        let br1 = build_and_sign_event(
+            gid,
+            4,
+            vec![e3.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            40,
+            RosterOp::RotateKey {
+                key_rotation: make_key_rotation(gid, 3, 4, std::slice::from_ref(&e3.event_id), &a, &[&a, &b, &c], &[3; 32]),
+            },
+        )
+        .unwrap();
+        let br2_revoke_c = build_and_sign_event(
+            gid,
+            4,
+            vec![e3.event_id.clone()],
+            b.device_id(),
+            b.sign_secret(),
+            41,
+            RosterOp::RevokeMember {
+                revoke_spec: RevokeSpec {
+                    target_device_id: c.device_id().to_string(),
+                    reason: RevokeReason::Compromised,
+                    replacement_device_id: None,
+                },
+                key_rotation: make_key_rotation(gid, 4, 4, std::slice::from_ref(&e3.event_id), &b, &[&a, &b], &[4; 32]),
+            },
+        )
+        .unwrap();
+
+        // Attempt partial checkpoint whose parent_event_ids includes BOTH branches,
+        // but covered_head_hashes omits br2_revoke_c -> MUST FAIL (M1A-CG-02)!
+        let pre_br1 = compile_roster(&[e1.clone(), e2.clone(), e3.clone(), br1.clone()]).unwrap();
+        let bad_preimage = canonical_checkpoint_preimage(
+            gid,
+            5,
+            &pre_br1.compiled_state_hash,
+            pre_br1.active_key_epoch,
+            &pre_br1.active_key_event_id,
+            std::slice::from_ref(&br1.event_id),
+            &pre_br1.members,
+            &[],
+        )
+        .unwrap();
+        let bad_partial_cp = build_and_sign_event(
+            gid,
+            5,
+            vec![br1.event_id.clone(), br2_revoke_c.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            50,
+            RosterOp::Checkpoint {
+                checkpoint_spec: CheckpointSpec {
+                    compiled_state_hash: pre_br1.compiled_state_hash.clone(),
+                    active_key_epoch: pre_br1.active_key_epoch,
+                    active_key_event_id: pre_br1.active_key_event_id.clone(),
+                    covered_head_hashes: vec![br1.event_id.clone()], // omits br2_revoke_c!
+                    quorum_signatures: vec![
+                        CheckpointSignature {
+                            signer_device_id: a.device_id().to_string(),
+                            signature: a.sign(&bad_preimage).to_vec(),
+                        },
+                        CheckpointSignature {
+                            signer_device_id: b.device_id().to_string(),
+                            signature: b.sign(&bad_preimage).to_vec(),
+                        },
+                    ],
+                    snapshot_active_members: pre_br1.members.clone(),
+                    snapshot_revoked_ids: vec![],
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            compile_roster(&[e1.clone(), e2.clone(), e3.clone(), br1.clone(), br2_revoke_c.clone(), bad_partial_cp]),
+            Err(RosterError::InvalidCheckpoint(_))
+        ));
+
+        // Pruned checkpoint root self-check: forged active ∩ revoked != ∅ -> REJECTED!
+        let anchors = vec![
+            TrustedAnchorAdmin {
+                device_id: a.device_id().to_string(),
+                sign_public_key: *a.sign_public(),
+            },
+            TrustedAnchorAdmin {
+                device_id: b.device_id().to_string(),
+                sign_public_key: *b.sign_public(),
+            },
+        ];
+        let mut forged_revoked = vec![c.device_id().to_string()];
+        forged_revoked.sort();
+        let forged_hash = compute_compiled_state_hash(
+            gid,
+            3,
+            &br1.event_id,
+            std::slice::from_ref(&br1.event_id),
+            &pre_br1.members, // still contains C!
+            &forged_revoked,  // also lists C as revoked!
+        )
+        .unwrap();
+        let fp = canonical_checkpoint_preimage(
+            gid,
+            5,
+            &forged_hash,
+            3,
+            &br1.event_id,
+            std::slice::from_ref(&br1.event_id),
+            &pre_br1.members,
+            &forged_revoked,
+        )
+        .unwrap();
+        let forged_pruned = build_and_sign_event(
+            gid,
+            5,
+            vec![br1.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            50,
+            RosterOp::Checkpoint {
+                checkpoint_spec: CheckpointSpec {
+                    compiled_state_hash: forged_hash,
+                    active_key_epoch: 3,
+                    active_key_event_id: br1.event_id.clone(),
+                    covered_head_hashes: vec![br1.event_id.clone()],
+                    quorum_signatures: vec![
+                        CheckpointSignature {
+                            signer_device_id: a.device_id().to_string(),
+                            signature: a.sign(&fp).to_vec(),
+                        },
+                        CheckpointSignature {
+                            signer_device_id: b.device_id().to_string(),
+                            signature: b.sign(&fp).to_vec(),
+                        },
+                    ],
+                    snapshot_active_members: pre_br1.members,
+                    snapshot_revoked_ids: forged_revoked,
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            compile_roster_with_context(&[forged_pruned], &HashMap::new(), Some(&anchors)),
+            Err(RosterError::InvalidCheckpoint(_))
+        ));
+    }
+
+    #[test]
+    fn key_rotation_validation_rejects_empty_revoked_unknown_low_order_bad_len_and_max_epoch() {
+        let a = DeviceIdentity::from_seeds([111; 32], [121; 32]);
+        let b = DeviceIdentity::from_seeds([112; 32], [122; 32]);
+        let unknown = DeviceIdentity::from_seeds([113; 32], [123; 32]);
+        let gid = "npg_krvalidation00000000000000";
+
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            a.device_id(),
+            a.sign_secret(),
+            10,
+            RosterOp::Genesis {
+                group_name: "KR".into(),
+                creator_display_name: "A".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *a.sign_public(),
+                creator_kx_pub: *a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid, 1, 1, &[], &a, &[&a], &[1; 32]),
+            },
+        )
+        .unwrap();
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            20,
+            RosterOp::AddMember {
+                join_intent: make_signed_join_intent(gid, &a, &b, MemberRole::Member, vec![e1.event_id.clone()], "B"),
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        )
+        .unwrap();
+        let e3 = build_and_sign_event(
+            gid,
+            3,
+            vec![e2.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            30,
+            RosterOp::RevokeMember {
+                revoke_spec: RevokeSpec {
+                    target_device_id: b.device_id().to_string(),
+                    reason: RevokeReason::Compromised,
+                    replacement_device_id: None,
+                },
+                key_rotation: make_key_rotation(gid, 2, 3, std::slice::from_ref(&e2.event_id), &a, &[&a], &[2; 32]),
+            },
+        )
+        .unwrap();
+
+        let base = vec![e1, e2, e3.clone()];
+
+        // 1. Empty wrappedGskByDevice
+        let kr_empty = KeyRotationSpec {
+            wrap_version: 1,
+            new_key_epoch: 3,
+            wrapped_gsk_by_device: BTreeMap::new(),
+        };
+        let ev_empty = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_empty }).unwrap();
+        let mut v = base.clone();
+        v.push(ev_empty);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+
+        // 2. Includes historically revoked member B
+        let kr_rev = make_key_rotation(gid, 3, 4, std::slice::from_ref(&e3.event_id), &a, &[&a, &b], &[3; 32]);
+        let ev_rev = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_rev }).unwrap();
+        let mut v = base.clone();
+        v.push(ev_rev);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+
+        // 3. Includes unknown device
+        let kr_unk = make_key_rotation(gid, 3, 4, std::slice::from_ref(&e3.event_id), &a, &[&a, &unknown], &[3; 32]);
+        let ev_unk = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_unk }).unwrap();
+        let mut v = base.clone();
+        v.push(ev_unk);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+
+        // 4. Low-order all-zero ephemeral_kx_pub
+        let mut kr_low = make_key_rotation(gid, 3, 4, std::slice::from_ref(&e3.event_id), &a, &[&a], &[3; 32]);
+        kr_low.wrapped_gsk_by_device.get_mut(a.device_id()).unwrap().ephemeral_kx_pub = [0u8; 32];
+        let ev_low = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_low }).unwrap();
+        let mut v = base.clone();
+        v.push(ev_low);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+
+        // 5. Wrong ciphertext length (!= 48B)
+        let mut kr_len = make_key_rotation(gid, 3, 4, std::slice::from_ref(&e3.event_id), &a, &[&a], &[3; 32]);
+        kr_len.wrapped_gsk_by_device.get_mut(a.device_id()).unwrap().ciphertext.pop();
+        let ev_len = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_len }).unwrap();
+        let mut v = base.clone();
+        v.push(ev_len);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+
+        // 6. new_key_epoch == u64::MAX
+        let kr_max = make_key_rotation(gid, u64::MAX, 4, std::slice::from_ref(&e3.event_id), &a, &[&a], &[3; 32]);
+        let ev_max = build_and_sign_event(gid, 4, vec![e3.event_id.clone()], a.device_id(), a.sign_secret(), 40, RosterOp::RotateKey { key_rotation: kr_max }).unwrap();
+        let mut v = base;
+        v.push(ev_max);
+        assert!(matches!(compile_roster(&v), Err(RosterError::InvalidKeyRotation(_))));
+    }
+
+    #[test]
+    fn display_timestamp_grinding_never_changes_concurrent_rotate_key_winner() {
+        let a = DeviceIdentity::from_seeds([131; 32], [141; 32]);
+        let b = DeviceIdentity::from_seeds([132; 32], [142; 32]);
+        let gid = "npg_tsgrinding0000000000000000";
+
+        let e1 = build_and_sign_event(
+            gid,
+            1,
+            vec![],
+            a.device_id(),
+            a.sign_secret(),
+            10,
+            RosterOp::Genesis {
+                group_name: "TS".into(),
+                creator_display_name: "A".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *a.sign_public(),
+                creator_kx_pub: *a.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid, 1, 1, &[], &a, &[&a], &[1; 32]),
+            },
+        )
+        .unwrap();
+        let e2 = build_and_sign_event(
+            gid,
+            2,
+            vec![e1.event_id.clone()],
+            a.device_id(),
+            a.sign_secret(),
+            20,
+            RosterOp::AddMember {
+                join_intent: make_signed_join_intent(gid, &a, &b, MemberRole::Admin, vec![e1.event_id.clone()], "B"),
+                computed_machine_hint: None,
+                key_rotation: Some(make_key_rotation(gid, 2, 2, std::slice::from_ref(&e1.event_id), &a, &[&a, &b], &[2; 32])),
+            },
+        )
+        .unwrap();
+
+        // Fixed wrapped key rotations for A and B at concurrent epoch 3
+        let kr_a = make_key_rotation(gid, 3, 3, std::slice::from_ref(&e2.event_id), &a, &[&a, &b], &[3; 32]);
+        let kr_b = make_key_rotation(gid, 3, 3, std::slice::from_ref(&e2.event_id), &b, &[&a, &b], &[4; 32]);
+
+        let mut winning_actor: Option<String> = None;
+        for (ts_a, ts_b) in [(0u64, u64::MAX), (u64::MAX, 0), (1, 2), (999_999, 123), (42, 42)] {
+            let ev_a = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                a.device_id(),
+                a.sign_secret(),
+                ts_a,
+                RosterOp::RotateKey { key_rotation: kr_a.clone() },
+            )
+            .unwrap();
+            let ev_b = build_and_sign_event(
+                gid,
+                3,
+                vec![e2.event_id.clone()],
+                b.device_id(),
+                b.sign_secret(),
+                ts_b,
+                RosterOp::RotateKey { key_rotation: kr_b.clone() },
+            )
+            .unwrap();
+            let compiled = compile_roster(&[e1.clone(), e2.clone(), ev_a.clone(), ev_b.clone()]).unwrap();
+            let winner_actor = compiled
+                .valid_key_rotations
+                .first()
+                .unwrap()
+                .actor_device_id
+                .clone();
+            match &winning_actor {
+                None => winning_actor = Some(winner_actor),
+                Some(expected) => assert_eq!(
+                    &winner_actor, expected,
+                    "displayTimestampMs grinding must NEVER alter concurrent ROTATE_KEY winner"
+                ),
+            }
+        }
     }
 }

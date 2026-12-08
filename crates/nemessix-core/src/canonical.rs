@@ -8,6 +8,15 @@
 
 use sha2::{Digest, Sha256};
 
+/// Maximum allowed total canonical frame size (16 MiB).
+pub const MAX_CANONICAL_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum allowed number of fields in a single canonical frame.
+pub const MAX_CANONICAL_FIELDS: usize = 256;
+/// Maximum allowed number of items in a canonical string list.
+pub const MAX_CANONICAL_LIST_ITEMS: usize = 65_536;
+/// Maximum allowed cumulative byte size of a canonical string list (16 MiB).
+pub const MAX_CANONICAL_LIST_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CanonicalError {
     FieldOrderViolation { previous: u8, current: u8 },
@@ -18,6 +27,7 @@ pub enum CanonicalError {
     InvalidOptionTag(u8),
     TrailingBytes(usize),
     MissingField(u8),
+    LimitExceeded(&'static str),
 }
 
 impl std::fmt::Display for CanonicalError {
@@ -36,6 +46,7 @@ impl std::fmt::Display for CanonicalError {
             Self::InvalidOptionTag(t) => write!(f, "invalid canonical option tag: {t}"),
             Self::TrailingBytes(n) => write!(f, "unexpected {n} trailing bytes in canonical frame"),
             Self::MissingField(id) => write!(f, "missing required canonical field {id}"),
+            Self::LimitExceeded(msg) => write!(f, "canonical decode limit exceeded: {msg}"),
         }
     }
 }
@@ -216,6 +227,11 @@ pub struct CanonicalReader<'a> {
 impl<'a> CanonicalReader<'a> {
     /// Parse a canonical binary frame, verifying domain header and strictly ascending `fieldId`s.
     pub fn parse(input: &'a [u8], expected_domain: &str) -> Result<Self, CanonicalError> {
+        if input.len() > MAX_CANONICAL_FRAME_BYTES {
+            return Err(CanonicalError::LimitExceeded(
+                "frame exceeds MAX_CANONICAL_FRAME_BYTES",
+            ));
+        }
         if input.len() < 4 {
             return Err(CanonicalError::UnexpectedEof);
         }
@@ -237,6 +253,11 @@ impl<'a> CanonicalReader<'a> {
         let mut fields = Vec::new();
         let mut last_id: Option<u8> = None;
         while pos < input.len() {
+            if fields.len() >= MAX_CANONICAL_FIELDS {
+                return Err(CanonicalError::LimitExceeded(
+                    "field count exceeds MAX_CANONICAL_FIELDS",
+                ));
+            }
             if input.len().saturating_sub(pos) < 5 {
                 return Err(CanonicalError::UnexpectedEof);
             }
@@ -337,11 +358,25 @@ impl<'a> CanonicalReader<'a> {
 
     pub fn get_str_list(&self, field_id: u8) -> Result<Vec<String>, CanonicalError> {
         let b = self.get_bytes(field_id)?;
+        if b.len() > MAX_CANONICAL_LIST_TOTAL_BYTES {
+            return Err(CanonicalError::LimitExceeded(
+                "string list exceeds MAX_CANONICAL_LIST_TOTAL_BYTES",
+            ));
+        }
         if b.len() < 4 {
             return Err(CanonicalError::UnexpectedEof);
         }
         let count = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        if count > MAX_CANONICAL_LIST_ITEMS {
+            return Err(CanonicalError::LimitExceeded(
+                "string list item count exceeds MAX_CANONICAL_LIST_ITEMS",
+            ));
+        }
+        if count.saturating_mul(4) > b.len() - 4 {
+            return Err(CanonicalError::UnexpectedEof);
+        }
         let mut pos = 4usize;
+        let mut total_str_bytes = 0usize;
         let mut out = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
             if b.len().saturating_sub(pos) < 4 {
@@ -349,6 +384,12 @@ impl<'a> CanonicalReader<'a> {
             }
             let len = u32::from_be_bytes([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]]) as usize;
             pos += 4;
+            total_str_bytes = total_str_bytes.saturating_add(len);
+            if total_str_bytes > MAX_CANONICAL_LIST_TOTAL_BYTES {
+                return Err(CanonicalError::LimitExceeded(
+                    "string list cumulative bytes exceed MAX_CANONICAL_LIST_TOTAL_BYTES",
+                ));
+            }
             if b.len().saturating_sub(pos) < len {
                 return Err(CanonicalError::UnexpectedEof);
             }
@@ -437,5 +478,68 @@ mod tests {
         let mut w2 = CanonicalWriter::new("opt");
         w2.write_opt_str(1, Some("")).unwrap();
         assert_ne!(w1.finish(), w2.finish());
+    }
+
+    #[test]
+    fn canonical_reader_enforces_defensive_limits() {
+        // 1. Frame exceeding MAX_CANONICAL_FRAME_BYTES fails closed
+        let oversized_frame = vec![0u8; MAX_CANONICAL_FRAME_BYTES + 1];
+        assert!(matches!(
+            CanonicalReader::parse(&oversized_frame, "dom"),
+            Err(CanonicalError::LimitExceeded(_))
+        ));
+
+        // 2. Exactly MAX_CANONICAL_FIELDS (256: IDs 0..=255) succeeds; 257th field fails closed
+        let mut w = CanonicalWriter::new("dom");
+        for id in 0u8..=255 {
+            w.write_u8(id, id).unwrap();
+        }
+        let mut frame_256 = w.finish();
+        let r256 = CanonicalReader::parse(&frame_256, "dom").unwrap();
+        assert_eq!(r256.field_count(), MAX_CANONICAL_FIELDS);
+
+        // Append a 257th field header -> rejected by MAX_CANONICAL_FIELDS before order check
+        frame_256.push(255);
+        frame_256.extend_from_slice(&1u32.to_be_bytes());
+        frame_256.push(0xAA);
+        assert!(matches!(
+            CanonicalReader::parse(&frame_256, "dom"),
+            Err(CanonicalError::LimitExceeded(_))
+        ));
+
+        // 3. String list item count > MAX_CANONICAL_LIST_ITEMS rejected before allocation
+        for bad_count in [(MAX_CANONICAL_LIST_ITEMS as u32) + 1, u32::MAX] {
+            let mut wl = CanonicalWriter::new("list");
+            wl.write_bytes(1, &bad_count.to_be_bytes()).unwrap();
+            let raw = wl.finish();
+            let reader = CanonicalReader::parse(&raw, "list").unwrap();
+            assert!(matches!(
+                reader.get_str_list(1),
+                Err(CanonicalError::LimitExceeded(_))
+            ));
+        }
+
+        // 4. String list claiming item length > MAX_CANONICAL_LIST_TOTAL_BYTES rejected
+        let mut list_payload = Vec::new();
+        list_payload.extend_from_slice(&1u32.to_be_bytes());
+        list_payload.extend_from_slice(&((MAX_CANONICAL_LIST_TOTAL_BYTES as u32) + 1).to_be_bytes());
+        let mut w_big_item = CanonicalWriter::new("list");
+        w_big_item.write_bytes(1, &list_payload).unwrap();
+        let raw_big = w_big_item.finish();
+        let reader_big = CanonicalReader::parse(&raw_big, "list").unwrap();
+        assert!(matches!(
+            reader_big.get_str_list(1),
+            Err(CanonicalError::LimitExceeded(_))
+        ));
+
+        // 5. Truncated list claiming 1000 items in 4 bytes rejected as UnexpectedEof without allocating
+        let mut w_trunc = CanonicalWriter::new("list");
+        w_trunc.write_bytes(1, &1000u32.to_be_bytes()).unwrap();
+        let raw_trunc = w_trunc.finish();
+        let reader_trunc = CanonicalReader::parse(&raw_trunc, "list").unwrap();
+        assert_eq!(
+            reader_trunc.get_str_list(1).unwrap_err(),
+            CanonicalError::UnexpectedEof
+        );
     }
 }

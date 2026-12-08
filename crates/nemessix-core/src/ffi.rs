@@ -8,7 +8,9 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "text-core")]
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
+#[cfg(any(feature = "text-core", test))]
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::catch_unwind;
 
@@ -65,14 +67,16 @@ struct FfiEnvelope<T: Serialize> {
 }
 
 fn to_c_string(s: String) -> *mut c_char {
-    // Strip embedded NUL bytes defensively so CString::new never fails.
-    let clean = if s.as_bytes().contains(&0) {
-        s.replace('\0', "")
-    } else {
-        s
-    };
-    CString::new(clean)
-        .unwrap_or_else(|_| CString::new("{\"ok\":false,\"error\":\"ffi encoding error\"}").unwrap())
+    // Never silently strip embedded NUL bytes; fail closed with an explicit error envelope.
+    if s.as_bytes().contains(&0) {
+        return CString::new(r#"{"ok":false,"error":"ffi output contains embedded NUL byte"}"#)
+            .unwrap()
+            .into_raw();
+    }
+    CString::new(s)
+        .unwrap_or_else(|_| {
+            CString::new(r#"{"ok":false,"error":"ffi output contains embedded NUL byte"}"#).unwrap()
+        })
         .into_raw()
 }
 
@@ -98,6 +102,7 @@ fn json_err(msg: impl Into<String>) -> *mut c_char {
     }))
 }
 
+#[cfg(feature = "text-core")]
 unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
     if ptr.is_null() {
         return Err("null C string pointer".into());
@@ -106,6 +111,25 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
         .to_str()
         .map(str::to_string)
         .map_err(|e| format!("invalid UTF-8 input: {e}"))
+}
+
+#[cfg(any(feature = "sync-core", test))]
+unsafe fn read_bounded_c_bytes<'a>(
+    ptr: *const c_char,
+    max_bytes: usize,
+) -> Result<&'a [u8], String> {
+    if ptr.is_null() {
+        return Err("null C string pointer".into());
+    }
+    let base = ptr.cast::<u8>();
+    for len in 0..=max_bytes {
+        if *base.add(len) == 0 {
+            return Ok(std::slice::from_raw_parts(base, len));
+        }
+    }
+    Err(format!(
+        "FFI C string input exceeds safety cap: {max_bytes} bytes"
+    ))
 }
 
 #[cfg(feature = "text-core")]
@@ -778,39 +802,60 @@ mod sync_core_exports {
     use crate::net::routing::{classify_local_candidate, LocalRouteCandidate};
     use crate::sync::dedup::{OriginWatermark, OriginWatermarkStore};
     use std::collections::HashMap;
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
     const MAX_SYNC_FFI_JSON_BYTES: usize = 16 * 1024 * 1024;
 
-    fn read_bounded_c_str(ptr: *const c_char) -> Result<String, String> {
-        let s = unsafe { read_c_str(ptr)? };
-        if s.len() > MAX_SYNC_FFI_JSON_BYTES {
-            return Err(format!(
-                "sync FFI JSON input exceeds safety cap: {} bytes",
-                s.len()
-            ));
+    #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+    #[serde(transparent)]
+    struct SecretString(String);
+
+    impl SecretString {
+        fn as_str(&self) -> &str {
+            &self.0
         }
-        Ok(s)
     }
 
-    fn decode_b64_fixed<const N: usize>(b64_str: &str, field: &str) -> Result<[u8; N], String> {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(b64_str.trim())
-            .map_err(|e| format!("invalid base64 for {field}: {e}"))?;
-        let mut raw = Zeroizing::new(raw);
+    fn read_bounded_c_str(ptr: *const c_char) -> Result<String, String> {
+        let bytes = unsafe { read_bounded_c_bytes(ptr, MAX_SYNC_FFI_JSON_BYTES)? };
+        std::str::from_utf8(bytes)
+            .map(str::to_string)
+            .map_err(|e| format!("invalid UTF-8 input: {e}"))
+    }
+
+    fn read_bounded_c_str_zeroizing(ptr: *const c_char) -> Result<Zeroizing<String>, String> {
+        let bytes = unsafe { read_bounded_c_bytes(ptr, MAX_SYNC_FFI_JSON_BYTES)? };
+        std::str::from_utf8(bytes)
+            .map(|s| Zeroizing::new(s.to_string()))
+            .map_err(|e| format!("invalid UTF-8 input: {e}"))
+    }
+
+    fn decode_b64_fixed_zeroizing<const N: usize>(
+        b64_str: &str,
+        field: &str,
+    ) -> Result<Zeroizing<[u8; N]>, String> {
+        let raw = Zeroizing::new(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64_str.trim())
+                .map_err(|e| format!("invalid base64 for {field}: {e}"))?,
+        );
         if raw.len() != N {
             return Err(format!(
                 "invalid length for {field}: expected {N} bytes, got {}",
                 raw.len()
             ));
         }
-        let mut out = [0u8; N];
+        let mut out = Zeroizing::new([0u8; N]);
         out.copy_from_slice(&raw);
-        raw.zeroize();
         Ok(out)
     }
 
-    #[derive(Serialize)]
+    fn decode_b64_fixed<const N: usize>(b64_str: &str, field: &str) -> Result<[u8; N], String> {
+        let decoded = decode_b64_fixed_zeroizing::<N>(b64_str, field)?;
+        Ok(*decoded)
+    }
+
+    #[derive(Serialize, Zeroize, ZeroizeOnDrop)]
     #[serde(rename_all = "camelCase")]
     struct GeneratedIdentityResponse {
         device_id: String,
@@ -856,14 +901,14 @@ mod sync_core_exports {
         })
     }
 
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
     #[serde(rename_all = "camelCase")]
     struct MachineHintRequest {
         group_hint_key_b64: String,
         os_hardware_uuid_b64: String,
     }
 
-    /// Compute a 16-hex `machineHint` and immediately zeroize the decoded `osHardwareUuid` buffer.
+    /// Compute a 16-hex `machineHint` and immediately zeroize all secret input buffers.
     ///
     /// # Safety
     /// `req_json` must be null or a valid NUL-terminated UTF-8 C string.
@@ -872,34 +917,25 @@ mod sync_core_exports {
         req_json: *const c_char,
     ) -> *mut c_char {
         ffi_guard(|| {
-            let raw = match read_bounded_c_str(req_json) {
+            let raw = match read_bounded_c_str_zeroizing(req_json) {
                 Ok(s) => s,
                 Err(e) => return json_err(e),
             };
-            let mut req: MachineHintRequest = match serde_json::from_str(&raw) {
+            let req: MachineHintRequest = match serde_json::from_str(&raw) {
                 Ok(r) => r,
                 Err(e) => return json_err(format!("invalid machineHint request JSON: {e}")),
             };
-            let key = match decode_b64_fixed::<32>(&req.group_hint_key_b64, "groupHintKey") {
-                Ok(k) => Zeroizing::new(k),
-                Err(e) => {
-                    req.group_hint_key_b64.zeroize();
-                    req.os_hardware_uuid_b64.zeroize();
-                    return json_err(e);
-                }
-            };
-            let mut uuid_bytes = match base64::engine::general_purpose::STANDARD
+            let key: Zeroizing<[u8; 32]> =
+                match decode_b64_fixed_zeroizing::<32>(&req.group_hint_key_b64, "groupHintKey") {
+                    Ok(k) => k,
+                    Err(e) => return json_err(e),
+                };
+            let mut uuid_bytes: Zeroizing<Vec<u8>> = match base64::engine::general_purpose::STANDARD
                 .decode(req.os_hardware_uuid_b64.trim())
             {
-                Ok(b) => b,
-                Err(e) => {
-                    req.group_hint_key_b64.zeroize();
-                    req.os_hardware_uuid_b64.zeroize();
-                    return json_err(format!("invalid base64 for osHardwareUuid: {e}"));
-                }
+                Ok(b) => Zeroizing::new(b),
+                Err(e) => return json_err(format!("invalid base64 for osHardwareUuid: {e}")),
             };
-            req.group_hint_key_b64.zeroize();
-            req.os_hardware_uuid_b64.zeroize();
 
             let hint = compute_machine_hint(&key, &mut uuid_bytes);
             json_ok(hint)
@@ -913,13 +949,13 @@ mod sync_core_exports {
         group_id: String,
         inviter_device_id: String,
         inviter_sign_pub_b64: String,
-        inviter_sign_secret_b64: String,
+        inviter_sign_secret_b64: SecretString,
         inviter_name: String,
         endpoints: Vec<String>,
         relay_hint: Option<String>,
         join_mode: JoinMode,
         expires_at_ms: u64,
-        ephemeral_join_token_b64: Option<String>,
+        ephemeral_join_token_b64: Option<SecretString>,
     }
 
     /// Encode and Ed25519-sign a `npp4://v4/...` invite URI.
@@ -931,11 +967,11 @@ mod sync_core_exports {
         req_json: *const c_char,
     ) -> *mut c_char {
         ffi_guard(|| {
-            let raw = match read_bounded_c_str(req_json) {
+            let raw = match read_bounded_c_str_zeroizing(req_json) {
                 Ok(s) => s,
                 Err(e) => return json_err(e),
             };
-            let mut req: EncodeInviteRequest = match serde_json::from_str(&raw) {
+            let req: EncodeInviteRequest = match serde_json::from_str(&raw) {
                 Ok(r) => r,
                 Err(e) => return json_err(format!("invalid encodeInvite request JSON: {e}")),
             };
@@ -948,37 +984,30 @@ mod sync_core_exports {
                     Ok(v) => v,
                     Err(e) => return json_err(e),
                 };
-            let inviter_sign_secret = match decode_b64_fixed::<32>(
-                &req.inviter_sign_secret_b64,
+            let inviter_sign_secret: Zeroizing<[u8; 32]> = match decode_b64_fixed_zeroizing::<32>(
+                req.inviter_sign_secret_b64.as_str(),
                 "inviterSignSecret",
             ) {
-                Ok(v) => Zeroizing::new(v),
-                Err(e) => {
-                    req.inviter_sign_secret_b64.zeroize();
-                    return json_err(e);
-                }
+                Ok(v) => v,
+                Err(e) => return json_err(e),
             };
-            req.inviter_sign_secret_b64.zeroize();
 
-            let ephemeral_join_token = match req.ephemeral_join_token_b64.take() {
-                Some(mut tok_b64) => {
-                    let tok = match decode_b64_fixed::<16>(&tok_b64, "ephemeralJoinToken") {
-                        Ok(v) => v,
-                        Err(e) => {
-                            tok_b64.zeroize();
-                            return json_err(e);
-                        }
-                    };
-                    tok_b64.zeroize();
-                    Some(tok)
-                }
-                None => None,
-            };
+            let ephemeral_join_token: Option<Zeroizing<[u8; 16]>> =
+                match req.ephemeral_join_token_b64.as_ref() {
+                    Some(tok_b64) => match decode_b64_fixed_zeroizing::<16>(
+                        tok_b64.as_str(),
+                        "ephemeralJoinToken",
+                    ) {
+                        Ok(v) => Some(v),
+                        Err(e) => return json_err(e),
+                    },
+                    None => None,
+                };
             let token_commitment = ephemeral_join_token
                 .as_ref()
                 .map(|tok| compute_token_commitment(&session_id, tok));
 
-            let invite = SignedInvite {
+            let mut invite = SignedInvite {
                 version: 4,
                 session_id,
                 group_id: req.group_id,
@@ -991,9 +1020,13 @@ mod sync_core_exports {
                 token_commitment,
                 expires_at_ms: req.expires_at_ms,
                 inviter_signature: Vec::new(),
-                ephemeral_join_token,
+                ephemeral_join_token: ephemeral_join_token.as_deref().copied(),
             };
-            match encode_signed_invite(&invite, &inviter_sign_secret) {
+            let encoded = encode_signed_invite(&invite, &inviter_sign_secret);
+            if let Some(ref mut tok) = invite.ephemeral_join_token {
+                tok.zeroize();
+            }
+            match encoded {
                 Ok(uri) => json_ok(uri),
                 Err(e) => json_err(e.to_string()),
             }
@@ -1003,7 +1036,7 @@ mod sync_core_exports {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct DecodeInviteRequest {
-        uri: String,
+        uri: SecretString,
         now_ms: u64,
     }
 
@@ -1032,7 +1065,7 @@ mod sync_core_exports {
         req_json: *const c_char,
     ) -> *mut c_char {
         ffi_guard(|| {
-            let raw = match read_bounded_c_str(req_json) {
+            let raw = match read_bounded_c_str_zeroizing(req_json) {
                 Ok(s) => s,
                 Err(e) => return json_err(e),
             };
@@ -1040,9 +1073,13 @@ mod sync_core_exports {
                 Ok(r) => r,
                 Err(e) => return json_err(format!("invalid decodeInvite request JSON: {e}")),
             };
-            match decode_and_verify_invite(&req.uri, req.now_ms) {
-                Ok(inv) => {
+            match decode_and_verify_invite(req.uri.as_str(), req.now_ms) {
+                Ok(mut inv) => {
                     let b64 = base64::engine::general_purpose::STANDARD;
+                    let has_ephemeral_token = inv.ephemeral_join_token.is_some();
+                    if let Some(ref mut tok) = inv.ephemeral_join_token {
+                        tok.zeroize();
+                    }
                     json_ok(DecodedInviteResponse {
                         version: inv.version,
                         session_id_b64: b64.encode(inv.session_id),
@@ -1054,7 +1091,7 @@ mod sync_core_exports {
                         relay_hint: inv.relay_hint,
                         join_mode: inv.join_mode,
                         expires_at_ms: inv.expires_at_ms,
-                        has_ephemeral_token: inv.ephemeral_join_token.is_some(),
+                        has_ephemeral_token,
                     })
                 }
                 Err(e) => json_err(e.to_string()),
@@ -1071,7 +1108,7 @@ mod sync_core_exports {
         text_ptr: *const c_char,
     ) -> *mut c_char {
         ffi_guard(|| {
-            let text = match read_bounded_c_str(text_ptr) {
+            let text = match read_bounded_c_str_zeroizing(text_ptr) {
                 Ok(s) => s,
                 Err(e) => return json_err(e),
             };
@@ -1205,11 +1242,13 @@ mod sync_core_exports {
                     }
                     _ => [0u8; 32],
                 };
-                store.restore(
+                if let Err(e) = store.restore(
                     &req.group_id,
                     &req.origin_device_id,
                     OriginWatermark::from_high_seq_and_be_bytes(req.high_seq, bytes),
-                );
+                ) {
+                    return json_err(e.to_string());
+                }
             }
             let verdict =
                 store.check_and_advance(&req.group_id, &req.origin_device_id, req.origin_seq);
@@ -1229,3 +1268,201 @@ mod sync_core_exports {
 
 #[cfg(feature = "sync-core")]
 pub use sync_core_exports::*;
+
+#[cfg(test)]
+mod sync_ffi_tests {
+    use super::*;
+
+    unsafe fn take_ffi_string(ptr: *mut c_char) -> String {
+        assert!(!ptr.is_null(), "FFI returned null pointer");
+        let s = CStr::from_ptr(ptr)
+            .to_str()
+            .expect("FFI output must be valid UTF-8")
+            .to_string();
+        nemessix_core_free_string(ptr);
+        s
+    }
+
+    #[test]
+    fn to_c_string_rejects_embedded_nul_without_silently_stripping() {
+        let ptr = to_c_string("{\"ok\":true,\"data\":\"abc\0def\"}".to_string());
+        let out = unsafe { take_ffi_string(ptr) };
+        assert_eq!(
+            out,
+            r#"{"ok":false,"error":"ffi output contains embedded NUL byte"}"#
+        );
+    }
+
+    #[test]
+    fn read_bounded_c_bytes_rejects_null_and_oversized_unterminated_buffers() {
+        // Null pointer rejected cleanly.
+        let err = unsafe { read_bounded_c_bytes(std::ptr::null(), 16) }.unwrap_err();
+        assert!(err.contains("null"), "unexpected error: {err}");
+
+        // Exact boundary passes (4 payload bytes + 1 NUL at index 4).
+        let exact = b"abcd\0";
+        let ok = unsafe { read_bounded_c_bytes(exact.as_ptr().cast::<c_char>(), 4) }.unwrap();
+        assert_eq!(ok, b"abcd");
+
+        // Zero-length cap allows empty NUL-terminated string, rejects non-empty.
+        let empty = b"\0";
+        let ok_empty = unsafe { read_bounded_c_bytes(empty.as_ptr().cast::<c_char>(), 0) }.unwrap();
+        assert!(ok_empty.is_empty());
+        let non_empty = b"x\0";
+        let err_zero =
+            unsafe { read_bounded_c_bytes(non_empty.as_ptr().cast::<c_char>(), 0) }.unwrap_err();
+        assert!(err_zero.contains("exceeds safety cap: 0 bytes"));
+
+        // Unterminated / oversized buffer stops at max_bytes without reading past max_bytes or allocating.
+        let unterminated = [b'A'; 64];
+        let err_cap = unsafe { read_bounded_c_bytes(unterminated.as_ptr().cast::<c_char>(), 16) }
+            .unwrap_err();
+        assert!(
+            err_cap.contains("exceeds safety cap: 16 bytes"),
+            "unexpected error: {err_cap}"
+        );
+    }
+
+    #[cfg(feature = "sync-core")]
+    #[test]
+    fn sync_compute_machine_hint_rejects_invalid_and_passes_valid_roundtrip() {
+        use crate::crypto::identity::compute_machine_hint;
+
+        // Null pointer rejected cleanly.
+        let out_null = unsafe { take_ffi_string(nemessix_core_sync_compute_machine_hint(std::ptr::null())) };
+        let v_null: serde_json::Value = serde_json::from_str(&out_null).unwrap();
+        assert_eq!(v_null["ok"], false);
+
+        // Invalid JSON rejected cleanly.
+        let bad_json = CString::new("{not-json").unwrap();
+        let out_bad = unsafe { take_ffi_string(nemessix_core_sync_compute_machine_hint(bad_json.as_ptr())) };
+        let v_bad: serde_json::Value = serde_json::from_str(&out_bad).unwrap();
+        assert_eq!(v_bad["ok"], false);
+
+        // Wrong key length rejected cleanly.
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let bad_key_req = CString::new(
+            serde_json::json!({
+                "groupHintKeyB64": b64.encode([0x11u8; 16]),
+                "osHardwareUuidB64": b64.encode(b"hw-uuid-1234"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_key = unsafe { take_ffi_string(nemessix_core_sync_compute_machine_hint(bad_key_req.as_ptr())) };
+        let v_key: serde_json::Value = serde_json::from_str(&out_key).unwrap();
+        assert_eq!(v_key["ok"], false);
+
+        // Invalid base64 hardware UUID rejected cleanly.
+        let key = [0x42u8; 32];
+        let bad_uuid_req = CString::new(
+            serde_json::json!({
+                "groupHintKeyB64": b64.encode(key),
+                "osHardwareUuidB64": "!!!not-base64!!!",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_uuid = unsafe { take_ffi_string(nemessix_core_sync_compute_machine_hint(bad_uuid_req.as_ptr())) };
+        let v_uuid: serde_json::Value = serde_json::from_str(&out_uuid).unwrap();
+        assert_eq!(v_uuid["ok"], false);
+
+        // Valid roundtrip matches Rust `compute_machine_hint`.
+        let mut expected_uuid = b"550e8400-e29b-41d4-a716-446655440000".to_vec();
+        let expected_hint = compute_machine_hint(&key, &mut expected_uuid);
+        let valid_req = CString::new(
+            serde_json::json!({
+                "groupHintKeyB64": b64.encode(key),
+                "osHardwareUuidB64": b64.encode(b"550e8400-e29b-41d4-a716-446655440000"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_ok = unsafe { take_ffi_string(nemessix_core_sync_compute_machine_hint(valid_req.as_ptr())) };
+        let v_ok: serde_json::Value = serde_json::from_str(&out_ok).unwrap();
+        assert_eq!(v_ok["ok"], true);
+        assert_eq!(v_ok["data"].as_str(), Some(expected_hint.as_str()));
+    }
+
+    #[cfg(feature = "sync-core")]
+    #[test]
+    fn sync_encode_invite_rejects_invalid_and_passes_valid_roundtrip() {
+        use crate::crypto::identity::DeviceIdentity;
+
+        // Null pointer rejected cleanly.
+        let out_null = unsafe { take_ffi_string(nemessix_core_sync_encode_invite(std::ptr::null())) };
+        let v_null: serde_json::Value = serde_json::from_str(&out_null).unwrap();
+        assert_eq!(v_null["ok"], false);
+
+        // Invalid JSON rejected cleanly.
+        let bad_json = CString::new("{").unwrap();
+        let out_bad = unsafe { take_ffi_string(nemessix_core_sync_encode_invite(bad_json.as_ptr())) };
+        let v_bad: serde_json::Value = serde_json::from_str(&out_bad).unwrap();
+        assert_eq!(v_bad["ok"], false);
+
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let inviter = DeviceIdentity::generate();
+        let session_id = [0xAAu8; 16];
+        let token = [0x55u8; 16];
+
+        // Bad ephemeral token length rejected cleanly.
+        let bad_tok_req = CString::new(
+            serde_json::json!({
+                "sessionIdB64": b64.encode(session_id),
+                "groupId": "npg_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "inviterDeviceId": inviter.device_id(),
+                "inviterSignPubB64": b64.encode(inviter.sign_public()),
+                "inviterSignSecretB64": b64.encode(inviter.sign_secret()),
+                "inviterName": "MacBook",
+                "endpoints": ["192.168.1.10:19412"],
+                "relayHint": null,
+                "joinMode": "ONE_TIME_TOKEN_CONFIRM",
+                "expiresAtMs": 2_000_000_000_000u64,
+                "ephemeralJoinTokenB64": b64.encode([0x55u8; 8]),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_bad_tok = unsafe { take_ffi_string(nemessix_core_sync_encode_invite(bad_tok_req.as_ptr())) };
+        let v_bad_tok: serde_json::Value = serde_json::from_str(&out_bad_tok).unwrap();
+        assert_eq!(v_bad_tok["ok"], false);
+
+        // Valid ONE_TIME_TOKEN_CONFIRM encode -> decode_verify roundtrip.
+        let valid_req = CString::new(
+            serde_json::json!({
+                "sessionIdB64": b64.encode(session_id),
+                "groupId": "npg_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "inviterDeviceId": inviter.device_id(),
+                "inviterSignPubB64": b64.encode(inviter.sign_public()),
+                "inviterSignSecretB64": b64.encode(inviter.sign_secret()),
+                "inviterName": "MacBook",
+                "endpoints": ["192.168.1.10:19412"],
+                "relayHint": null,
+                "joinMode": "ONE_TIME_TOKEN_CONFIRM",
+                "expiresAtMs": 2_000_000_000_000u64,
+                "ephemeralJoinTokenB64": b64.encode(token),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_enc = unsafe { take_ffi_string(nemessix_core_sync_encode_invite(valid_req.as_ptr())) };
+        let v_enc: serde_json::Value = serde_json::from_str(&out_enc).unwrap();
+        assert_eq!(v_enc["ok"], true, "encode failed: {out_enc}");
+        let uri = v_enc["data"].as_str().expect("uri string");
+        assert!(uri.starts_with("npp4://v4/"));
+
+        let dec_req = CString::new(
+            serde_json::json!({
+                "uri": uri,
+                "nowMs": 1_900_000_000_000u64,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out_dec = unsafe { take_ffi_string(nemessix_core_sync_decode_verify_invite(dec_req.as_ptr())) };
+        let v_dec: serde_json::Value = serde_json::from_str(&out_dec).unwrap();
+        assert_eq!(v_dec["ok"], true, "decode failed: {out_dec}");
+        assert_eq!(v_dec["data"]["inviterDeviceId"], inviter.device_id());
+        assert_eq!(v_dec["data"]["hasEphemeralToken"], true);
+    }
+}

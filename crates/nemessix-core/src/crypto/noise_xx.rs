@@ -80,7 +80,7 @@ impl std::error::Error for NoiseError {}
 /// Nonce layout: 4 zero bytes followed by 64-bit little-endian `n`.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct NoiseCipherState {
-    key: Option<[u8; 32]>,
+    key: Option<Zeroizing<[u8; 32]>>,
     nonce: u64,
 }
 
@@ -101,18 +101,35 @@ impl NoiseCipherState {
         }
     }
 
-    pub fn with_key(key: [u8; 32]) -> Self {
+    pub fn with_key(mut key: [u8; 32]) -> Self {
+        let state = Self::from_key_ref(&key);
+        key.zeroize();
+        state
+    }
+
+    fn from_key_ref(key: &[u8; 32]) -> Self {
+        let mut dst = Zeroizing::new([0u8; 32]);
+        dst.copy_from_slice(key);
         Self {
-            key: Some(key),
+            key: Some(dst),
             nonce: 0,
         }
     }
 
-    pub fn initialize_key(&mut self, key: [u8; 32]) {
-        if let Some(ref mut prev) = self.key {
-            prev.zeroize();
+    pub fn initialize_key(&mut self, mut key: [u8; 32]) {
+        self.initialize_key_from_ref(&key);
+        key.zeroize();
+    }
+
+    fn initialize_key_from_ref(&mut self, key: &[u8; 32]) {
+        match self.key {
+            Some(ref mut prev) => prev.copy_from_slice(key),
+            None => {
+                let mut dst = Zeroizing::new([0u8; 32]);
+                dst.copy_from_slice(key);
+                self.key = Some(dst);
+            }
         }
-        self.key = Some(key);
         self.nonce = 0;
     }
 
@@ -139,7 +156,7 @@ impl NoiseCipherState {
             return Err(NoiseError::NonceExhausted);
         }
         let nonce_bytes = Self::build_noise_nonce(self.nonce);
-        let cipher = ChaCha20Poly1305::new(key.into());
+        let cipher = ChaCha20Poly1305::new((&**key).into());
         let ct = cipher
             .encrypt(
                 Nonce::from_slice(&nonce_bytes),
@@ -164,7 +181,7 @@ impl NoiseCipherState {
             return Err(NoiseError::DecryptionFailed);
         }
         let nonce_bytes = Self::build_noise_nonce(self.nonce);
-        let cipher = ChaCha20Poly1305::new(key.into());
+        let cipher = ChaCha20Poly1305::new((&**key).into());
         let pt = cipher
             .decrypt(
                 Nonce::from_slice(&nonce_bytes),
@@ -181,21 +198,27 @@ fn noise_hkdf2(chaining_key: &[u8; 32], ikm: &[u8]) -> (Zeroizing<[u8; 32]>, Zer
     let mut mac = <HmacSha256 as Mac>::new_from_slice(chaining_key)
         .expect("HMAC-SHA256 accepts 32-byte key");
     mac.update(ikm);
-    let temp_key_bytes: [u8; 32] = mac.finalize().into_bytes().into();
-    let temp_key = Zeroizing::new(temp_key_bytes);
+    let mut temp_key = Zeroizing::new([0u8; 32]);
+    let mut tag = mac.finalize().into_bytes();
+    temp_key.copy_from_slice(&tag);
+    tag.as_mut_slice().zeroize();
 
     let mut mac1 = <HmacSha256 as Mac>::new_from_slice(&*temp_key)
         .expect("HMAC-SHA256 accepts 32-byte key");
     mac1.update(&[0x01u8]);
-    let out1_bytes: [u8; 32] = mac1.finalize().into_bytes().into();
-    let out1 = Zeroizing::new(out1_bytes);
+    let mut out1 = Zeroizing::new([0u8; 32]);
+    let mut tag1 = mac1.finalize().into_bytes();
+    out1.copy_from_slice(&tag1);
+    tag1.as_mut_slice().zeroize();
 
     let mut mac2 = <HmacSha256 as Mac>::new_from_slice(&*temp_key)
         .expect("HMAC-SHA256 accepts 32-byte key");
     mac2.update(&*out1);
     mac2.update(&[0x02u8]);
-    let out2_bytes: [u8; 32] = mac2.finalize().into_bytes().into();
-    let out2 = Zeroizing::new(out2_bytes);
+    let mut out2 = Zeroizing::new([0u8; 32]);
+    let mut tag2 = mac2.finalize().into_bytes();
+    out2.copy_from_slice(&tag2);
+    tag2.as_mut_slice().zeroize();
 
     (out1, out2)
 }
@@ -204,7 +227,7 @@ fn noise_hkdf2(chaining_key: &[u8; 32], ikm: &[u8]) -> (Zeroizing<[u8; 32]>, Zer
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 struct SymmetricState {
     cipher: NoiseCipherState,
-    ck: [u8; 32],
+    ck: Zeroizing<[u8; 32]>,
     #[zeroize(skip)]
     h: [u8; 32],
 }
@@ -212,9 +235,11 @@ struct SymmetricState {
 impl SymmetricState {
     fn initialize(protocol_name: &[u8; 32]) -> Self {
         // Because protocol_name.len() == 32 == HASHLEN, h = protocol_name, ck = h.
+        let mut ck = Zeroizing::new([0u8; 32]);
+        ck.copy_from_slice(protocol_name);
         Self {
             cipher: NoiseCipherState::empty(),
-            ck: *protocol_name,
+            ck,
             h: *protocol_name,
         }
     }
@@ -229,7 +254,7 @@ impl SymmetricState {
     fn mix_key(&mut self, ikm: &[u8]) {
         let (ck_next, temp_k) = noise_hkdf2(&self.ck, ikm);
         self.ck.copy_from_slice(&*ck_next);
-        self.cipher.initialize_key(*temp_k);
+        self.cipher.initialize_key_from_ref(&temp_k);
     }
 
     fn encrypt_and_hash(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, NoiseError> {
@@ -246,7 +271,10 @@ impl SymmetricState {
 
     fn split(&self) -> (NoiseCipherState, NoiseCipherState) {
         let (k1, k2) = noise_hkdf2(&self.ck, &[]);
-        (NoiseCipherState::with_key(*k1), NoiseCipherState::with_key(*k2))
+        (
+            NoiseCipherState::from_key_ref(&k1),
+            NoiseCipherState::from_key_ref(&k2),
+        )
     }
 }
 
@@ -289,7 +317,7 @@ pub struct Msg3Output {
 /// Finalized output of a completed `Noise_XX_25519_ChaChaPoly_SHA256` handshake.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct NoiseHandshakeResult {
-    chaining_key: [u8; 32],
+    chaining_key: Zeroizing<[u8; 32]>,
     #[zeroize(skip)]
     handshake_hash: [u8; 32],
     #[zeroize(skip)]
@@ -338,10 +366,10 @@ impl NoiseHandshakeResult {
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct NoiseXxHandshake {
     symmetric: SymmetricState,
-    s_priv: [u8; 32],
+    s_priv: Zeroizing<[u8; 32]>,
     #[zeroize(skip)]
     s_pub: [u8; 32],
-    e_priv: Option<[u8; 32]>,
+    e_priv: Option<Zeroizing<[u8; 32]>>,
     #[zeroize(skip)]
     e_pub: Option<[u8; 32]>,
     #[zeroize(skip)]
@@ -354,13 +382,21 @@ pub struct NoiseXxHandshake {
 
 impl NoiseXxHandshake {
     /// Initialize a new Initiator state for `Noise_XX_25519_ChaChaPoly_SHA256`.
-    pub fn new_initiator(local_static_secret: [u8; 32], prologue: &[u8]) -> Self {
+    pub fn new_initiator(mut local_static_secret: [u8; 32], prologue: &[u8]) -> Self {
+        let hs = Self::new_initiator_from_ref(&local_static_secret, prologue);
+        local_static_secret.zeroize();
+        hs
+    }
+
+    fn new_initiator_from_ref(local_static_secret: &[u8; 32], prologue: &[u8]) -> Self {
         let mut symmetric = SymmetricState::initialize(NOISE_PROTOCOL_NAME);
         symmetric.mix_hash(prologue);
-        let s_pub = x25519_public_from_secret(&local_static_secret);
+        let s_pub = x25519_public_from_secret(local_static_secret);
+        let mut s_priv = Zeroizing::new([0u8; 32]);
+        s_priv.copy_from_slice(local_static_secret);
         Self {
             symmetric,
-            s_priv: local_static_secret,
+            s_priv,
             s_pub,
             e_priv: None,
             e_pub: None,
@@ -371,13 +407,21 @@ impl NoiseXxHandshake {
     }
 
     /// Initialize a new Responder state for `Noise_XX_25519_ChaChaPoly_SHA256`.
-    pub fn new_responder(local_static_secret: [u8; 32], prologue: &[u8]) -> Self {
+    pub fn new_responder(mut local_static_secret: [u8; 32], prologue: &[u8]) -> Self {
+        let hs = Self::new_responder_from_ref(&local_static_secret, prologue);
+        local_static_secret.zeroize();
+        hs
+    }
+
+    fn new_responder_from_ref(local_static_secret: &[u8; 32], prologue: &[u8]) -> Self {
         let mut symmetric = SymmetricState::initialize(NOISE_PROTOCOL_NAME);
         symmetric.mix_hash(prologue);
-        let s_pub = x25519_public_from_secret(&local_static_secret);
+        let s_pub = x25519_public_from_secret(local_static_secret);
+        let mut s_priv = Zeroizing::new([0u8; 32]);
+        s_priv.copy_from_slice(local_static_secret);
         Self {
             symmetric,
-            s_priv: local_static_secret,
+            s_priv,
             s_pub,
             e_priv: None,
             e_pub: None,
@@ -389,30 +433,41 @@ impl NoiseXxHandshake {
 
     /// Initialize an Initiator with a deterministic ephemeral secret (for test vectors).
     pub fn new_initiator_with_ephemeral(
-        local_static_secret: [u8; 32],
-        ephemeral_secret: [u8; 32],
+        mut local_static_secret: [u8; 32],
+        mut ephemeral_secret: [u8; 32],
         prologue: &[u8],
     ) -> Self {
-        let mut hs = Self::new_initiator(local_static_secret, prologue);
-        hs.set_ephemeral_for_test(ephemeral_secret);
+        let mut hs = Self::new_initiator_from_ref(&local_static_secret, prologue);
+        hs.set_ephemeral_for_test_ref(&ephemeral_secret);
+        local_static_secret.zeroize();
+        ephemeral_secret.zeroize();
         hs
     }
 
     /// Initialize a Responder with a deterministic ephemeral secret (for test vectors).
     pub fn new_responder_with_ephemeral(
-        local_static_secret: [u8; 32],
-        ephemeral_secret: [u8; 32],
+        mut local_static_secret: [u8; 32],
+        mut ephemeral_secret: [u8; 32],
         prologue: &[u8],
     ) -> Self {
-        let mut hs = Self::new_responder(local_static_secret, prologue);
-        hs.set_ephemeral_for_test(ephemeral_secret);
+        let mut hs = Self::new_responder_from_ref(&local_static_secret, prologue);
+        hs.set_ephemeral_for_test_ref(&ephemeral_secret);
+        local_static_secret.zeroize();
+        ephemeral_secret.zeroize();
         hs
     }
 
     /// Pre-configure a deterministic ephemeral keypair for test vectors.
-    pub fn set_ephemeral_for_test(&mut self, ephemeral_secret: [u8; 32]) {
-        let pub_key = x25519_public_from_secret(&ephemeral_secret);
-        self.e_priv = Some(ephemeral_secret);
+    pub fn set_ephemeral_for_test(&mut self, mut ephemeral_secret: [u8; 32]) {
+        self.set_ephemeral_for_test_ref(&ephemeral_secret);
+        ephemeral_secret.zeroize();
+    }
+
+    fn set_ephemeral_for_test_ref(&mut self, ephemeral_secret: &[u8; 32]) {
+        let pub_key = x25519_public_from_secret(ephemeral_secret);
+        let mut e_priv = Zeroizing::new([0u8; 32]);
+        e_priv.copy_from_slice(ephemeral_secret);
+        self.e_priv = Some(e_priv);
         self.e_pub = Some(pub_key);
     }
 
@@ -421,14 +476,14 @@ impl NoiseXxHandshake {
         &self.symmetric.h
     }
 
-    fn ensure_local_ephemeral(&mut self) -> ([u8; 32], [u8; 32]) {
-        if let (Some(priv_k), Some(pub_k)) = (self.e_priv, self.e_pub) {
-            return (priv_k, pub_k);
+    fn ensure_local_ephemeral(&mut self) -> (Zeroizing<[u8; 32]>, [u8; 32]) {
+        if let (Some(priv_k), Some(pub_k)) = (self.e_priv.as_ref(), self.e_pub) {
+            return (priv_k.clone(), pub_k);
         }
         let (priv_z, pub_k) = generate_x25519_keypair();
-        self.e_priv = Some(*priv_z);
+        self.e_priv = Some(priv_z.clone());
         self.e_pub = Some(pub_k);
-        (*priv_z, pub_k)
+        (priv_z, pub_k)
     }
 
     fn zeroize_ephemeral(&mut self) {
@@ -438,17 +493,24 @@ impl NoiseXxHandshake {
         self.e_priv = None;
     }
 
+    fn mark_failed(&mut self) {
+        self.zeroize_ephemeral();
+        self.symmetric.ck.zeroize();
+        self.symmetric.cipher.zeroize();
+        self.phase = HandshakePhase::Failed;
+    }
+
     /// Initiator Msg 1 (`-> e`, payload1).
     pub fn write_message_1(&mut self, payload1: &[u8]) -> Result<Vec<u8>, NoiseError> {
         if self.phase != HandshakePhase::InitSendMsg1 {
             return Err(NoiseError::InvalidState("expected InitSendMsg1"));
         }
-        let (_, e_pub) = self.ensure_local_ephemeral();
+        let (_e_priv, e_pub) = self.ensure_local_ephemeral();
         self.symmetric.mix_hash(&e_pub);
         let enc_payload = match self.symmetric.encrypt_and_hash(payload1) {
             Ok(ct) => ct,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -465,7 +527,7 @@ impl NoiseXxHandshake {
             return Err(NoiseError::InvalidState("expected RespRecvMsg1"));
         }
         if msg1.len() < 32 {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::MessageTooShort {
                 expected_min: 32,
                 actual: msg1.len(),
@@ -477,7 +539,7 @@ impl NoiseXxHandshake {
         let payload1 = match self.symmetric.decrypt_and_hash(&msg1[32..]) {
             Ok(pt) => pt,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -501,7 +563,7 @@ impl NoiseXxHandshake {
             return Err(NoiseError::InvalidState("expected RespSendMsg2"));
         }
         let Some(re) = self.re else {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::InvalidState("missing initiator ephemeral key"));
         };
         let (e_priv, e_pub) = self.ensure_local_ephemeral();
@@ -513,7 +575,7 @@ impl NoiseXxHandshake {
         let dh_ee = match x25519_dh(&e_priv, &re) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -523,7 +585,7 @@ impl NoiseXxHandshake {
         let enc_s = match self.symmetric.encrypt_and_hash(&self.s_pub) {
             Ok(ct) => ct,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -532,7 +594,7 @@ impl NoiseXxHandshake {
         let dh_es = match x25519_dh(&self.s_priv, &re) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -543,7 +605,7 @@ impl NoiseXxHandshake {
         let payload2 = match payload_builder(&h_pre2) {
             Ok(p) => p,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -551,7 +613,7 @@ impl NoiseXxHandshake {
         let enc_payload2 = match self.symmetric.encrypt_and_hash(&payload2) {
             Ok(ct) => ct,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -580,14 +642,14 @@ impl NoiseXxHandshake {
         }
         // Minimum: 32 (e) + 48 (encrypted s + tag) + 16 (empty payload tag) = 96 bytes
         if msg2.len() < 96 {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::MessageTooShort {
                 expected_min: 96,
                 actual: msg2.len(),
             });
         }
-        let Some(e_priv) = self.e_priv else {
-            self.phase = HandshakePhase::Failed;
+        let Some(e_priv) = self.e_priv.clone() else {
+            self.mark_failed();
             return Err(NoiseError::InvalidState("missing initiator ephemeral key"));
         };
 
@@ -600,7 +662,7 @@ impl NoiseXxHandshake {
         let dh_ee = match x25519_dh(&e_priv, &re) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -610,12 +672,12 @@ impl NoiseXxHandshake {
         let rs_vec = match self.symmetric.decrypt_and_hash(&msg2[32..80]) {
             Ok(pt) => pt,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
         if rs_vec.len() != 32 {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::DecryptionFailed);
         }
         let mut rs = [0u8; 32];
@@ -625,7 +687,7 @@ impl NoiseXxHandshake {
         let dh_es = match x25519_dh(&e_priv, &rs) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -636,7 +698,7 @@ impl NoiseXxHandshake {
         let payload = match self.symmetric.decrypt_and_hash(&msg2[80..]) {
             Ok(pt) => pt,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -667,7 +729,7 @@ impl NoiseXxHandshake {
             return Err(NoiseError::InvalidState("expected InitSendMsg3"));
         }
         let (Some(re), Some(rs)) = (self.re, self.rs) else {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::InvalidState("missing responder keys"));
         };
 
@@ -675,7 +737,7 @@ impl NoiseXxHandshake {
         let enc_s = match self.symmetric.encrypt_and_hash(&self.s_pub) {
             Ok(ct) => ct,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -684,7 +746,7 @@ impl NoiseXxHandshake {
         let dh_se = match x25519_dh(&self.s_priv, &re) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -695,7 +757,7 @@ impl NoiseXxHandshake {
         let payload3 = match payload_builder(&h_pre3) {
             Ok(p) => p,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -703,7 +765,7 @@ impl NoiseXxHandshake {
         let enc_payload3 = match self.symmetric.encrypt_and_hash(&payload3) {
             Ok(ct) => ct,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
@@ -714,7 +776,7 @@ impl NoiseXxHandshake {
 
         let (c1, c2) = self.symmetric.split();
         let result = NoiseHandshakeResult {
-            chaining_key: self.symmetric.ck,
+            chaining_key: self.symmetric.ck.clone(),
             handshake_hash: self.symmetric.h,
             remote_static: rs,
             tx_cipher: c1,
@@ -746,14 +808,14 @@ impl NoiseXxHandshake {
         }
         // Minimum: 48 (encrypted s + tag) + 16 (empty payload tag) = 64 bytes
         if msg3.len() < 64 {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::MessageTooShort {
                 expected_min: 64,
                 actual: msg3.len(),
             });
         }
-        let Some(e_priv) = self.e_priv else {
-            self.phase = HandshakePhase::Failed;
+        let Some(e_priv) = self.e_priv.clone() else {
+            self.mark_failed();
             return Err(NoiseError::InvalidState("missing responder ephemeral key"));
         };
 
@@ -761,12 +823,12 @@ impl NoiseXxHandshake {
         let rs_vec = match self.symmetric.decrypt_and_hash(&msg3[..48]) {
             Ok(pt) => pt,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
         if rs_vec.len() != 32 {
-            self.phase = HandshakePhase::Failed;
+            self.mark_failed();
             return Err(NoiseError::DecryptionFailed);
         }
         let mut rs = [0u8; 32];
@@ -776,7 +838,7 @@ impl NoiseXxHandshake {
         let dh_se = match x25519_dh(&e_priv, &rs) {
             Ok(ss) => ss,
             Err(_) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(NoiseError::LowOrderDhPoint);
             }
         };
@@ -787,14 +849,14 @@ impl NoiseXxHandshake {
         let payload = match self.symmetric.decrypt_and_hash(&msg3[48..]) {
             Ok(pt) => pt,
             Err(err) => {
-                self.phase = HandshakePhase::Failed;
+                self.mark_failed();
                 return Err(err);
             }
         };
 
         let (c1, c2) = self.symmetric.split();
         let result = NoiseHandshakeResult {
-            chaining_key: self.symmetric.ck,
+            chaining_key: self.symmetric.ck.clone(),
             handshake_hash: self.symmetric.h,
             remote_static: rs,
             tx_cipher: c2,
@@ -963,36 +1025,29 @@ pub fn derive_l1_session_keys(
 ) -> L1SessionKeys {
     let hk = Hkdf::<Sha256>::new(None, ck);
 
-    let mut ws_key_i2r = [0u8; 32];
-    hk.expand_multi_info(&[INFO_WS_I2R, h], &mut ws_key_i2r)
-        .expect("32-byte HKDF output");
-
-    let mut ws_key_r2i = [0u8; 32];
-    hk.expand_multi_info(&[INFO_WS_R2I, h], &mut ws_key_r2i)
-        .expect("32-byte HKDF output");
-
-    let mut http_master_key = [0u8; 32];
-    hk.expand_multi_info(&[INFO_HTTP_MASTER, h], &mut http_master_key)
-        .expect("32-byte HKDF output");
-
-    let mut http_mac_key = [0u8; 32];
-    hk.expand_multi_info(&[INFO_HTTP_MAC, h], &mut http_mac_key)
-        .expect("32-byte HKDF output");
-
-    let mut session_id = [0u8; 16];
-    hk.expand_multi_info(&[INFO_SESSION_ID, h], &mut session_id)
-        .expect("16-byte HKDF output");
-
-    L1SessionKeys {
-        ws_key_i2r,
-        ws_key_r2i,
-        http_master_key,
-        http_mac_key,
-        session_id,
+    let mut keys = L1SessionKeys {
+        ws_key_i2r: [0u8; 32],
+        ws_key_r2i: [0u8; 32],
+        http_master_key: [0u8; 32],
+        http_mac_key: [0u8; 32],
+        session_id: [0u8; 16],
         final_handshake_hash: *h,
         channel_generation,
         group_id: group_id.to_string(),
-    }
+    };
+
+    hk.expand_multi_info(&[INFO_WS_I2R, h], &mut keys.ws_key_i2r)
+        .expect("32-byte HKDF output");
+    hk.expand_multi_info(&[INFO_WS_R2I, h], &mut keys.ws_key_r2i)
+        .expect("32-byte HKDF output");
+    hk.expand_multi_info(&[INFO_HTTP_MASTER, h], &mut keys.http_master_key)
+        .expect("32-byte HKDF output");
+    hk.expand_multi_info(&[INFO_HTTP_MAC, h], &mut keys.http_mac_key)
+        .expect("32-byte HKDF output");
+    hk.expand_multi_info(&[INFO_SESSION_ID, h], &mut keys.session_id)
+        .expect("16-byte HKDF output");
+
+    keys
 }
 
 /// Public key material for an authorized group member returned by a roster lookup closure.
@@ -1033,7 +1088,7 @@ impl L1HandshakeInitiator {
     ) -> Self {
         let group_id = group_id.into();
         let prologue = build_l1_prologue(&group_id, channel_generation);
-        let handshake = NoiseXxHandshake::new_initiator(*local_identity.kx_secret(), &prologue);
+        let handshake = NoiseXxHandshake::new_initiator_from_ref(local_identity.kx_secret(), &prologue);
         Self {
             handshake,
             local_identity,
@@ -1047,7 +1102,7 @@ impl L1HandshakeInitiator {
 
     pub fn new_with_ephemeral(
         local_identity: DeviceIdentity,
-        ephemeral_secret: [u8; 32],
+        mut ephemeral_secret: [u8; 32],
         group_id: impl Into<String>,
         channel_generation: u64,
         active_key_epoch: u64,
@@ -1060,7 +1115,8 @@ impl L1HandshakeInitiator {
             active_key_epoch,
             head_hashes,
         );
-        init.handshake.set_ephemeral_for_test(ephemeral_secret);
+        init.handshake.set_ephemeral_for_test_ref(&ephemeral_secret);
+        ephemeral_secret.zeroize();
         init
     }
 
@@ -1165,7 +1221,7 @@ impl L1HandshakeResponder {
     ) -> Self {
         let group_id = group_id.into();
         let prologue = build_l1_prologue(&group_id, channel_generation);
-        let handshake = NoiseXxHandshake::new_responder(*local_identity.kx_secret(), &prologue);
+        let handshake = NoiseXxHandshake::new_responder_from_ref(local_identity.kx_secret(), &prologue);
         Self {
             handshake,
             local_identity,
@@ -1179,7 +1235,7 @@ impl L1HandshakeResponder {
 
     pub fn new_with_ephemeral(
         local_identity: DeviceIdentity,
-        ephemeral_secret: [u8; 32],
+        mut ephemeral_secret: [u8; 32],
         group_id: impl Into<String>,
         channel_generation: u64,
         active_key_epoch: u64,
@@ -1192,7 +1248,8 @@ impl L1HandshakeResponder {
             active_key_epoch,
             head_hashes,
         );
-        resp.handshake.set_ephemeral_for_test(ephemeral_secret);
+        resp.handshake.set_ephemeral_for_test_ref(&ephemeral_secret);
+        ephemeral_secret.zeroize();
         resp
     }
 

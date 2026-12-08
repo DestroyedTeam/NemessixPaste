@@ -416,7 +416,7 @@ jobs:
 
       - name: Prepare Dependency
         run: |
-          ./gradlew -q writeConveyorConfig -PappEnv=PRODUCTION
+          ./gradlew -q writeConveyorConfig -PappEnv=PRODUCTION -PrequireAllRustCoreTargets=true
           mv app/generated.conveyor.conf generated.conveyor.conf
           node ./.github/scripts/rewriteConveyorConf.js generated.conveyor.conf
           node ./.github/scripts/processJarFiles.js "tesseract-.*-macosx-arm64.jar" generated.conveyor.conf

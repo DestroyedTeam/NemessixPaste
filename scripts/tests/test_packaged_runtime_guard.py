@@ -305,6 +305,30 @@ class RustCoreBinaryGuardTest(unittest.TestCase):
             extracted_lib.write_bytes(make_macho64(0x0100000C))
             self.assertEqual("darwin-aarch64", guard.verify_rust_core_package(extracted_dir, "macos-arm64")["target"])
 
+    def test_verify_rust_core_package_directory_inspects_both_jar_and_flat_unpacked_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Valid darwin-aarch64 JAR entry alongside wrong-arch (darwin-x86-64) flat unpacked library
+            mixed_bad_dir = Path(directory) / "mixed-bad.app"
+            jar_path = mixed_bad_dir / "Contents/app/app-desktop-1.0.0.jar"
+            jar_path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(jar_path, "w") as zf:
+                zf.writestr("darwin-aarch64/libnemessix_core.dylib", make_macho64(0x0100000C))
+            wrong_flat_lib = mixed_bad_dir / "Contents/app/libnemessix_core.dylib"
+            wrong_flat_lib.write_bytes(make_macho64(0x01000007))
+            with self.assertRaisesRegex(ValueError, "architecture mismatch"):
+                guard.verify_rust_core_package(mixed_bad_dir, "darwin-aarch64")
+
+            # Valid darwin-aarch64 JAR entry alongside matching darwin-aarch64 flat unpacked library
+            mixed_ok_dir = Path(directory) / "mixed-ok.app"
+            ok_jar_path = mixed_ok_dir / "Contents/app/app-desktop-1.0.0.jar"
+            ok_jar_path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(ok_jar_path, "w") as zf:
+                zf.writestr("darwin-aarch64/libnemessix_core.dylib", make_macho64(0x0100000C))
+            ok_flat_lib = mixed_ok_dir / "Contents/app/libnemessix_core.dylib"
+            ok_flat_lib.write_bytes(make_macho64(0x0100000C))
+            result = guard.verify_rust_core_package(mixed_ok_dir, "darwin-aarch64")
+            self.assertEqual("darwin-aarch64", result["target"])
+
     def test_cli_rust_core_subcommand_staging_and_package(self):
         with tempfile.TemporaryDirectory() as directory:
             staging = Path(directory) / "staging"

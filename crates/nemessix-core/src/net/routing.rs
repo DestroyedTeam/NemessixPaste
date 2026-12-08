@@ -8,6 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
 
 /// Timeout (ms) for draining in-flight responses on an old primary channel slot.
 pub const DRAIN_TIMEOUT_MS: u64 = 2_000;
+/// Maximum number of concurrent draining slots retained across rapid channel promotions.
+pub const MAX_DRAINING_SLOTS: usize = 8;
 /// Minimum dwell time (ms) on the current primary channel before promoting to a higher tier
 /// (unless bypassed by an OS network-change event).
 pub const DWELL_HYSTERESIS_MS: u64 = 15_000;
@@ -181,6 +183,14 @@ pub fn is_valid_host_ipv4(ip: Ipv4Addr, prefix_len: u8) -> bool {
     ip_u32 != network && ip_u32 != broadcast
 }
 
+/// Validates whether an IPv6 address is a usable host IP with a valid `prefix_len` (`<= 128`).
+pub fn is_valid_host_ipv6(ip: Ipv6Addr, prefix_len: u8) -> bool {
+    if prefix_len > 128 || is_excluded_ipv6(ip) {
+        return false;
+    }
+    true
+}
+
 fn is_ipv4_cgnat(v4: Ipv4Addr) -> bool {
     let [a, b, _, _] = v4.octets();
     a == 100 && (b & 0xC0) == 64
@@ -272,6 +282,9 @@ pub fn classify_local_candidate(info: &LocalRouteCandidate) -> RouteTier {
             if is_excluded_ip(ip) {
                 return RouteTier::Excluded;
             }
+            if matches!(ip, IpAddr::V6(_)) && info.prefix_len > 128 {
+                return RouteTier::Excluded;
+            }
         }
         return RouteTier::Tier3;
     }
@@ -283,9 +296,16 @@ pub fn classify_local_candidate(info: &LocalRouteCandidate) -> RouteTier {
     if is_excluded_ip(ip) {
         return RouteTier::Excluded;
     }
-    if let IpAddr::V4(v4) = ip {
-        if !is_valid_host_ipv4(v4, info.prefix_len) {
-            return RouteTier::Excluded;
+    match ip {
+        IpAddr::V4(v4) => {
+            if !is_valid_host_ipv4(v4, info.prefix_len) {
+                return RouteTier::Excluded;
+            }
+        }
+        IpAddr::V6(v6) => {
+            if !is_valid_host_ipv6(v6, info.prefix_len) {
+                return RouteTier::Excluded;
+            }
         }
     }
 
@@ -721,6 +741,7 @@ pub struct ChannelSlot {
     pub tier: RouteTier,
     pub endpoint: String,
     pub activated_at_ms: u64,
+    pub authenticated: bool,
 }
 
 /// Demoted old primary slot kept read-only solely for in-flight responses until drained or timed out.
@@ -731,6 +752,17 @@ pub struct DrainingSlot {
     pub endpoint: String,
     pub drain_deadline_ms: u64,
     pub in_flight: u32,
+}
+
+/// Classification of an incoming frame for `channelGeneration` validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IncomingFrameKind {
+    /// Transport handshake, Noise/authentication, or channel control frame.
+    HandshakeOrControl,
+    /// Normal application/sync data frame.
+    Data,
+    /// Response to a request that was already in-flight prior to promotion.
+    InFlightResponse,
 }
 
 /// Slot classification for an incoming frame's `channelGeneration`.
@@ -764,6 +796,27 @@ pub enum ChannelError {
     },
     ExcludedRouteTier,
     NoPrimaryChannel,
+    NotChannelOwner {
+        local_device_id: String,
+        owner_device_id: String,
+    },
+    GenerationOverflow,
+    CandidateAlreadyStaged {
+        staged_gen: u64,
+    },
+    CandidateNotStaged {
+        expected_gen: u64,
+    },
+    CandidateMismatch {
+        expected_gen: u64,
+        staged_gen: u64,
+    },
+    CandidateNotAuthenticated {
+        generation: u64,
+    },
+    CandidateNotPromoted {
+        candidate_gen: u64,
+    },
 }
 
 impl std::fmt::Display for ChannelError {
@@ -788,6 +841,35 @@ impl std::fmt::Display for ChannelError {
             ),
             Self::ExcludedRouteTier => write!(f, "cannot activate or promote an Excluded route tier"),
             Self::NoPrimaryChannel => write!(f, "no primary channel is currently installed"),
+            Self::NotChannelOwner {
+                local_device_id,
+                owner_device_id,
+            } => write!(
+                f,
+                "device {local_device_id:?} is not channel owner (owner={owner_device_id:?})"
+            ),
+            Self::GenerationOverflow => write!(f, "channelGeneration overflow (u64::MAX reached)"),
+            Self::CandidateAlreadyStaged { staged_gen } => {
+                write!(f, "candidate channelGeneration {staged_gen} is already staged")
+            }
+            Self::CandidateNotStaged { expected_gen } => {
+                write!(f, "no candidate staged for channelGeneration {expected_gen}")
+            }
+            Self::CandidateMismatch {
+                expected_gen,
+                staged_gen,
+            } => write!(
+                f,
+                "staged candidate mismatch: expected gen={expected_gen}, staged gen={staged_gen}"
+            ),
+            Self::CandidateNotAuthenticated { generation } => write!(
+                f,
+                "candidate channelGeneration {generation} has not completed authentication"
+            ),
+            Self::CandidateNotPromoted { candidate_gen } => write!(
+                f,
+                "data frame rejected on unpromoted candidate channelGeneration {candidate_gen}"
+            ),
         }
     }
 }
@@ -797,30 +879,45 @@ impl std::error::Error for ChannelError {}
 /// Single-owner make-before-break dual-slot channel generation state machine (§3.2.3).
 #[derive(Debug, Clone)]
 pub struct ChannelGenerationArbiter {
-    next_gen: u64,
+    local_device_id: String,
+    peer_device_id: String,
+    owner_device_id: String,
     primary_slot: Option<ChannelSlot>,
     candidate_slot: Option<ChannelSlot>,
-    draining_slot: Option<DrainingSlot>,
-}
-
-impl Default for ChannelGenerationArbiter {
-    fn default() -> Self {
-        Self::new()
-    }
+    draining_slots: Vec<DrainingSlot>,
 }
 
 impl ChannelGenerationArbiter {
-    pub fn new() -> Self {
+    /// Creates an arbiter bound to `(local_device_id, local_class)` and
+    /// `(peer_device_id, peer_class)` with no active primary channel yet.
+    pub fn new(
+        local_device_id: impl Into<String>,
+        local_class: DeviceClass,
+        peer_device_id: impl Into<String>,
+        peer_class: DeviceClass,
+    ) -> Self {
+        let local_id = local_device_id.into();
+        let peer_id = peer_device_id.into();
+        let owner_id =
+            determine_channel_owner(&local_id, local_class, &peer_id, peer_class).to_string();
         Self {
-            next_gen: 1,
+            local_device_id: local_id,
+            peer_device_id: peer_id,
+            owner_device_id: owner_id,
             primary_slot: None,
             candidate_slot: None,
-            draining_slot: None,
+            draining_slots: Vec::new(),
         }
     }
 
-    /// Initializes an arbiter with an already active primary channel slot.
+    /// Initializes an arbiter bound to peer ownership with an already active,
+    /// authenticated primary channel slot.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_initial_primary(
+        local_device_id: impl Into<String>,
+        local_class: DeviceClass,
+        peer_device_id: impl Into<String>,
+        peer_class: DeviceClass,
         gen: u64,
         tier: RouteTier,
         endpoint: impl Into<String>,
@@ -836,17 +933,32 @@ impl ChannelGenerationArbiter {
                 actual_primary_gen: 0,
             });
         }
-        Ok(Self {
-            next_gen: gen.saturating_add(1),
-            primary_slot: Some(ChannelSlot {
-                generation: gen,
-                tier,
-                endpoint: endpoint.into(),
-                activated_at_ms: now_ms,
-            }),
-            candidate_slot: None,
-            draining_slot: None,
-        })
+        let mut arbiter = Self::new(local_device_id, local_class, peer_device_id, peer_class);
+        arbiter.primary_slot = Some(ChannelSlot {
+            generation: gen,
+            tier,
+            endpoint: endpoint.into(),
+            activated_at_ms: now_ms,
+            authenticated: true,
+        });
+        Ok(arbiter)
+    }
+
+    pub fn local_device_id(&self) -> &str {
+        &self.local_device_id
+    }
+
+    pub fn peer_device_id(&self) -> &str {
+        &self.peer_device_id
+    }
+
+    pub fn owner_device_id(&self) -> &str {
+        &self.owner_device_id
+    }
+
+    /// Returns `true` if the local device is the deterministic single channel owner.
+    pub fn is_local_owner(&self) -> bool {
+        self.local_device_id == self.owner_device_id
     }
 
     pub fn primary_slot(&self) -> Option<&ChannelSlot> {
@@ -857,21 +969,43 @@ impl ChannelGenerationArbiter {
         self.candidate_slot.as_ref()
     }
 
-    pub fn draining_slot(&self) -> Option<&DrainingSlot> {
-        self.draining_slot.as_ref()
+    pub fn draining_slots(&self) -> &[DrainingSlot] {
+        &self.draining_slots
     }
 
-    /// Allocates the next strictly monotonic `channelGeneration` (`>= 1`).
-    pub fn allocate_next_generation(&mut self) -> u64 {
-        let gen = self.next_gen;
-        self.next_gen = self
-            .next_gen
+    /// Allocates the next strictly sequential `channelGeneration` (`primary_gen + 1`).
+    ///
+    /// Enforces single-owner arbitration (`is_local_owner()`), checked arithmetic (no panic on
+    /// `u64::MAX`), and rejects allocation while another candidate is already staged at
+    /// `primary_gen + 1` (call [`Self::clear_candidate`] first to abandon a failed candidate).
+    pub fn allocate_next_generation(&mut self) -> Result<u64, ChannelError> {
+        if !self.is_local_owner() {
+            return Err(ChannelError::NotChannelOwner {
+                local_device_id: self.local_device_id.clone(),
+                owner_device_id: self.owner_device_id.clone(),
+            });
+        }
+        let primary_gen = self.primary_slot.as_ref().map_or(0, |s| s.generation);
+        let next_gen = primary_gen
             .checked_add(1)
-            .expect("channelGeneration overflow");
-        gen
+            .ok_or(ChannelError::GenerationOverflow)?;
+        if let Some(ref candidate) = self.candidate_slot {
+            return Err(ChannelError::CandidateAlreadyStaged {
+                staged_gen: candidate.generation,
+            });
+        }
+        Ok(next_gen)
     }
 
-    /// Stages a make-before-break candidate slot prior to promotion.
+    /// Clears any currently staged candidate slot (e.g. after a failed candidate probe/handshake).
+    pub fn clear_candidate(&mut self) -> Option<ChannelSlot> {
+        self.candidate_slot.take()
+    }
+
+    /// Stages a make-before-break candidate slot prior to authentication and promotion.
+    ///
+    /// Strictly requires `gen == primary_gen + 1` (no skipped generations) and initializes
+    /// `authenticated = false` so promotion is blocked until handshake authentication succeeds.
     pub fn stage_candidate(
         &mut self,
         gen: u64,
@@ -883,21 +1017,39 @@ impl ChannelGenerationArbiter {
             return Err(ChannelError::ExcludedRouteTier);
         }
         let primary_gen = self.primary_slot.as_ref().map_or(0, |s| s.generation);
-        if gen == 0 || gen <= primary_gen {
+        let expected_gen = primary_gen
+            .checked_add(1)
+            .ok_or(ChannelError::GenerationOverflow)?;
+        if gen != expected_gen {
             return Err(ChannelError::InvalidGenerationOrder {
                 new_gen: gen,
                 expected_old_gen: primary_gen,
                 actual_primary_gen: primary_gen,
             });
         }
-        self.next_gen = self.next_gen.max(gen.saturating_add(1));
         self.candidate_slot = Some(ChannelSlot {
             generation: gen,
             tier,
             endpoint: endpoint.into(),
             activated_at_ms: now_ms,
+            authenticated: false,
         });
         Ok(self.candidate_slot.as_ref().expect("candidate just set"))
+    }
+
+    /// Marks the currently staged candidate for `gen` as authenticated after handshake completion.
+    pub fn mark_candidate_authenticated(&mut self, gen: u64) -> Result<(), ChannelError> {
+        let Some(candidate) = self.candidate_slot.as_mut() else {
+            return Err(ChannelError::CandidateNotStaged { expected_gen: gen });
+        };
+        if candidate.generation != gen {
+            return Err(ChannelError::CandidateMismatch {
+                expected_gen: gen,
+                staged_gen: candidate.generation,
+            });
+        }
+        candidate.authenticated = true;
+        Ok(())
     }
 
     /// Checks whether promoting to `target_tier` satisfies tier superiority,
@@ -921,11 +1073,10 @@ impl ChannelGenerationArbiter {
         os_network_changed || now_ms.saturating_sub(primary.activated_at_ms) >= DWELL_HYSTERESIS_MS
     }
 
-    /// Atomically promotes a new channel generation (`new_gen`) replacing `old_gen`.
+    /// Atomically promotes an authenticated staged candidate (`new_gen`) replacing `old_gen`.
     ///
-    /// Verifies `new_gen > primary.gen && old_gen == primary.gen`, moves the old primary into
-    /// `draining_slot` (read-only until `in_flight == 0` or `now_ms >= drain_deadline_ms`),
-    /// and installs the new primary slot.
+    /// Verifies `old_gen == primary.gen`, `new_gen == primary.gen + 1`, and that an active
+    /// authenticated `candidate_slot` matches `(new_gen, new_tier, new_endpoint)`.
     pub fn promote_candidate(
         &mut self,
         new_gen: u64,
@@ -938,7 +1089,7 @@ impl ChannelGenerationArbiter {
     }
 
     /// Variant of [`Self::promote_candidate`] that records the initial `in_flight` request count
-    /// carried over into `draining_slot`.
+    /// carried over into `draining_slots`.
     pub fn promote_candidate_with_in_flight(
         &mut self,
         new_gen: u64,
@@ -952,52 +1103,75 @@ impl ChannelGenerationArbiter {
             return Err(ChannelError::ExcludedRouteTier);
         }
 
-        let draining = match self.primary_slot.as_ref() {
-            Some(primary) => {
-                if old_gen != primary.generation || new_gen <= primary.generation {
-                    return Err(ChannelError::InvalidGenerationOrder {
-                        new_gen,
-                        expected_old_gen: old_gen,
-                        actual_primary_gen: primary.generation,
-                    });
-                }
-                let old_primary = self.primary_slot.take().expect("checked Some");
-                Some(DrainingSlot {
-                    generation: old_primary.generation,
-                    tier: old_primary.tier,
-                    endpoint: old_primary.endpoint,
-                    drain_deadline_ms: now_ms.saturating_add(DRAIN_TIMEOUT_MS),
-                    in_flight: old_in_flight,
-                })
-            }
-            None => {
-                if old_gen != 0 || new_gen == 0 {
-                    return Err(ChannelError::InvalidGenerationOrder {
-                        new_gen,
-                        expected_old_gen: old_gen,
-                        actual_primary_gen: 0,
-                    });
-                }
-                None
-            }
+        let primary_gen = self.primary_slot.as_ref().map_or(0, |s| s.generation);
+        let expected_new_gen = primary_gen
+            .checked_add(1)
+            .ok_or(ChannelError::GenerationOverflow)?;
+        if old_gen != primary_gen || new_gen != expected_new_gen {
+            return Err(ChannelError::InvalidGenerationOrder {
+                new_gen,
+                expected_old_gen: old_gen,
+                actual_primary_gen: primary_gen,
+            });
+        }
+
+        let new_endpoint_str = new_endpoint.into();
+        let Some(candidate) = self.candidate_slot.as_ref() else {
+            return Err(ChannelError::CandidateNotStaged {
+                expected_gen: new_gen,
+            });
         };
+        if candidate.generation != new_gen
+            || candidate.tier != new_tier
+            || candidate.endpoint != new_endpoint_str
+        {
+            return Err(ChannelError::CandidateMismatch {
+                expected_gen: new_gen,
+                staged_gen: candidate.generation,
+            });
+        }
+        if !candidate.authenticated {
+            return Err(ChannelError::CandidateNotAuthenticated {
+                generation: candidate.generation,
+            });
+        }
+
+        // All invariants validated; now commit atomically.
+        let draining = self.primary_slot.take().map(|old_primary| DrainingSlot {
+            generation: old_primary.generation,
+            tier: old_primary.tier,
+            endpoint: old_primary.endpoint,
+            drain_deadline_ms: now_ms.saturating_add(DRAIN_TIMEOUT_MS),
+            in_flight: old_in_flight,
+        });
 
         let new_primary = ChannelSlot {
             generation: new_gen,
             tier: new_tier,
-            endpoint: new_endpoint.into(),
+            endpoint: new_endpoint_str,
             activated_at_ms: now_ms,
+            authenticated: true,
         };
         self.primary_slot = Some(new_primary.clone());
-        self.draining_slot = draining.clone();
-        if self
-            .candidate_slot
-            .as_ref()
-            .is_some_and(|c| c.generation <= new_gen)
-        {
-            self.candidate_slot = None;
+        self.candidate_slot = None;
+
+        // Prune expired or already-drained slots before pushing the newly demoted primary.
+        self.reap_draining(now_ms);
+        if let Some(ref slot) = draining {
+            if slot.in_flight > 0 {
+                if self.draining_slots.len() >= MAX_DRAINING_SLOTS {
+                    if let Some((oldest_idx, _)) = self
+                        .draining_slots
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, s)| s.generation)
+                    {
+                        self.draining_slots.remove(oldest_idx);
+                    }
+                }
+                self.draining_slots.push(slot.clone());
+            }
         }
-        self.next_gen = self.next_gen.max(new_gen.saturating_add(1));
 
         Ok(ChannelPromoteOutcome {
             new_primary,
@@ -1005,41 +1179,47 @@ impl ChannelGenerationArbiter {
         })
     }
 
-    /// Decrements `draining_slot.in_flight`; if it reaches `0`, closes the draining slot early.
-    pub fn complete_draining_in_flight(&mut self) -> bool {
-        if let Some(ref mut d) = self.draining_slot {
-            d.in_flight = d.in_flight.saturating_sub(1);
-            if d.in_flight == 0 {
-                self.draining_slot = None;
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Reaps `draining_slot` if its drain deadline has elapsed (`now_ms >= drain_deadline_ms`)
-    /// or if it has no remaining in-flight responses.
-    pub fn reap_draining(&mut self, now_ms: u64) -> bool {
-        if let Some(ref d) = self.draining_slot {
-            if d.in_flight == 0 || now_ms >= d.drain_deadline_ms {
-                self.draining_slot = None;
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Validates an incoming frame's `channelGeneration` against active slots.
+    /// Decrements `in_flight` on the active draining slot for `gen` at `now_ms`.
     ///
-    /// - `gen == primary.gen` -> `Ok(GenerationSlot::Primary)`
-    /// - `gen == candidate.gen` -> `Ok(GenerationSlot::Candidate)`
-    /// - `is_in_flight_response && gen == draining.gen && now_ms <= draining.drain_deadline_ms`
-    ///   -> `Ok(GenerationSlot::DrainingResponse)`
+    /// Reaps expired slots first and removes `gen` immediately if its `in_flight` count hits `0`.
+    /// Returns `true` if an active draining slot for `gen` was found and decremented.
+    pub fn record_in_flight_complete(&mut self, gen: u64, now_ms: u64) -> bool {
+        self.reap_draining(now_ms);
+        if let Some(pos) = self.draining_slots.iter().position(|s| s.generation == gen) {
+            self.draining_slots[pos].in_flight =
+                self.draining_slots[pos].in_flight.saturating_sub(1);
+            if self.draining_slots[pos].in_flight == 0 {
+                self.draining_slots.remove(pos);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Reaps all draining slots whose drain deadline has elapsed (`now_ms > drain_deadline_ms`)
+    /// or that have no remaining in-flight responses (`in_flight == 0`).
+    /// Returns the number of reaped slots.
+    pub fn reap_draining(&mut self, now_ms: u64) -> usize {
+        let before = self.draining_slots.len();
+        self.draining_slots
+            .retain(|s| s.in_flight > 0 && now_ms <= s.drain_deadline_ms);
+        before - self.draining_slots.len()
+    }
+
+    /// Validates an incoming frame's `channelGeneration` and [`IncomingFrameKind`] against active slots.
+    ///
+    /// - `gen == primary.gen` -> `Ok(GenerationSlot::Primary)` for all frame kinds
+    /// - `gen == candidate.gen` -> `Ok(GenerationSlot::Candidate)` ONLY for
+    ///   `IncomingFrameKind::HandshakeOrControl`; rejects `Data` / `InFlightResponse` with
+    ///   `Err(ChannelError::CandidateNotPromoted)`
+    /// - `gen < primary.gen` -> `Ok(GenerationSlot::DrainingResponse)` ONLY for
+    ///   `IncomingFrameKind::InFlightResponse` matching an active entry in `draining_slots`
+    ///   with `now_ms <= slot.drain_deadline_ms && slot.in_flight > 0`
     /// - Otherwise -> `Err(ChannelError::StaleChannelGeneration { status_code: 409, code: "L1_STALE_CHANNEL_GEN", .. })`
     pub fn validate_incoming_generation(
         &self,
         gen: u64,
-        is_in_flight_response: bool,
+        kind: IncomingFrameKind,
         now_ms: u64,
     ) -> Result<GenerationSlot, ChannelError> {
         if let Some(ref primary) = self.primary_slot {
@@ -1049,17 +1229,24 @@ impl ChannelGenerationArbiter {
         }
         if let Some(ref candidate) = self.candidate_slot {
             if gen == candidate.generation {
-                return Ok(GenerationSlot::Candidate);
-            }
-        }
-        if is_in_flight_response {
-            if let Some(ref draining) = self.draining_slot {
-                if gen == draining.generation && now_ms <= draining.drain_deadline_ms {
-                    return Ok(GenerationSlot::DrainingResponse);
-                }
+                return match kind {
+                    IncomingFrameKind::HandshakeOrControl => Ok(GenerationSlot::Candidate),
+                    IncomingFrameKind::Data | IncomingFrameKind::InFlightResponse => {
+                        Err(ChannelError::CandidateNotPromoted { candidate_gen: gen })
+                    }
+                };
             }
         }
         let current_primary_gen = self.primary_slot.as_ref().map_or(0, |s| s.generation);
+        if gen < current_primary_gen
+            && kind == IncomingFrameKind::InFlightResponse
+            && self
+                .draining_slots
+                .iter()
+                .any(|s| s.generation == gen && now_ms <= s.drain_deadline_ms && s.in_flight > 0)
+        {
+            return Ok(GenerationSlot::DrainingResponse);
+        }
         Err(ChannelError::StaleChannelGeneration {
             status_code: STALE_CHANNEL_GEN_STATUS,
             code: STALE_CHANNEL_GEN_CODE,
@@ -1547,12 +1734,18 @@ mod tests {
         );
 
         let mut arbiter = ChannelGenerationArbiter::with_initial_primary(
+            "npd_a",
+            DeviceClass::Desktop,
+            "npd_b",
+            DeviceClass::Desktop,
             1,
             RouteTier::Tier2,
             "100.64.0.2:42100",
             10_000,
         )
         .unwrap();
+        assert!(arbiter.is_local_owner());
+        assert_eq!(arbiter.owner_device_id(), "npd_a");
 
         // Dwell hysteresis: < 15s without network change cannot promote
         assert!(!arbiter.can_promote(RouteTier::Tier1A, 2, false, 24_999));
@@ -1566,26 +1759,87 @@ mod tests {
         // OS network change bypasses dwell hysteresis
         assert!(arbiter.can_promote(RouteTier::Tier1A, 2, true, 12_000));
 
+        // Promoting without staging candidate fails
+        assert_eq!(
+            arbiter.promote_candidate(2, 1, RouteTier::Tier1A, "10.200.0.1:42100", 25_000),
+            Err(ChannelError::CandidateNotStaged { expected_gen: 2 })
+        );
+
+        // Skipping generations in stage_candidate (e.g. 1 -> 5) is rejected
+        assert!(matches!(
+            arbiter.stage_candidate(5, RouteTier::Tier1A, "10.200.0.1:42100", 25_000),
+            Err(ChannelError::InvalidGenerationOrder {
+                new_gen: 5,
+                expected_old_gen: 1,
+                actual_primary_gen: 1,
+            })
+        ));
+
         // Stage candidate gen 2
-        let gen2 = arbiter.allocate_next_generation();
+        let gen2 = arbiter.allocate_next_generation().unwrap();
         assert_eq!(gen2, 2);
-        arbiter
+        let staged = arbiter
             .stage_candidate(gen2, RouteTier::Tier1A, "10.200.0.1:42100", 25_000)
             .unwrap();
+        assert!(!staged.authenticated);
+
+        // Second allocate while candidate is already staged is rejected
+        assert_eq!(
+            arbiter.allocate_next_generation(),
+            Err(ChannelError::CandidateAlreadyStaged { staged_gen: 2 })
+        );
+
+        // Primary accepts all frame kinds; candidate accepts ONLY HandshakeOrControl
         assert_eq!(
             arbiter
-                .validate_incoming_generation(1, false, 25_000)
+                .validate_incoming_generation(1, IncomingFrameKind::Data, 25_000)
                 .unwrap(),
             GenerationSlot::Primary
         );
         assert_eq!(
             arbiter
-                .validate_incoming_generation(2, false, 25_000)
+                .validate_incoming_generation(1, IncomingFrameKind::HandshakeOrControl, 25_000)
+                .unwrap(),
+            GenerationSlot::Primary
+        );
+        assert_eq!(
+            arbiter
+                .validate_incoming_generation(2, IncomingFrameKind::HandshakeOrControl, 25_000)
                 .unwrap(),
             GenerationSlot::Candidate
         );
+        assert_eq!(
+            arbiter.validate_incoming_generation(2, IncomingFrameKind::Data, 25_000),
+            Err(ChannelError::CandidateNotPromoted { candidate_gen: 2 })
+        );
 
-        // Wrong old_gen or non-increasing new_gen rejected
+        // Unauthenticated candidate cannot be promoted
+        assert_eq!(
+            arbiter.promote_candidate(2, 1, RouteTier::Tier1A, "10.200.0.1:42100", 25_500),
+            Err(ChannelError::CandidateNotAuthenticated { generation: 2 })
+        );
+
+        // Authenticate candidate
+        arbiter.mark_candidate_authenticated(2).unwrap();
+        assert!(arbiter.candidate_slot().unwrap().authenticated);
+
+        // Mismatched tier or endpoint rejected even after authentication
+        assert_eq!(
+            arbiter.promote_candidate(2, 1, RouteTier::Tier1B, "10.200.0.1:42100", 25_500),
+            Err(ChannelError::CandidateMismatch {
+                expected_gen: 2,
+                staged_gen: 2,
+            })
+        );
+        assert_eq!(
+            arbiter.promote_candidate(2, 1, RouteTier::Tier1A, "10.200.0.99:42100", 25_500),
+            Err(ChannelError::CandidateMismatch {
+                expected_gen: 2,
+                staged_gen: 2,
+            })
+        );
+
+        // Wrong old_gen or non-sequential new_gen rejected
         assert!(matches!(
             arbiter.promote_candidate(2, 99, RouteTier::Tier1A, "10.200.0.1:42100", 25_500),
             Err(ChannelError::InvalidGenerationOrder { .. })
@@ -1595,11 +1849,19 @@ mod tests {
             Err(ChannelError::InvalidGenerationOrder { .. })
         ));
 
-        // Promote gen 1 -> gen 2 at t=25_500
+        // Promote gen 1 -> gen 2 at t=25_500 with 1 in-flight response
         let outcome = arbiter
-            .promote_candidate(2, 1, RouteTier::Tier1A, "10.200.0.1:42100", 25_500)
+            .promote_candidate_with_in_flight(
+                2,
+                1,
+                RouteTier::Tier1A,
+                "10.200.0.1:42100",
+                1,
+                25_500,
+            )
             .unwrap();
         assert_eq!(outcome.new_primary.generation, 2);
+        assert!(outcome.new_primary.authenticated);
         assert_eq!(outcome.draining.as_ref().unwrap().generation, 1);
         assert_eq!(
             outcome.draining.as_ref().unwrap().drain_deadline_ms,
@@ -1609,20 +1871,20 @@ mod tests {
         // Gen 2 is now primary
         assert_eq!(
             arbiter
-                .validate_incoming_generation(2, false, 26_000)
+                .validate_incoming_generation(2, IncomingFrameKind::Data, 26_000)
                 .unwrap(),
             GenerationSlot::Primary
         );
-        // Gen 1 in-flight response accepted within 2_000ms drain window
+        // Gen 1 in-flight response accepted within 2_000ms drain window while in_flight > 0
         assert_eq!(
             arbiter
-                .validate_incoming_generation(1, true, 27_500)
+                .validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, 27_500)
                 .unwrap(),
             GenerationSlot::DrainingResponse
         );
-        // Gen 1 new push (not an in-flight response) rejected with 409 L1_STALE_CHANNEL_GEN
+        // Gen 1 new Data frame rejected with 409 L1_STALE_CHANNEL_GEN
         assert_eq!(
-            arbiter.validate_incoming_generation(1, false, 26_000),
+            arbiter.validate_incoming_generation(1, IncomingFrameKind::Data, 26_000),
             Err(ChannelError::StaleChannelGeneration {
                 status_code: 409,
                 code: "L1_STALE_CHANNEL_GEN",
@@ -1632,7 +1894,7 @@ mod tests {
         );
         // Gen 1 in-flight response AFTER drain deadline (27_501) rejected with 409 L1_STALE_CHANNEL_GEN
         assert_eq!(
-            arbiter.validate_incoming_generation(1, true, 27_501),
+            arbiter.validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, 27_501),
             Err(ChannelError::StaleChannelGeneration {
                 status_code: 409,
                 code: "L1_STALE_CHANNEL_GEN",
@@ -1642,8 +1904,12 @@ mod tests {
         );
 
         // Drain early completion when in_flight reaches 0
-        let gen3 = arbiter.allocate_next_generation();
+        let gen3 = arbiter.allocate_next_generation().unwrap();
         assert_eq!(gen3, 3);
+        arbiter
+            .stage_candidate(gen3, RouteTier::Tier1A, "192.168.1.50:42100", 30_000)
+            .unwrap();
+        arbiter.mark_candidate_authenticated(gen3).unwrap();
         let outcome3 = arbiter
             .promote_candidate_with_in_flight(
                 gen3,
@@ -1655,12 +1921,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(outcome3.draining.as_ref().unwrap().in_flight, 2);
-        assert!(!arbiter.complete_draining_in_flight());
-        assert_eq!(arbiter.draining_slot().unwrap().in_flight, 1);
-        assert!(arbiter.complete_draining_in_flight());
-        assert!(arbiter.draining_slot().is_none());
+        // Gen 1 expired at 27_500 so it was reaped on promotion at 30_000
+        assert_eq!(arbiter.draining_slots().len(), 1);
+        assert!(arbiter.record_in_flight_complete(2, 30_050));
+        assert_eq!(arbiter.draining_slots()[0].in_flight, 1);
+        assert!(arbiter.record_in_flight_complete(2, 30_080));
+        assert!(arbiter.draining_slots().is_empty());
         assert_eq!(
-            arbiter.validate_incoming_generation(2, true, 30_100),
+            arbiter.validate_incoming_generation(2, IncomingFrameKind::InFlightResponse, 30_100),
             Err(ChannelError::StaleChannelGeneration {
                 status_code: 409,
                 code: "L1_STALE_CHANNEL_GEN",
@@ -1671,7 +1939,177 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_ula_on_link_and_routed_classification() {
+    fn channel_arbiter_owner_enforcement_overflow_and_rapid_multi_drain() {
+        // Non-owner cannot allocate next generation
+        let mut passive = ChannelGenerationArbiter::with_initial_primary(
+            "npd_z",
+            DeviceClass::Desktop,
+            "npd_a",
+            DeviceClass::Mobile,
+            1,
+            RouteTier::Tier2,
+            "100.64.0.2:42100",
+            1_000,
+        )
+        .unwrap();
+        assert!(!passive.is_local_owner());
+        assert_eq!(passive.owner_device_id(), "npd_a");
+        assert_eq!(
+            passive.allocate_next_generation(),
+            Err(ChannelError::NotChannelOwner {
+                local_device_id: "npd_z".to_string(),
+                owner_device_id: "npd_a".to_string(),
+            })
+        );
+
+        // u64::MAX overflow returns GenerationOverflow without panicking
+        let mut max_arbiter = ChannelGenerationArbiter::with_initial_primary(
+            "npd_a",
+            DeviceClass::Extension,
+            "npd_b",
+            DeviceClass::Desktop,
+            u64::MAX,
+            RouteTier::Tier1A,
+            "10.0.0.1:42100",
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(
+            max_arbiter.allocate_next_generation(),
+            Err(ChannelError::GenerationOverflow)
+        );
+        assert_eq!(
+            max_arbiter.stage_candidate(u64::MAX, RouteTier::Tier1A, "10.0.0.2:42100", 2_000),
+            Err(ChannelError::GenerationOverflow)
+        );
+
+        // Rapid consecutive promotions (gen 1 -> gen 2 -> gen 3) preserve gen 1 draining slot
+        let mut arbiter = ChannelGenerationArbiter::with_initial_primary(
+            "npd_owner",
+            DeviceClass::Extension,
+            "npd_peer",
+            DeviceClass::Desktop,
+            1,
+            RouteTier::Tier2,
+            "100.64.0.1:42100",
+            10_000,
+        )
+        .unwrap();
+
+        // Promote 1 -> 2 at t=10_500 with 2 in-flight on gen 1 (deadline = 12_500)
+        let g2 = arbiter.allocate_next_generation().unwrap();
+        arbiter
+            .stage_candidate(g2, RouteTier::Tier1B, "192.168.1.10:42100", 10_400)
+            .unwrap();
+        arbiter.mark_candidate_authenticated(g2).unwrap();
+        arbiter
+            .promote_candidate_with_in_flight(
+                2,
+                1,
+                RouteTier::Tier1B,
+                "192.168.1.10:42100",
+                2,
+                10_500,
+            )
+            .unwrap();
+
+        // Rapidly promote 2 -> 3 at t=11_000 with 1 in-flight on gen 2 (deadline = 13_000)
+        let g3 = arbiter.allocate_next_generation().unwrap();
+        arbiter
+            .stage_candidate(g3, RouteTier::Tier1A, "10.200.0.1:42100", 10_900)
+            .unwrap();
+        arbiter.mark_candidate_authenticated(g3).unwrap();
+        arbiter
+            .promote_candidate_with_in_flight(
+                3,
+                2,
+                RouteTier::Tier1A,
+                "10.200.0.1:42100",
+                1,
+                11_000,
+            )
+            .unwrap();
+
+        assert_eq!(arbiter.draining_slots().len(), 2);
+        // Gen 1's in-flight response is STILL accepted within its 2s window (<= 12_500)!
+        assert_eq!(
+            arbiter
+                .validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, 12_000)
+                .unwrap(),
+            GenerationSlot::DrainingResponse
+        );
+        // Gen 2's in-flight response is ALSO accepted within its 2s window (<= 13_000)!
+        assert_eq!(
+            arbiter
+                .validate_incoming_generation(2, IncomingFrameKind::InFlightResponse, 12_000)
+                .unwrap(),
+            GenerationSlot::DrainingResponse
+        );
+        // Data frames on gen 1 or gen 2 are rejected with 409 L1_STALE_CHANNEL_GEN!
+        for stale_gen in [1u64, 2u64] {
+            assert_eq!(
+                arbiter.validate_incoming_generation(stale_gen, IncomingFrameKind::Data, 12_000),
+                Err(ChannelError::StaleChannelGeneration {
+                    status_code: 409,
+                    code: "L1_STALE_CHANNEL_GEN",
+                    received_gen: stale_gen,
+                    current_primary_gen: 3,
+                })
+            );
+        }
+
+        // Complete gen 1's 2 in-flight responses; gen 2 remains active
+        assert!(arbiter.record_in_flight_complete(1, 12_100));
+        assert!(arbiter.record_in_flight_complete(1, 12_150));
+        assert!(!arbiter.record_in_flight_complete(1, 12_160));
+        assert_eq!(arbiter.draining_slots().len(), 1);
+        assert_eq!(arbiter.draining_slots()[0].generation, 2);
+
+        // Bounded draining_slots capacity (MAX_DRAINING_SLOTS = 8): evicts oldest generations
+        let mut bounded = ChannelGenerationArbiter::with_initial_primary(
+            "npd_owner",
+            DeviceClass::Extension,
+            "npd_peer",
+            DeviceClass::Desktop,
+            1,
+            RouteTier::Tier2,
+            "10.0.0.1:42100",
+            50_000,
+        )
+        .unwrap();
+        for step in 0..10u64 {
+            let now = 50_000 + step * 50; // all within 2000ms window
+            let next_g = bounded.allocate_next_generation().unwrap();
+            let ep = format!("10.0.0.{}:42100", next_g + 1);
+            bounded
+                .stage_candidate(next_g, RouteTier::Tier1A, &ep, now)
+                .unwrap();
+            bounded.mark_candidate_authenticated(next_g).unwrap();
+            bounded
+                .promote_candidate_with_in_flight(next_g, next_g - 1, RouteTier::Tier1A, &ep, 1, now)
+                .unwrap();
+        }
+        assert_eq!(bounded.draining_slots().len(), MAX_DRAINING_SLOTS);
+        let retained_gens: Vec<u64> = bounded
+            .draining_slots()
+            .iter()
+            .map(|s| s.generation)
+            .collect();
+        assert_eq!(retained_gens, vec![3, 4, 5, 6, 7, 8, 9, 10]);
+        // Evicted gen 1 & 2 are now stale
+        assert!(matches!(
+            bounded.validate_incoming_generation(1, IncomingFrameKind::InFlightResponse, 50_600),
+            Err(ChannelError::StaleChannelGeneration {
+                status_code: 409,
+                code: "L1_STALE_CHANNEL_GEN",
+                received_gen: 1,
+                current_primary_gen: 11,
+            })
+        ));
+    }
+
+    #[test]
+    fn ipv6_ula_on_link_routed_and_prefix_len_validation() {
         let on_link_ula = mk_candidate(
             "[fd12:3456::1]:42100",
             Some(IpAddr::V6("fd12:3456::1".parse().unwrap())),
@@ -1691,6 +2129,38 @@ mod tests {
             false,
         );
         assert_eq!(classify_local_candidate(&routed_ula), RouteTier::Tier2);
+
+        // IPv6 prefix_len == 128 is valid; 129 and 255 MUST be Excluded (M1A-CG-12)
+        let host_128 = mk_candidate(
+            "[fd12:3456::1]:42100",
+            Some(IpAddr::V6("fd12:3456::1".parse().unwrap())),
+            128,
+            Some("en0"),
+            InterfaceKind::WiredEthernet,
+            true,
+        );
+        assert_eq!(classify_local_candidate(&host_128), RouteTier::Tier1A);
+        assert!(is_valid_host_ipv6("fd12:3456::1".parse().unwrap(), 128));
+
+        for invalid_prefix in [129u8, 255u8] {
+            let invalid_v6 = mk_candidate(
+                "[fd12:3456::1]:42100",
+                Some(IpAddr::V6("fd12:3456::1".parse().unwrap())),
+                invalid_prefix,
+                Some("en0"),
+                InterfaceKind::WiredEthernet,
+                true,
+            );
+            assert_eq!(
+                classify_local_candidate(&invalid_v6),
+                RouteTier::Excluded,
+                "expected Excluded for IPv6 prefix_len={invalid_prefix}"
+            );
+            assert!(!is_valid_host_ipv6(
+                "fd12:3456::1".parse().unwrap(),
+                invalid_prefix
+            ));
+        }
 
         let cellular = mk_candidate(
             "10.1.2.3:42100",

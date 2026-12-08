@@ -4,7 +4,8 @@
 
 use crate::canonical::sha256_hex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use subtle::ConstantTimeEq;
 
 /// Sliding window size in sequence numbers (256 bits: `[high_seq - 255 ..= high_seq]`).
@@ -18,6 +19,21 @@ pub const MANIFEST_VERSION_V1: u32 = 1;
 
 /// Maximum allowed size of `preview_thumbnail_bytes` in `ContentManifest` (16 KiB).
 pub const MAX_PREVIEW_THUMBNAIL_BYTES: usize = 16 * 1024;
+
+/// Maximum number of files permitted in a single `ContentManifest` (DoS bound).
+pub const MAX_MANIFEST_FILES: usize = 4_096;
+
+/// Maximum allowed chunk size in bytes per file entry (16 MiB, DoS bound).
+pub const MAX_MANIFEST_CHUNK_SIZE: u32 = 16 * 1024 * 1024;
+
+/// Maximum allowed number of chunks per individual file entry (DoS bound).
+pub const MAX_MANIFEST_CHUNKS_PER_FILE: u32 = 65_536;
+
+/// Maximum total number of chunks across all files in a `ContentManifest` (DoS bound).
+pub const MAX_MANIFEST_TOTAL_CHUNKS: usize = 131_072;
+
+/// Maximum total byte size across all files in a `ContentManifest` (16 GiB, DoS bound).
+pub const MAX_MANIFEST_TOTAL_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 
 /// Verdict returned by [`OriginWatermarkStore::check_and_advance`] and [`OriginWatermarkStore::peek`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,6 +73,32 @@ impl OriginWatermark {
     /// bit 0 in byte 31 LSB).
     pub fn bitmap_to_be_bytes(&self) -> [u8; 32] {
         bitmap_to_be_bytes(&self.seen_bitmap)
+    }
+
+    /// Validates all internal consistency invariants of a persisted watermark before restoring it.
+    ///
+    /// - If `high_seq == 0`, `seen_bitmap` MUST be all-zero (`[0; 4]`).
+    /// - If `high_seq > 0`, bit `0` (`seen_bitmap[0] & 1`) MUST be `1` (since `high_seq` itself
+    ///   was observed), and when `high_seq < 256`, no bit at offset `>= high_seq` (which would
+    ///   represent `seq <= 0`) may be set.
+    pub fn validate_invariants(&self) -> Result<(), DedupError> {
+        if self.high_seq == 0 {
+            if self.seen_bitmap != [0; 4] {
+                return Err(DedupError::InvalidWatermarkState);
+            }
+            return Ok(());
+        }
+        if (self.seen_bitmap[0] & 1) == 0 {
+            return Err(DedupError::InvalidWatermarkState);
+        }
+        if self.high_seq < WATERMARK_WINDOW_BITS {
+            for offset in (self.high_seq as usize)..(WATERMARK_WINDOW_BITS as usize) {
+                if self.is_bit_set(offset) {
+                    return Err(DedupError::InvalidWatermarkState);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn is_bit_set(&self, offset: usize) -> bool {
@@ -216,15 +258,18 @@ impl OriginWatermarkStore {
             .get(&(group_id.to_string(), origin_device_id.to_string()))
     }
 
-    /// Restores a persisted watermark entry (e.g. from SQLite `OriginWatermarkEntity`).
+    /// Restores a persisted watermark entry (e.g. from SQLite `OriginWatermarkEntity`),
+    /// strictly enforcing [`OriginWatermark::validate_invariants`] before insertion.
     pub fn restore(
         &mut self,
         group_id: impl Into<String>,
         origin_device_id: impl Into<String>,
         watermark: OriginWatermark,
-    ) {
+    ) -> Result<(), DedupError> {
+        watermark.validate_invariants()?;
         self.entries
             .insert((group_id.into(), origin_device_id.into()), watermark);
+        Ok(())
     }
 
     /// Removes all watermarks belonging to `group_id` for clean leave/merge isolation.
@@ -249,16 +294,24 @@ impl OriginWatermarkStore {
 pub enum HopVerdict {
     /// Envelope is eligible for forwarding after appending `local_device_id`.
     Eligible,
-    /// `local_device_id` already appears in `hop_path`; forwarding would create a loop.
+    /// `local_device_id` already appears in `hop_path`, or `hop_path` contains duplicate device IDs.
     LoopDetected,
     /// `hop_path` already reached `MAX_LAN_RELAY_HOPS` (2); no further relay allowed.
     MaxHopsExceeded,
+    /// `local_device_id` or an entry in `hop_path` is empty or whitespace-only.
+    InvalidHopId,
 }
 
 /// Validates whether `local_device_id` may relay a LAN sync envelope with the given `hop_path`.
 pub fn validate_hop_path(local_device_id: &str, hop_path: &[String]) -> HopVerdict {
-    if hop_path.iter().any(|id| id == local_device_id) {
-        return HopVerdict::LoopDetected;
+    if local_device_id.trim().is_empty() || hop_path.iter().any(|id| id.trim().is_empty()) {
+        return HopVerdict::InvalidHopId;
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(hop_path.len());
+    for hop in hop_path {
+        if hop == local_device_id || !seen.insert(hop.as_str()) {
+            return HopVerdict::LoopDetected;
+        }
     }
     if hop_path.len() >= MAX_LAN_RELAY_HOPS {
         return HopVerdict::MaxHopsExceeded;
@@ -330,6 +383,26 @@ pub enum DedupError {
         expected: String,
         actual: String,
     },
+    ManifestLimitExceeded(String),
+    DuplicatePath(String),
+    OutOfOrderChunk {
+        file_idx: usize,
+        expected: u32,
+        actual: u32,
+    },
+    IncompleteFile {
+        file_idx: usize,
+        expected_chunks: u32,
+        verified_chunks: u32,
+        expected_bytes: u64,
+        verified_bytes: u64,
+    },
+    FileHashMismatch {
+        file_idx: usize,
+        expected: String,
+        actual: String,
+    },
+    InvalidWatermarkState,
 }
 
 impl std::fmt::Display for DedupError {
@@ -429,6 +502,47 @@ impl std::fmt::Display for DedupError {
                     "chunk SHA-256 mismatch at file {file_idx} chunk {chunk_idx}: expected {expected}, got {actual}"
                 )
             }
+            Self::ManifestLimitExceeded(msg) => {
+                write!(f, "manifest DoS limit exceeded: {msg}")
+            }
+            Self::DuplicatePath(path) => {
+                write!(f, "duplicate or case-colliding manifest rel_path: {path:?}")
+            }
+            Self::OutOfOrderChunk {
+                file_idx,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "out-of-order chunk push for file {file_idx}: expected chunk {expected}, got {actual}"
+                )
+            }
+            Self::IncompleteFile {
+                file_idx,
+                expected_chunks,
+                verified_chunks,
+                expected_bytes,
+                verified_bytes,
+            } => {
+                write!(
+                    f,
+                    "incomplete file {file_idx}: verified {verified_chunks}/{expected_chunks} chunks ({verified_bytes}/{expected_bytes} bytes)"
+                )
+            }
+            Self::FileHashMismatch {
+                file_idx,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "whole-file SHA-256 mismatch at file {file_idx}: expected {expected}, got {actual}"
+                )
+            }
+            Self::InvalidWatermarkState => {
+                write!(f, "invalid OriginWatermark state invariant violation")
+            }
         }
     }
 }
@@ -489,7 +603,7 @@ fn is_safe_rel_path(rel_path: &str) -> bool {
 }
 
 impl ContentManifest {
-    /// Strictly validates all structural, path-safety, size, and SHA-256 invariants.
+    /// Strictly validates all structural, DoS-limit, path-safety/dedup, size, and SHA-256 invariants.
     pub fn validate_manifest(&self) -> Result<(), DedupError> {
         if self.manifest_version != MANIFEST_VERSION_V1 {
             return Err(DedupError::UnsupportedManifestVersion {
@@ -503,6 +617,18 @@ impl ContentManifest {
                 actual: self.files.len(),
             });
         }
+        if self.files.len() > MAX_MANIFEST_FILES {
+            return Err(DedupError::ManifestLimitExceeded(format!(
+                "file count {} exceeds MAX_MANIFEST_FILES ({MAX_MANIFEST_FILES})",
+                self.files.len()
+            )));
+        }
+        if self.total_size > MAX_MANIFEST_TOTAL_SIZE {
+            return Err(DedupError::ManifestLimitExceeded(format!(
+                "declared total_size {} exceeds MAX_MANIFEST_TOTAL_SIZE ({MAX_MANIFEST_TOTAL_SIZE})",
+                self.total_size
+            )));
+        }
         if let Some(ref thumb) = self.preview_thumbnail_bytes {
             if thumb.len() > MAX_PREVIEW_THUMBNAIL_BYTES {
                 return Err(DedupError::PreviewThumbnailTooLarge {
@@ -512,6 +638,8 @@ impl ContentManifest {
             }
         }
 
+        let mut seen_paths: HashSet<String> = HashSet::with_capacity(self.files.len());
+        let mut total_chunks: usize = 0;
         let mut computed_total: u64 = 0;
         for (file_idx, file) in self.files.iter().enumerate() {
             if !is_safe_rel_path(&file.rel_path) {
@@ -520,11 +648,27 @@ impl ContentManifest {
                     rel_path: file.rel_path.clone(),
                 });
             }
+            let normalized_path = file.rel_path.to_ascii_lowercase();
+            if !seen_paths.insert(normalized_path) {
+                return Err(DedupError::DuplicatePath(file.rel_path.clone()));
+            }
             if file.chunk_size == 0 {
                 return Err(DedupError::InvalidChunkSize {
                     file_idx,
                     chunk_size: 0,
                 });
+            }
+            if file.chunk_size > MAX_MANIFEST_CHUNK_SIZE {
+                return Err(DedupError::ManifestLimitExceeded(format!(
+                    "file {file_idx} chunk_size {} exceeds MAX_MANIFEST_CHUNK_SIZE ({MAX_MANIFEST_CHUNK_SIZE})",
+                    file.chunk_size
+                )));
+            }
+            if file.chunk_count > MAX_MANIFEST_CHUNKS_PER_FILE {
+                return Err(DedupError::ManifestLimitExceeded(format!(
+                    "file {file_idx} chunk_count {} exceeds MAX_MANIFEST_CHUNKS_PER_FILE ({MAX_MANIFEST_CHUNKS_PER_FILE})",
+                    file.chunk_count
+                )));
             }
             let expected = expected_chunks(file.size, file.chunk_size);
             if u64::from(file.chunk_count) != expected {
@@ -540,6 +684,18 @@ impl ContentManifest {
                     declared: file.chunk_count,
                     actual: file.chunk_sha256_list.len(),
                 });
+            }
+            total_chunks = total_chunks
+                .checked_add(file.chunk_sha256_list.len())
+                .ok_or_else(|| {
+                    DedupError::ManifestLimitExceeded(format!(
+                        "total chunks overflowed MAX_MANIFEST_TOTAL_CHUNKS ({MAX_MANIFEST_TOTAL_CHUNKS})"
+                    ))
+                })?;
+            if total_chunks > MAX_MANIFEST_TOTAL_CHUNKS {
+                return Err(DedupError::ManifestLimitExceeded(format!(
+                    "total chunks {total_chunks} exceeds MAX_MANIFEST_TOTAL_CHUNKS ({MAX_MANIFEST_TOTAL_CHUNKS})"
+                )));
             }
             if !is_valid_sha256_hex(&file.file_sha256) {
                 return Err(DedupError::InvalidSha256Hex {
@@ -560,6 +716,11 @@ impl ContentManifest {
             computed_total = computed_total
                 .checked_add(file.size)
                 .ok_or(DedupError::TotalSizeOverflow)?;
+            if computed_total > MAX_MANIFEST_TOTAL_SIZE {
+                return Err(DedupError::ManifestLimitExceeded(format!(
+                    "computed total_size {computed_total} exceeds MAX_MANIFEST_TOTAL_SIZE ({MAX_MANIFEST_TOTAL_SIZE})"
+                )));
+            }
         }
 
         if computed_total != self.total_size {
@@ -641,6 +802,105 @@ impl ContentManifest {
                 chunk_idx,
                 expected: expected_hex.clone(),
                 actual: actual_hex,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Streaming whole-file SHA-256 verifier for assembling and authenticating a manifest file entry.
+///
+/// Enforces strict sequential chunk ordering (`0, 1, .., chunk_count - 1`), verifies each chunk's
+/// exact byte length and per-chunk SHA-256 via [`ContentManifest::verify_chunk_bytes`], and
+/// verifies the concatenated plaintext digest against `entry.file_sha256` in constant time on
+/// [`Self::finish`]. Handles 0-byte files (`size == 0`, `chunk_count == 0`) cleanly.
+#[derive(Debug, Clone)]
+pub struct ManifestFileVerifier<'a> {
+    manifest: &'a ContentManifest,
+    file_idx: usize,
+    hasher: Sha256,
+    next_chunk_idx: u32,
+    bytes_verified: u64,
+}
+
+impl<'a> ManifestFileVerifier<'a> {
+    /// Creates a streaming verifier for `manifest.files[file_idx]` after validating the manifest
+    /// and entry bounds.
+    pub fn new(manifest: &'a ContentManifest, file_idx: usize) -> Result<Self, DedupError> {
+        manifest.validate_manifest()?;
+        if file_idx >= manifest.files.len() {
+            return Err(DedupError::FileIndexOutOfBounds {
+                file_idx,
+                file_count: manifest.files.len(),
+            });
+        }
+        Ok(Self {
+            manifest,
+            file_idx,
+            hasher: Sha256::new(),
+            next_chunk_idx: 0,
+            bytes_verified: 0,
+        })
+    }
+
+    pub fn next_chunk_idx(&self) -> u32 {
+        self.next_chunk_idx
+    }
+
+    pub fn bytes_verified(&self) -> u64 {
+        self.bytes_verified
+    }
+
+    /// Verifies and streams chunk `chunk_idx` in strict sequential order.
+    pub fn push_chunk(&mut self, chunk_idx: u32, plaintext: &[u8]) -> Result<(), DedupError> {
+        if chunk_idx != self.next_chunk_idx {
+            return Err(DedupError::OutOfOrderChunk {
+                file_idx: self.file_idx,
+                expected: self.next_chunk_idx,
+                actual: chunk_idx,
+            });
+        }
+        self.manifest
+            .verify_chunk_bytes(self.file_idx, chunk_idx as usize, plaintext)?;
+        let next_idx = self
+            .next_chunk_idx
+            .checked_add(1)
+            .ok_or(DedupError::TotalSizeOverflow)?;
+        let next_bytes = self
+            .bytes_verified
+            .checked_add(plaintext.len() as u64)
+            .ok_or(DedupError::TotalSizeOverflow)?;
+        self.hasher.update(plaintext);
+        self.next_chunk_idx = next_idx;
+        self.bytes_verified = next_bytes;
+        Ok(())
+    }
+
+    /// Completes whole-file verification, checking that all chunks and bytes were received and
+    /// performing a constant-time SHA-256 comparison against `entry.file_sha256`.
+    pub fn finish(self) -> Result<(), DedupError> {
+        let entry = &self.manifest.files[self.file_idx];
+        if self.next_chunk_idx != entry.chunk_count || self.bytes_verified != entry.size {
+            return Err(DedupError::IncompleteFile {
+                file_idx: self.file_idx,
+                expected_chunks: entry.chunk_count,
+                verified_chunks: self.next_chunk_idx,
+                expected_bytes: entry.size,
+                verified_bytes: self.bytes_verified,
+            });
+        }
+        let expected_bytes =
+            hex::decode(&entry.file_sha256).map_err(|_| DedupError::InvalidSha256Hex {
+                file_idx: self.file_idx,
+                chunk_idx: None,
+                value: entry.file_sha256.clone(),
+            })?;
+        let actual_digest = self.hasher.finalize();
+        if !bool::from(actual_digest.as_slice().ct_eq(expected_bytes.as_slice())) {
+            return Err(DedupError::FileHashMismatch {
+                file_idx: self.file_idx,
+                expected: entry.file_sha256.clone(),
+                actual: hex::encode(actual_digest),
             });
         }
         Ok(())
@@ -768,7 +1028,7 @@ mod tests {
         assert_eq!(restored, wm);
 
         let mut store2 = OriginWatermarkStore::new();
-        store2.restore("g1", "d1", restored);
+        store2.restore("g1", "d1", restored).unwrap();
         assert_eq!(
             store2.check_and_advance("g1", "d1", 260),
             WatermarkVerdict::Duplicate
@@ -802,6 +1062,28 @@ mod tests {
         assert_eq!(
             validate_hop_path("npd_b", &["npd_a".to_string(), "npd_b".to_string()]),
             HopVerdict::LoopDetected
+        );
+
+        // Duplicate hops in hop_path -> LoopDetected (M1A-CG-12)
+        assert_eq!(
+            validate_hop_path("npd_b", &["npd_a".to_string(), "npd_a".to_string()]),
+            HopVerdict::LoopDetected
+        );
+
+        // Empty or whitespace local_device_id or hop entries -> InvalidHopId (M1A-CG-12)
+        assert_eq!(validate_hop_path("", &[]), HopVerdict::InvalidHopId);
+        assert_eq!(validate_hop_path("   ", &[]), HopVerdict::InvalidHopId);
+        assert_eq!(
+            validate_hop_path("npd_b", &["".to_string()]),
+            HopVerdict::InvalidHopId
+        );
+        assert_eq!(
+            validate_hop_path("npd_b", &["npd_a".to_string(), " \t ".to_string()]),
+            HopVerdict::InvalidHopId
+        );
+        assert_eq!(
+            validate_hop_path("npd_b", &["".to_string(), "".to_string()]),
+            HopVerdict::InvalidHopId
         );
     }
 
@@ -1075,5 +1357,279 @@ mod tests {
             store.check_and_advance("g", "d", u64::MAX - 256),
             WatermarkVerdict::ExpiredReplay
         );
+    }
+
+    #[test]
+    fn watermark_restore_enforces_invariants() {
+        let mut store = OriginWatermarkStore::new();
+
+        // high_seq == 0 with all-zero bitmap is valid
+        let zero_ok = OriginWatermark {
+            high_seq: 0,
+            seen_bitmap: [0; 4],
+        };
+        assert_eq!(zero_ok.validate_invariants(), Ok(()));
+        assert_eq!(store.restore("g", "d_zero", zero_ok), Ok(()));
+
+        // high_seq == 0 with any non-zero bit is rejected
+        let zero_bad = OriginWatermark {
+            high_seq: 0,
+            seen_bitmap: [1, 0, 0, 0],
+        };
+        assert_eq!(
+            store.restore("g", "d_bad0", zero_bad),
+            Err(DedupError::InvalidWatermarkState)
+        );
+        assert!(store.get("g", "d_bad0").is_none());
+
+        // high_seq > 0 without bit 0 set is rejected
+        let missing_high = OriginWatermark {
+            high_seq: 10,
+            seen_bitmap: [0b10, 0, 0, 0],
+        };
+        assert_eq!(
+            store.restore("g", "d_bad1", missing_high),
+            Err(DedupError::InvalidWatermarkState)
+        );
+        assert!(store.get("g", "d_bad1").is_none());
+
+        // high_seq == 1 with bit 1 set (seq = 0) is rejected
+        let seq_zero_bit = OriginWatermark {
+            high_seq: 1,
+            seen_bitmap: [0b11, 0, 0, 0],
+        };
+        assert_eq!(
+            store.restore("g", "d_bad2", seq_zero_bit),
+            Err(DedupError::InvalidWatermarkState)
+        );
+
+        // high_seq == 64 with bit 64 set (word 1 bit 0 -> seq = 0) is rejected; bit 63 (seq = 1) is valid
+        let boundary_64_bad = OriginWatermark {
+            high_seq: 64,
+            seen_bitmap: [1, 1, 0, 0],
+        };
+        assert_eq!(
+            boundary_64_bad.validate_invariants(),
+            Err(DedupError::InvalidWatermarkState)
+        );
+        let boundary_64_ok = OriginWatermark {
+            high_seq: 64,
+            seen_bitmap: [1 | (1u64 << 63), 0, 0, 0],
+        };
+        assert_eq!(boundary_64_ok.validate_invariants(), Ok(()));
+
+        // high_seq == 255 with bit 255 set (seq = 0) is rejected; high_seq == 256 with bit 255 set (seq = 1) is valid
+        let boundary_255_bad = OriginWatermark {
+            high_seq: 255,
+            seen_bitmap: [1, 0, 0, 1u64 << 63],
+        };
+        assert_eq!(
+            boundary_255_bad.validate_invariants(),
+            Err(DedupError::InvalidWatermarkState)
+        );
+        let boundary_256_ok = OriginWatermark {
+            high_seq: 256,
+            seen_bitmap: [1, 0, 0, 1u64 << 63],
+        };
+        assert_eq!(boundary_256_ok.validate_invariants(), Ok(()));
+        assert_eq!(store.restore("g", "d_256", boundary_256_ok), Ok(()));
+    }
+
+    #[test]
+    fn manifest_file_verifier_whole_file_integrity_and_zero_byte() {
+        // Multi-chunk valid file assembly
+        let payload: Vec<u8> = (0u8..200).collect();
+        let manifest = build_valid_manifest(&payload, 64);
+        let mut verifier = ManifestFileVerifier::new(&manifest, 0).unwrap();
+        verifier.push_chunk(0, &payload[0..64]).unwrap();
+        verifier.push_chunk(1, &payload[64..128]).unwrap();
+        verifier.push_chunk(2, &payload[128..192]).unwrap();
+        verifier.push_chunk(3, &payload[192..200]).unwrap();
+        assert_eq!(verifier.next_chunk_idx(), 4);
+        assert_eq!(verifier.bytes_verified(), 200);
+        assert_eq!(verifier.finish(), Ok(()));
+
+        // Valid chunk hashes that disagree with whole-file file_sha256 MUST fail finish()!
+        let mut mismatched = build_valid_manifest(&payload, 64);
+        mismatched.files[0].file_sha256 = sha256_hex(b"completely different file");
+        assert_eq!(mismatched.validate_manifest(), Ok(()));
+        let mut bad_verifier = ManifestFileVerifier::new(&mismatched, 0).unwrap();
+        bad_verifier.push_chunk(0, &payload[0..64]).unwrap();
+        bad_verifier.push_chunk(1, &payload[64..128]).unwrap();
+        bad_verifier.push_chunk(2, &payload[128..192]).unwrap();
+        bad_verifier.push_chunk(3, &payload[192..200]).unwrap();
+        assert!(matches!(
+            bad_verifier.finish(),
+            Err(DedupError::FileHashMismatch { file_idx: 0, .. })
+        ));
+
+        // Out-of-order chunk push rejected without corrupting verifier state
+        let mut ooo = ManifestFileVerifier::new(&manifest, 0).unwrap();
+        assert_eq!(
+            ooo.push_chunk(1, &payload[64..128]),
+            Err(DedupError::OutOfOrderChunk {
+                file_idx: 0,
+                expected: 0,
+                actual: 1,
+            })
+        );
+        // Calling finish() early fails with IncompleteFile
+        ooo.push_chunk(0, &payload[0..64]).unwrap();
+        assert!(matches!(
+            ooo.finish(),
+            Err(DedupError::IncompleteFile {
+                file_idx: 0,
+                expected_chunks: 4,
+                verified_chunks: 1,
+                expected_bytes: 200,
+                verified_bytes: 64,
+            })
+        ));
+
+        // 0-byte file succeeds when file_sha256 == SHA-256("")
+        let empty_manifest = build_valid_manifest(&[], 64);
+        let empty_verifier = ManifestFileVerifier::new(&empty_manifest, 0).unwrap();
+        assert_eq!(empty_verifier.finish(), Ok(()));
+
+        // 0-byte file fails finish() if file_sha256 != SHA-256("")
+        let mut bad_empty = build_valid_manifest(&[], 64);
+        bad_empty.files[0].file_sha256 = sha256_hex(b"not empty");
+        let bad_empty_verifier = ManifestFileVerifier::new(&bad_empty, 0).unwrap();
+        assert!(matches!(
+            bad_empty_verifier.finish(),
+            Err(DedupError::FileHashMismatch { file_idx: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn manifest_rejects_duplicate_case_colliding_paths_and_dos_limits() {
+        let empty_sha = sha256_hex(b"");
+
+        // Exact duplicate and case-colliding rel_path rejected
+        let dup_manifest = ContentManifest {
+            manifest_version: MANIFEST_VERSION_V1,
+            total_size: 0,
+            file_count: 2,
+            files: vec![
+                ManifestFileEntry {
+                    rel_path: "Docs/Readme.txt".to_string(),
+                    size: 0,
+                    file_sha256: empty_sha.clone(),
+                    chunk_size: 64,
+                    chunk_count: 0,
+                    chunk_sha256_list: Vec::new(),
+                },
+                ManifestFileEntry {
+                    rel_path: "docs/readme.txt".to_string(),
+                    size: 0,
+                    file_sha256: empty_sha.clone(),
+                    chunk_size: 64,
+                    chunk_count: 0,
+                    chunk_sha256_list: Vec::new(),
+                },
+            ],
+            preview_thumbnail_bytes: None,
+        };
+        assert_eq!(
+            dup_manifest.validate_manifest(),
+            Err(DedupError::DuplicatePath("docs/readme.txt".to_string()))
+        );
+
+        // 1. MAX_MANIFEST_FILES exceeded
+        let too_many_files: Vec<ManifestFileEntry> = (0..=MAX_MANIFEST_FILES)
+            .map(|i| ManifestFileEntry {
+                rel_path: format!("f_{i}.bin"),
+                size: 0,
+                file_sha256: empty_sha.clone(),
+                chunk_size: 64,
+                chunk_count: 0,
+                chunk_sha256_list: Vec::new(),
+            })
+            .collect();
+        let m_files = ContentManifest {
+            manifest_version: MANIFEST_VERSION_V1,
+            total_size: 0,
+            file_count: too_many_files.len() as u32,
+            files: too_many_files,
+            preview_thumbnail_bytes: None,
+        };
+        assert!(matches!(
+            m_files.validate_manifest(),
+            Err(DedupError::ManifestLimitExceeded(_))
+        ));
+
+        // 2. MAX_MANIFEST_CHUNK_SIZE exceeded
+        let mut m_chunk_size = build_valid_manifest(b"abc", 64);
+        m_chunk_size.files[0].chunk_size = MAX_MANIFEST_CHUNK_SIZE + 1;
+        assert!(matches!(
+            m_chunk_size.validate_manifest(),
+            Err(DedupError::ManifestLimitExceeded(_))
+        ));
+
+        // 3. MAX_MANIFEST_CHUNKS_PER_FILE exceeded
+        let m_chunks_per_file = ContentManifest {
+            manifest_version: MANIFEST_VERSION_V1,
+            total_size: u64::from(MAX_MANIFEST_CHUNKS_PER_FILE) + 1,
+            file_count: 1,
+            files: vec![ManifestFileEntry {
+                rel_path: "huge_chunks.bin".to_string(),
+                size: u64::from(MAX_MANIFEST_CHUNKS_PER_FILE) + 1,
+                file_sha256: empty_sha.clone(),
+                chunk_size: 1,
+                chunk_count: MAX_MANIFEST_CHUNKS_PER_FILE + 1,
+                chunk_sha256_list: Vec::new(),
+            }],
+            preview_thumbnail_bytes: None,
+        };
+        assert!(matches!(
+            m_chunks_per_file.validate_manifest(),
+            Err(DedupError::ManifestLimitExceeded(_))
+        ));
+
+        // 4. MAX_MANIFEST_TOTAL_CHUNKS exceeded across multiple valid-per-file entries
+        // 3 files x 43_691 chunks = 131_073 > 131_072
+        let per_file = 43_691usize;
+        let chunk_list = vec![empty_sha.clone(); per_file];
+        let m_total_chunks = ContentManifest {
+            manifest_version: MANIFEST_VERSION_V1,
+            total_size: (per_file as u64) * 3,
+            file_count: 3,
+            files: (0..3)
+                .map(|i| ManifestFileEntry {
+                    rel_path: format!("part_{i}.bin"),
+                    size: per_file as u64,
+                    file_sha256: empty_sha.clone(),
+                    chunk_size: 1,
+                    chunk_count: per_file as u32,
+                    chunk_sha256_list: chunk_list.clone(),
+                })
+                .collect(),
+            preview_thumbnail_bytes: None,
+        };
+        assert!(matches!(
+            m_total_chunks.validate_manifest(),
+            Err(DedupError::ManifestLimitExceeded(_))
+        ));
+
+        // 5. MAX_MANIFEST_TOTAL_SIZE exceeded
+        let m_total_size = ContentManifest {
+            manifest_version: MANIFEST_VERSION_V1,
+            total_size: MAX_MANIFEST_TOTAL_SIZE + 1,
+            file_count: 1,
+            files: vec![ManifestFileEntry {
+                rel_path: "giant.bin".to_string(),
+                size: MAX_MANIFEST_TOTAL_SIZE + 1,
+                file_sha256: empty_sha,
+                chunk_size: MAX_MANIFEST_CHUNK_SIZE,
+                chunk_count: expected_chunks(MAX_MANIFEST_TOTAL_SIZE + 1, MAX_MANIFEST_CHUNK_SIZE)
+                    as u32,
+                chunk_sha256_list: Vec::new(),
+            }],
+            preview_thumbnail_bytes: None,
+        };
+        assert!(matches!(
+            m_total_size.validate_manifest(),
+            Err(DedupError::ManifestLimitExceeded(_))
+        ));
     }
 }

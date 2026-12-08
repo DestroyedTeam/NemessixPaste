@@ -67,6 +67,7 @@ pub const DEFAULT_TOKEN_TTL_MS: u64 = 180_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spake2Error {
     ZeroScalar,
+    ZeroPasswordScalar,
     InvalidPointEncoding,
     PointNotOnCurve,
     IdentityPoint,
@@ -79,6 +80,8 @@ pub enum Spake2Error {
     Canonical(CanonicalError),
     InvalidInviteUri(&'static str),
     InviteExpired,
+    JoinIntentExpired,
+    JoinIntentSessionMismatch(&'static str),
     TokenCommitmentMismatch,
     InvalidJoinMode(String),
     InvalidFieldLength {
@@ -92,6 +95,7 @@ impl std::fmt::Display for Spake2Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ZeroScalar => write!(f, "SPAKE2 ephemeral scalar must be non-zero"),
+            Self::ZeroPasswordScalar => write!(f, "SPAKE2 derived password scalar w must be non-zero"),
             Self::InvalidPointEncoding => {
                 write!(f, "expected 65-byte uncompressed SEC1 P-256 point (0x04 || X || Y)")
             }
@@ -112,6 +116,10 @@ impl std::fmt::Display for Spake2Error {
             Self::Canonical(e) => write!(f, "canonical encoding error: {e}"),
             Self::InvalidInviteUri(msg) => write!(f, "invalid npp4://v4/ invite URI: {msg}"),
             Self::InviteExpired => write!(f, "signed invite has expired"),
+            Self::JoinIntentExpired => write!(f, "JoinIntent has expired"),
+            Self::JoinIntentSessionMismatch(field) => {
+                write!(f, "JoinIntent live pairing session mismatch: {field}")
+            }
             Self::TokenCommitmentMismatch => {
                 write!(f, "invite token commitment does not match joinMode/ephemeralJoinToken")
             }
@@ -166,7 +174,13 @@ pub fn reduce_wide_48_mod_n(bytes: &[u8; 48]) -> Scalar {
 /// - `salt = SHA-256(b"np-v4-w" || session_id[16] || a_device_id.as_bytes())`
 /// - `okm48 = HKDF-SHA256(salt, ikm = secret_input, info = b"NemessixPaste-v4-SPAKE2-w", L = 48)`
 /// - `w = OS2IP(okm48) mod n_P256`
-pub fn derive_spake2_w(secret_input: &[u8], session_id: &[u8; 16], a_device_id: &str) -> Scalar {
+///
+/// Rejects `w == 0` with `Spake2Error::ZeroPasswordScalar`.
+pub fn derive_spake2_w(
+    secret_input: &[u8],
+    session_id: &[u8; 16],
+    a_device_id: &str,
+) -> Result<Scalar, Spake2Error> {
     let mut hasher = Sha256::new();
     hasher.update(SPAKE2_W_SALT_PREFIX);
     hasher.update(session_id);
@@ -178,7 +192,11 @@ pub fn derive_spake2_w(secret_input: &[u8], session_id: &[u8; 16], a_device_id: 
     hk.expand(SPAKE2_W_HKDF_INFO, &mut *okm48)
         .expect("48-byte HKDF-SHA256 output is always valid");
 
-    reduce_wide_48_mod_n(&okm48)
+    let w = reduce_wide_48_mod_n(&okm48);
+    if bool::from(w.is_zero()) {
+        return Err(Spake2Error::ZeroPasswordScalar);
+    }
+    Ok(w)
 }
 
 /// Decode RFC 9382 §4 P-256 generator point `M`.
@@ -585,14 +603,16 @@ impl Spake2Initiator {
         session_id: [u8; 16],
         b_device_id: impl Into<String>,
         a_device_id: impl Into<String>,
-    ) -> Self {
+    ) -> Result<Self, Spake2Error> {
         let a_id = a_device_id.into();
-        let w = derive_spake2_w(secret_input, &session_id, &a_id);
+        let w = derive_spake2_w(secret_input, &session_id, &a_id)?;
         let b_id = b_device_id.into();
         loop {
             let x = generate_nonzero_scalar();
-            if let Ok(state) = Self::from_scalar(w, x, session_id, b_id.clone(), a_id.clone()) {
-                return state;
+            match Self::from_scalar(w, x, session_id, b_id.clone(), a_id.clone()) {
+                Ok(state) => return Ok(state),
+                Err(Spake2Error::IdentityPoint) => continue,
+                Err(err) => return Err(err),
             }
         }
     }
@@ -605,6 +625,9 @@ impl Spake2Initiator {
         b_device_id: impl Into<String>,
         a_device_id: impl Into<String>,
     ) -> Result<Self, Spake2Error> {
+        if bool::from(w.is_zero()) {
+            return Err(Spake2Error::ZeroPasswordScalar);
+        }
         if bool::from(x.is_zero()) {
             return Err(Spake2Error::ZeroScalar);
         }
@@ -687,14 +710,16 @@ impl Spake2Acceptor {
         session_id: [u8; 16],
         b_device_id: impl Into<String>,
         a_device_id: impl Into<String>,
-    ) -> Self {
+    ) -> Result<Self, Spake2Error> {
         let a_id = a_device_id.into();
-        let w = derive_spake2_w(secret_input, &session_id, &a_id);
+        let w = derive_spake2_w(secret_input, &session_id, &a_id)?;
         let b_id = b_device_id.into();
         loop {
             let y = generate_nonzero_scalar();
-            if let Ok(state) = Self::from_scalar(w, y, session_id, b_id.clone(), a_id.clone()) {
-                return state;
+            match Self::from_scalar(w, y, session_id, b_id.clone(), a_id.clone()) {
+                Ok(state) => return Ok(state),
+                Err(Spake2Error::IdentityPoint) => continue,
+                Err(err) => return Err(err),
             }
         }
     }
@@ -707,6 +732,9 @@ impl Spake2Acceptor {
         b_device_id: impl Into<String>,
         a_device_id: impl Into<String>,
     ) -> Result<Self, Spake2Error> {
+        if bool::from(w.is_zero()) {
+            return Err(Spake2Error::ZeroPasswordScalar);
+        }
         if bool::from(y.is_zero()) {
             return Err(Spake2Error::ZeroScalar);
         }
@@ -869,6 +897,20 @@ pub struct JoinIntent {
     pub member_acceptance_sig: Vec<u8>,
 }
 
+/// Expected live SPAKE2 pairing session context required to validate a `JoinIntent`
+/// during an active pairing handshake (prevents cross-session `JoinIntent` transplants and replay).
+#[derive(Debug, Clone, Copy)]
+pub struct LivePairingSessionContext<'a> {
+    pub expected_group_id: &'a str,
+    pub expected_inviter_device_id: &'a str,
+    pub expected_inviter_sign_pub: &'a [u8; 32],
+    pub expected_session_id: &'a [u8; 16],
+    pub expected_nonce_a: &'a [u8; 16],
+    pub expected_nonce_b: &'a [u8; 16],
+    pub expected_spake_transcript_hash: &'a [u8; 32],
+    pub now_ms: u64,
+}
+
 impl JoinIntent {
     /// Deterministic `CanonicalWriter v4` preimage for `JoinIntent` (§2.3.1 / §4.3.1):
     /// `Canonical("NemessixPaste-JoinIntent-v4", 1:u32_be(protocol_version), 2:group_id,
@@ -906,8 +948,14 @@ impl JoinIntent {
     }
 
     /// Verify `protocol_version == 4`, self-certifying inviter & target device IDs,
-    /// and strict RFC 8032 Ed25519 `member_acceptance_sig`.
-    pub fn verify(&self) -> Result<(), Spake2Error> {
+    /// and strict RFC 8032 Ed25519 `member_acceptance_sig` ONLY.
+    ///
+    /// **Historical DAG replay only:** This method intentionally skips live expiry
+    /// (`expires_at_ms`) and live SPAKE2 session context bindings (`group_id`,
+    /// `inviter_device_id`, `inviter_sign_pub`, `session_id`, `nonce_a`, `nonce_b`,
+    /// `spake_transcript_hash`). Live pairing verification MUST call
+    /// [`JoinIntent::verify_against_session`].
+    pub fn verify_historical_signature_only(&self) -> Result<(), Spake2Error> {
         if self.protocol_version != PROTOCOL_VERSION_V4 {
             return Err(Spake2Error::UnsupportedProtocolVersion(
                 self.protocol_version,
@@ -926,6 +974,53 @@ impl JoinIntent {
         let preimage = self.canonical_bytes()?;
         ed25519_verify_strict(&self.target_sign_pub, &preimage, &sig)
             .map_err(|_| Spake2Error::SignatureVerificationFailed)
+    }
+
+    /// Strictly verify this `JoinIntent` against a live SPAKE2 pairing session context.
+    ///
+    /// Checks:
+    /// 1. [`JoinIntent::verify_historical_signature_only`] (version, device IDs, strict Ed25519 sig);
+    /// 2. Exact `group_id` and `inviter_device_id` match;
+    /// 3. Constant-time match of `inviter_sign_pub`, `session_id`, `nonce_a`, `nonce_b`, and
+    ///    `spake_transcript_hash`;
+    /// 4. Live expiry (`ctx.now_ms <= self.expires_at_ms`).
+    pub fn verify_against_session(
+        &self,
+        ctx: &LivePairingSessionContext<'_>,
+    ) -> Result<(), Spake2Error> {
+        self.verify_historical_signature_only()?;
+
+        if self.group_id != ctx.expected_group_id {
+            return Err(Spake2Error::JoinIntentSessionMismatch("group_id"));
+        }
+        if self.inviter_device_id != ctx.expected_inviter_device_id {
+            return Err(Spake2Error::JoinIntentSessionMismatch("inviter_device_id"));
+        }
+        if !bool::from(self.inviter_sign_pub.ct_eq(ctx.expected_inviter_sign_pub)) {
+            return Err(Spake2Error::JoinIntentSessionMismatch("inviter_sign_pub"));
+        }
+        if !bool::from(self.session_id.ct_eq(ctx.expected_session_id)) {
+            return Err(Spake2Error::JoinIntentSessionMismatch("session_id"));
+        }
+        if !bool::from(self.nonce_a.ct_eq(ctx.expected_nonce_a)) {
+            return Err(Spake2Error::JoinIntentSessionMismatch("nonce_a"));
+        }
+        if !bool::from(self.nonce_b.ct_eq(ctx.expected_nonce_b)) {
+            return Err(Spake2Error::JoinIntentSessionMismatch("nonce_b"));
+        }
+        if !bool::from(
+            self.spake_transcript_hash
+                .ct_eq(ctx.expected_spake_transcript_hash),
+        ) {
+            return Err(Spake2Error::JoinIntentSessionMismatch(
+                "spake_transcript_hash",
+            ));
+        }
+        if ctx.now_ms > self.expires_at_ms {
+            return Err(Spake2Error::JoinIntentExpired);
+        }
+
+        Ok(())
     }
 }
 
@@ -1686,8 +1781,8 @@ mod tests {
 
         // 1. 6-digit PIN mode
         let pin = b"482917";
-        let init = Spake2Initiator::new(pin, session_id, dev_b.device_id(), dev_a.device_id());
-        let acc = Spake2Acceptor::new(pin, session_id, dev_b.device_id(), dev_a.device_id());
+        let init = Spake2Initiator::new(pin, session_id, dev_b.device_id(), dev_a.device_id()).unwrap();
+        let acc = Spake2Acceptor::new(pin, session_id, dev_b.device_id(), dev_a.device_id()).unwrap();
         let pa = *init.public_share();
         let pb = *acc.public_share();
 
@@ -1735,8 +1830,10 @@ mod tests {
 
         // 2. 16-byte ephemeralJoinToken mode
         let token = [0x9Bu8; 16];
-        let init2 = Spake2Initiator::new(&token, session_id, dev_b.device_id(), dev_a.device_id());
-        let acc2 = Spake2Acceptor::new(&token, session_id, dev_b.device_id(), dev_a.device_id());
+        let init2 =
+            Spake2Initiator::new(&token, session_id, dev_b.device_id(), dev_a.device_id()).unwrap();
+        let acc2 =
+            Spake2Acceptor::new(&token, session_id, dev_b.device_id(), dev_a.device_id()).unwrap();
         let pa2 = *init2.public_share();
         let pb2 = *acc2.public_share();
         let keys_b2 = init2.finish(&pb2).unwrap();
@@ -1752,8 +1849,11 @@ mod tests {
         let dev_b = DeviceIdentity::from_seeds([0x41; 32], [0x42; 32]);
         let session_id = [0x77; 16];
 
-        let init = Spake2Initiator::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id());
-        let acc = Spake2Acceptor::new(b"654321", session_id, dev_b.device_id(), dev_a.device_id());
+        let init =
+            Spake2Initiator::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id())
+                .unwrap();
+        let acc = Spake2Acceptor::new(b"654321", session_id, dev_b.device_id(), dev_a.device_id())
+            .unwrap();
         let pa = *init.public_share();
         let pb = *acc.public_share();
         let keys_b = init.finish(&pb).unwrap();
@@ -1774,9 +1874,11 @@ mod tests {
 
         // Matching PIN, but tampered confirmB / confirmA / receiptMac
         let init_ok =
-            Spake2Initiator::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id());
+            Spake2Initiator::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id())
+                .unwrap();
         let acc_ok =
-            Spake2Acceptor::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id());
+            Spake2Acceptor::new(b"123456", session_id, dev_b.device_id(), dev_a.device_id())
+                .unwrap();
         let pa_ok = *init_ok.public_share();
         let pb_ok = *acc_ok.public_share();
         let kb = init_ok.finish(&pb_ok).unwrap();
@@ -1810,8 +1912,11 @@ mod tests {
         let dev_b = DeviceIdentity::from_seeds([0x61; 32], [0x62; 32]);
         let session_id = [0x88; 16];
 
-        let init = Spake2Initiator::new(b"999999", session_id, dev_b.device_id(), dev_a.device_id());
-        let acc = Spake2Acceptor::new(b"999999", session_id, dev_b.device_id(), dev_a.device_id());
+        let init =
+            Spake2Initiator::new(b"999999", session_id, dev_b.device_id(), dev_a.device_id())
+                .unwrap();
+        let acc = Spake2Acceptor::new(b"999999", session_id, dev_b.device_id(), dev_a.device_id())
+            .unwrap();
 
         // Compressed SEC1 (33B) rejected
         assert_eq!(
@@ -1839,7 +1944,7 @@ mod tests {
         );
 
         // Crafted pB = w * N forces K = x * (pB - w*N) = x * O = O (identity) -> MUST reject!
-        let w = derive_spake2_w(b"999999", &session_id, dev_a.device_id());
+        let w = derive_spake2_w(b"999999", &session_id, dev_a.device_id()).unwrap();
         let evil_pb = encode_uncompressed_point(&(generator_n() * w)).unwrap();
         assert_eq!(
             init.compute_shared_point(&evil_pb).unwrap_err(),
@@ -1862,6 +1967,18 @@ mod tests {
             Spake2Acceptor::from_scalar(w, Scalar::ZERO, session_id, "b", "a").unwrap_err(),
             Spake2Error::ZeroScalar
         );
+
+        // Zero password scalar w rejected
+        assert_eq!(
+            Spake2Initiator::from_scalar(Scalar::ZERO, Scalar::ONE, session_id, "b", "a")
+                .unwrap_err(),
+            Spake2Error::ZeroPasswordScalar
+        );
+        assert_eq!(
+            Spake2Acceptor::from_scalar(Scalar::ZERO, Scalar::ONE, session_id, "b", "a")
+                .unwrap_err(),
+            Spake2Error::ZeroPasswordScalar
+        );
     }
 
     #[test]
@@ -1869,8 +1986,11 @@ mod tests {
         let dev_a = DeviceIdentity::from_seeds([0xA1; 32], [0xA2; 32]);
         let dev_b = DeviceIdentity::from_seeds([0xB1; 32], [0xB2; 32]);
         let session_id = [0x10; 16];
-        let init = Spake2Initiator::new(b"112233", session_id, dev_b.device_id(), dev_a.device_id());
-        let acc = Spake2Acceptor::new(b"112233", session_id, dev_b.device_id(), dev_a.device_id());
+        let init =
+            Spake2Initiator::new(b"112233", session_id, dev_b.device_id(), dev_a.device_id())
+                .unwrap();
+        let acc = Spake2Acceptor::new(b"112233", session_id, dev_b.device_id(), dev_a.device_id())
+            .unwrap();
 
         let mut payload = HelloAckPayload {
             session_id,
@@ -1908,10 +2028,13 @@ mod tests {
     fn join_intent_sign_verify_and_transcript_hash_flip_rejected() {
         let dev_a = DeviceIdentity::from_seeds([0xC1; 32], [0xC2; 32]);
         let dev_b = DeviceIdentity::from_seeds([0xD1; 32], [0xD2; 32]);
+        let dev_other = DeviceIdentity::from_seeds([0xE1; 32], [0xE2; 32]);
+        let group_id = group_id_from_bytes(&[0x44; 16]);
+        let other_group_id = group_id_from_bytes(&[0x45; 16]);
 
         let mut intent = JoinIntent {
             protocol_version: 4,
-            group_id: group_id_from_bytes(&[0x44; 16]),
+            group_id: group_id.clone(),
             inviter_device_id: dev_a.device_id().to_string(),
             inviter_sign_pub: *dev_a.sign_public(),
             target_device_id: dev_b.device_id().to_string(),
@@ -1929,13 +2052,117 @@ mod tests {
             member_acceptance_sig: Vec::new(),
         };
         intent.sign(dev_b.sign_secret()).unwrap();
-        assert!(intent.verify().is_ok());
+        assert!(intent.verify_historical_signature_only().is_ok());
 
-        // Flip 1 bit of spake_transcript_hash -> MUST reject
+        let live_ctx = LivePairingSessionContext {
+            expected_group_id: &group_id,
+            expected_inviter_device_id: dev_a.device_id(),
+            expected_inviter_sign_pub: dev_a.sign_public(),
+            expected_session_id: &[0x21; 16],
+            expected_nonce_a: &[0x22; 16],
+            expected_nonce_b: &[0x23; 16],
+            expected_spake_transcript_hash: &[0xEE; 32],
+            now_ms: 1_800_000_000_000,
+        };
+        assert!(intent.verify_against_session(&live_ctx).is_ok());
+
+        // Expired live session rejected (now_ms > expires_at_ms)
+        let expired_ctx = LivePairingSessionContext {
+            now_ms: 1_800_000_000_001,
+            ..live_ctx
+        };
+        assert_eq!(
+            intent.verify_against_session(&expired_ctx).unwrap_err(),
+            Spake2Error::JoinIntentExpired
+        );
+
+        // Cross-session transplant: wrong spake_transcript_hash
+        let wrong_transcript = [0xEF; 32];
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_spake_transcript_hash: &wrong_transcript,
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("spake_transcript_hash")
+        );
+
+        // Cross-session transplant: wrong session_id
+        let wrong_sid = [0x29; 16];
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_session_id: &wrong_sid,
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("session_id")
+        );
+
+        // Cross-session transplant: wrong nonce_a
+        let wrong_na = [0x2A; 16];
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_nonce_a: &wrong_na,
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("nonce_a")
+        );
+
+        // Cross-session transplant: wrong nonce_b
+        let wrong_nb = [0x2B; 16];
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_nonce_b: &wrong_nb,
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("nonce_b")
+        );
+
+        // Cross-session transplant: wrong group_id
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_group_id: &other_group_id,
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("group_id")
+        );
+
+        // Cross-session transplant: wrong inviter_device_id
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_inviter_device_id: dev_other.device_id(),
+                    expected_inviter_sign_pub: dev_other.sign_public(),
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("inviter_device_id")
+        );
+
+        // Cross-session transplant: wrong inviter_sign_pub
+        assert_eq!(
+            intent
+                .verify_against_session(&LivePairingSessionContext {
+                    expected_inviter_sign_pub: dev_other.sign_public(),
+                    ..live_ctx
+                })
+                .unwrap_err(),
+            Spake2Error::JoinIntentSessionMismatch("inviter_sign_pub")
+        );
+
+        // Flip 1 bit of spake_transcript_hash -> MUST reject signature
         let mut flipped = intent.clone();
         flipped.spake_transcript_hash[0] ^= 0x01;
         assert_eq!(
-            flipped.verify().unwrap_err(),
+            flipped.verify_historical_signature_only().unwrap_err(),
             Spake2Error::SignatureVerificationFailed
         );
 
@@ -1943,7 +2170,7 @@ mod tests {
         let mut wrong_ver = intent.clone();
         wrong_ver.protocol_version = 3;
         assert_eq!(
-            wrong_ver.verify().unwrap_err(),
+            wrong_ver.verify_historical_signature_only().unwrap_err(),
             Spake2Error::UnsupportedProtocolVersion(3)
         );
     }

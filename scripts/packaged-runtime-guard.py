@@ -278,19 +278,21 @@ def verify_rust_core_package(path, target):
             raise ValueError(f"Unexpected Rust core library filename {package_path.name!r} for {norm_target} (expected {lib_name!r})")
         return _verify_native_binary_bytes(package_path.read_bytes(), norm_target, package_path)
 
-    # Directory inspection:
+    # Directory inspection: verify ALL matching locations without short-circuiting so a
+    # valid JAR entry or JNA-layout file can never mask a wrong-arch or corrupt sibling
+    # unpacked library (or vice versa).
+    verified = []
+
     # 1. Exact JNA-layout `<target>/<lib_name>` files on disk (including nested app layouts).
     direct_matches = sorted(
         candidate
         for candidate in package_path.rglob(lib_name)
         if candidate.is_file() and candidate.parent.name == norm_target
     )
-    if direct_matches:
-        verified = [_verify_native_binary_bytes(candidate.read_bytes(), norm_target, candidate) for candidate in direct_matches]
-        return verified[0]
+    for candidate in direct_matches:
+        verified.append(_verify_native_binary_bytes(candidate.read_bytes(), norm_target, candidate))
 
     # 2. JAR files inside the directory (e.g., .app/Contents/app/*.jar, app/*.jar, lib/app/*.jar).
-    jar_matches = []
     for jar_path in sorted(package_path.rglob("*.jar")):
         if not jar_path.is_file():
             continue
@@ -298,11 +300,15 @@ def verify_rust_core_package(path, target):
             with zipfile.ZipFile(jar_path, "r") as zf:
                 matched_entry = _find_zip_entry(zf, expected_entry)
                 if matched_entry is not None:
-                    jar_matches.append(_verify_native_binary_bytes(zf.read(matched_entry), norm_target, f"{jar_path}!/{matched_entry}"))
+                    verified.append(
+                        _verify_native_binary_bytes(
+                            zf.read(matched_entry),
+                            norm_target,
+                            f"{jar_path}!/{matched_entry}",
+                        )
+                    )
         except zipfile.BadZipFile:
             continue
-    if jar_matches:
-        return jar_matches[0]
 
     # 3. Extracted flat native libraries whose parent directory is not another JNA arch directory.
     extracted_matches = sorted(
@@ -310,8 +316,10 @@ def verify_rust_core_package(path, target):
         for candidate in package_path.rglob(lib_name)
         if candidate.is_file() and candidate.parent.name not in RUST_CORE_LIB_NAMES
     )
-    if extracted_matches:
-        verified = [_verify_native_binary_bytes(candidate.read_bytes(), norm_target, candidate) for candidate in extracted_matches]
+    for candidate in extracted_matches:
+        verified.append(_verify_native_binary_bytes(candidate.read_bytes(), norm_target, candidate))
+
+    if verified:
         return verified[0]
 
     raise ValueError(f"No Rust core library for {norm_target} ({expected_entry}) found in {package_path}")
