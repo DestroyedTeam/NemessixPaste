@@ -3,14 +3,10 @@ package com.destroyedteam.nemessixpaste.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,7 +39,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,10 +56,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -84,11 +76,9 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowT
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.PasteData
-import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.BubbleWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
-import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.paste.PasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.createPasteDataScope
 import com.destroyedteam.nemessixpaste.ui.paste.edit.PasteHtmlEditContentView
@@ -109,157 +99,134 @@ import org.koin.compose.koinInject
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 private val AppleFluidOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val BUBBLE_EDGE_MARGIN = 16.dp
 private val BUBBLE_VERTICAL_GAP = 10.dp
+private val BUBBLE_TOP_MARGIN = 8.dp
 private val BUBBLE_BEACON_WIDTH = 40.dp
 private val BUBBLE_BEACON_HEIGHT = 4.dp
-private val BUBBLE_CORNER_INSET = 32.dp
-private val BUBBLE_WIDTH = 576.dp
+internal val BUBBLE_DEFAULT_WIDTH = 576.dp
+internal val BUBBLE_DEFAULT_HEIGHT = 368.dp
+internal val BUBBLE_MIN_WIDTH = 360.dp
+internal val BUBBLE_MIN_HEIGHT = 240.dp
 
 /**
- * Exact screen coordinates and flush bottom-edge tracking beacon position for the Anchor Option A
- * floating inspector window.
+ * Stationary bottom-center screen geometry for the floating [BubbleWindow] inspector.
+ *
+ * All dimensions depend solely on the hosting display and `SearchWindow` geometry so switching
+ * cards, changing tabs, or scrolling the shelf never resizes or shifts the native window.
  */
 internal data class BubbleAnchorLayout(
     val bubbleX: Dp,
     val bubbleY: Dp,
+    val bubbleWidth: Dp,
+    val bubbleHeight: Dp,
     val beaconFraction: Float,
 )
 
-internal fun resolveSearchListDensity(
-    searchListDensity: Density?,
-    fallbackDensity: Density,
-): Density = searchListDensity ?: fallbackDensity
-
 /**
- * Computes the horizontal center of a visible [LazyRow] card in `SearchWindow` coordinates.
+ * Computes fixed, display-fitted dimensions for [BubbleWindow] based solely on the hosting
+ * display and `SearchWindow` bounds.
  *
- * In Compose `LazyRow`, `itemOffsetPx` is relative to `beforeContentPadding` (e.g. `20.dp`), so
- * adding `beforeContentPaddingPx` yields the exact card center inside `SearchWindow`.
+ * - Standard displays use the exact `576×368dp` design frame.
+ * - Narrow displays (`searchWindowWidth < 608dp`, i.e., `576dp + 2 * 16dp` margins) shrink
+ *   horizontally so the bubble stays centered inside `SearchWindow` with zero right-edge overflow.
+ * - Short or high-DPI displays clamp height to the usable band above `SearchWindow` so the
+ *   bubble never overlaps the search bar or extends above [monitorTopY].
  */
-internal fun computeCardCenterXInSearchWindow(
-    itemOffsetPx: Int,
-    itemSizePx: Int,
-    beforeContentPaddingPx: Int,
-    density: Density,
-): Dp = with(density) { (beforeContentPaddingPx + itemOffsetPx + itemSizePx / 2).toDp() }
+internal fun computeBubbleWindowSize(
+    searchWindowWidth: Dp = 1440.dp,
+    searchWindowY: Dp = 820.dp,
+    monitorTopY: Dp = 0.dp,
+    desiredWidth: Dp = BUBBLE_DEFAULT_WIDTH,
+    desiredHeight: Dp = BUBBLE_DEFAULT_HEIGHT,
+    edgeMargin: Dp = BUBBLE_EDGE_MARGIN,
+    verticalGap: Dp = BUBBLE_VERTICAL_GAP,
+    topMargin: Dp = BUBBLE_TOP_MARGIN,
+): DpSize {
+    val maxUsableWidth =
+        if (searchWindowWidth > 0.dp) {
+            (searchWindowWidth - edgeMargin * 2).coerceAtLeast(minOf(BUBBLE_MIN_WIDTH, searchWindowWidth))
+        } else {
+            desiredWidth
+        }
+    val width = minOf(desiredWidth, maxUsableWidth).coerceAtLeast(1.dp)
 
-/**
- * Predicts the horizontal resting center of an off-screen card while the shelf is starting its
- * minimal-delta smooth scroll (e.g., card #7 entering from the right edge of a 6-card viewport),
- * preventing any center-of-screen flash before the first layout frame arrives.
- */
-internal fun estimateOffscreenCardCenterX(
-    targetIndex: Int,
-    firstVisibleIndex: Int?,
-    lastVisibleIndex: Int?,
-    searchWindowWidth: Dp,
-    cardWidth: Dp,
-    railPadding: Dp = 20.dp,
-): Dp? {
-    if (firstVisibleIndex == null || lastVisibleIndex == null) return null
-    return when {
-        targetIndex > lastVisibleIndex -> (searchWindowWidth - railPadding - cardWidth / 2).coerceAtLeast(cardWidth / 2)
-        targetIndex < firstVisibleIndex -> railPadding + cardWidth / 2
-        else -> null
-    }
+    val availableAboveShelf = searchWindowY - monitorTopY - verticalGap - topMargin
+    val height =
+        if (searchWindowY > monitorTopY + verticalGap) {
+            val hardCap = (searchWindowY - monitorTopY - verticalGap).coerceAtLeast(1.dp)
+            val targetCap = availableAboveShelf.coerceAtLeast(minOf(BUBBLE_MIN_HEIGHT, hardCap))
+            minOf(desiredHeight, targetCap, hardCap).coerceAtLeast(1.dp)
+        } else {
+            desiredHeight.coerceAtLeast(1.dp)
+        }
+
+    return DpSize(width = width, height = height)
 }
 
 /**
- * Computes the screen position of [BubbleWindow] and its flush bottom tracking beacon (Anchor
- * Option A). The window clamps cleanly inside `[searchX + edgeMargin, searchX + searchWidth -
- * bubbleWidth - edgeMargin]` while `beaconFraction` shifts along the bottom rim to stay aligned
- * directly above `itemCenterXInSearchWindow`.
+ * Computes the stationary bottom-center screen frame of [BubbleWindow] cleanly above
+ * `SearchWindow`. Keeping `bubbleX` horizontally centered on `SearchWindow`, `beaconFraction`
+ * fixed at `0.5f`, and dimensions clamped once to the monitor's usable bounds ensures arrow-key
+ * navigation, mouse scrolling, and card/tab switches never cause the floating inspector window
+ * to shift, resize, overflow, or jump across stacked monitors.
  */
 internal fun computeBubbleAnchorLayout(
     searchWindowX: Dp,
     searchWindowY: Dp,
     searchWindowWidth: Dp,
-    bubbleWidth: Dp,
-    bubbleHeight: Dp,
-    itemCenterXInSearchWindow: Dp?,
-    sideSearchTopBarHeight: Dp,
-    isLinux: Boolean,
+    monitorTopY: Dp = 0.dp,
+    bubbleWidth: Dp = BUBBLE_DEFAULT_WIDTH,
+    bubbleHeight: Dp = BUBBLE_DEFAULT_HEIGHT,
     edgeMargin: Dp = BUBBLE_EDGE_MARGIN,
     verticalGap: Dp = BUBBLE_VERTICAL_GAP,
-    cornerInset: Dp = BUBBLE_CORNER_INSET,
+    topMargin: Dp = BUBBLE_TOP_MARGIN,
 ): BubbleAnchorLayout {
+    val fittedSize =
+        computeBubbleWindowSize(
+            searchWindowWidth = searchWindowWidth,
+            searchWindowY = searchWindowY,
+            monitorTopY = monitorTopY,
+            desiredWidth = bubbleWidth,
+            desiredHeight = bubbleHeight,
+            edgeMargin = edgeMargin,
+            verticalGap = verticalGap,
+            topMargin = topMargin,
+        )
+    val effectiveWidth = fittedSize.width
+    val effectiveHeight = fittedSize.height
+
     val minX =
-        if (searchWindowWidth >= bubbleWidth + edgeMargin * 2) {
+        if (searchWindowWidth >= effectiveWidth + edgeMargin * 2) {
             searchWindowX + edgeMargin
         } else {
             searchWindowX
         }
     val maxX =
-        if (searchWindowWidth >= bubbleWidth + edgeMargin * 2) {
-            searchWindowX + searchWindowWidth - bubbleWidth - edgeMargin
+        if (searchWindowWidth >= effectiveWidth + edgeMargin * 2) {
+            searchWindowX + searchWindowWidth - effectiveWidth - edgeMargin
         } else {
-            (searchWindowX + searchWindowWidth - bubbleWidth).coerceAtLeast(minX)
+            (searchWindowX + searchWindowWidth - effectiveWidth).coerceAtLeast(minX)
         }
-    val idealBubbleX =
-        if (itemCenterXInSearchWindow != null) {
-            searchWindowX + itemCenterXInSearchWindow - bubbleWidth / 2
-        } else {
-            searchWindowX + (searchWindowWidth - bubbleWidth) / 2
-        }
-    val clampedBubbleX = idealBubbleX.coerceIn(minX, maxX)
-
-    val minFrac = (cornerInset / bubbleWidth).coerceIn(0.08f, 0.45f)
-    val maxFrac = (1f - minFrac).coerceAtLeast(minFrac)
-    val beaconFraction =
-        if (itemCenterXInSearchWindow != null && bubbleWidth > 0.dp) {
-            val cardScreenX = searchWindowX + itemCenterXInSearchWindow
-            ((cardScreenX - clampedBubbleX) / bubbleWidth).coerceIn(minFrac, maxFrac)
-        } else {
-            0.5f
-        }
+    val centeredBubbleX = (searchWindowX + (searchWindowWidth - effectiveWidth) / 2).coerceIn(minX, maxX)
 
     val bubbleY =
         computeBubbleWindowY(
             searchWindowY = searchWindowY,
-            bubbleWindowHeight = bubbleHeight,
+            bubbleWindowHeight = effectiveHeight,
             gap = verticalGap,
-            sideSearchTopBarHeight = sideSearchTopBarHeight,
-            isLinux = isLinux,
+            monitorTopY = monitorTopY,
         )
     return BubbleAnchorLayout(
-        bubbleX = clampedBubbleX,
+        bubbleX = centeredBubbleX,
         bubbleY = bubbleY,
-        beaconFraction = beaconFraction,
+        bubbleWidth = effectiveWidth,
+        bubbleHeight = effectiveHeight,
+        beaconFraction = 0.5f,
     )
-}
-
-/**
- * Computes content-adaptive floating inspector height so short texts and compact 2–3 item stacks
- * never leave empty dead space while long content expands smoothly up to 392dp.
- */
-internal fun computeAdaptiveBubbleSize(
-    activeTab: BubbleWindowTab,
-    bigBangTextLength: Int,
-    subItemCount: Int,
-    hasEntities: Boolean = false,
-): DpSize {
-    val height =
-        when (activeTab) {
-            BubbleWindowTab.EDIT -> 352.dp
-            BubbleWindowTab.BIG_BANG ->
-                when {
-                    bigBangTextLength <= 70 -> if (hasEntities) 286.dp else 264.dp
-                    bigBangTextLength <= 180 -> 332.dp
-                    else -> 390.dp
-                }
-            BubbleWindowTab.SUB_ITEMS ->
-                when {
-                    subItemCount <= 2 -> 284.dp
-                    subItemCount <= 3 -> 352.dp
-                    else -> 392.dp
-                }
-        }
-    return DpSize(width = BUBBLE_WIDTH, height = height)
 }
 
 @Composable
@@ -267,22 +234,17 @@ fun BubbleWindow(windowIcon: Painter?) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val pasteDao = koinInject<PasteDao>()
     val pasteSearchViewModel = koinInject<PasteSearchViewModel>()
-    val pasteSelectionViewModel = koinInject<PasteSelectionViewModel>()
     val reducedMotionDetector = koinInject<DesktopReducedMotionDetector>()
     val inspectorCache = koinInject<InspectorAnalysisCache>()
     val platform = getPlatformUtils().platform
-    val appSizeValue = LocalDesktopAppSizeValueState.current
-    val density = LocalDensity.current
 
     val bubbleWindowInfo by appWindowManager.bubbleWindowInfo.collectAsState()
     val searchWindowInfo by appWindowManager.searchWindowInfo.collectAsState()
     val searchResults by pasteSearchViewModel.searchResults.collectAsState()
-    val selectedIndexes by pasteSelectionViewModel.selectedIndexes.collectAsState()
     val reducedMotion by reducedMotionDetector.reducedMotion.collectAsState()
 
     val isMac = remember { platform.isMacos() }
     val isWindows = remember { platform.isWindows() }
-    val isLinux = remember { platform.isLinux() }
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
 
     var activeTab by remember(
@@ -356,84 +318,23 @@ fun BubbleWindow(windowIcon: Painter?) {
         dynamicBigBangText?.takeIf(String::isNotBlank)
             ?: cardSnapshot?.bigBangText
     val subItemCount = cardSnapshot?.subItems?.size ?: 0
-    val estimatedBigBangLength =
-        bigBangText?.length ?: (pasteData?.pasteAppearItem as? PasteText)?.text?.length ?: 0
     val effectiveLoading = loading || (analyzingCard && dynamicBigBangText.isNullOrBlank())
     val activeCardPositionIndex =
         remember(searchResults, bubbleWindowInfo.pasteId) {
             searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
         }
 
-    val windowSize =
-        computeAdaptiveBubbleSize(
-            activeTab = activeTab,
-            bigBangTextLength = estimatedBigBangLength,
-            subItemCount = subItemCount,
-            hasEntities = estimatedBigBangLength >= 16,
-        )
-
     val logger = remember { KotlinLogging.logger("BubbleWindow") }
     val ignoreFocusLoss = remember { AtomicBoolean(true) }
-
-    // Reactively track the target item's exact center-X in SearchWindow coordinates (Dp).
-    // Reads LazyListState.layoutInfo snapshot state -> updates every single frame during scroll.
-    val visibleItemCenterX: Dp? by remember(bubbleWindowInfo.pasteId, searchResults, density) {
-        derivedStateOf {
-            if (!bubbleWindowInfo.show) return@derivedStateOf null
-            val listState = pasteSelectionViewModel.searchListState ?: return@derivedStateOf null
-            val index = searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
-            if (index < 0) return@derivedStateOf null
-
-            val layoutInfo = listState.layoutInfo
-            val itemInfo =
-                layoutInfo.visibleItemsInfo.find { it.index == index }
-                    ?: return@derivedStateOf null
-
-            computeCardCenterXInSearchWindow(
-                itemOffsetPx = itemInfo.offset,
-                itemSizePx = itemInfo.size,
-                beforeContentPaddingPx = layoutInfo.beforeContentPadding,
-                density = resolveSearchListDensity(pasteSelectionViewModel.searchListDensity, density),
-            )
-        }
-    }
-
-    // Directional edge prediction while an off-screen target (e.g., card #7) is scrolling in,
-    // eliminating any mid-screen jump before the target item enters visibleItemsInfo.
-    val effectiveCenterX: Dp? by remember(
-        bubbleWindowInfo.pasteId,
-        searchResults,
-        searchWindowInfo.state.size.width,
-    ) {
-        derivedStateOf {
-            visibleItemCenterX ?: run {
-                if (!bubbleWindowInfo.show) return@run null
-                val listState = pasteSelectionViewModel.searchListState ?: return@run null
-                val index = searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
-                if (index < 0) return@run null
-                val dataVis = listState.layoutInfo.visibleItemsInfo.filter { it.index in searchResults.indices }
-                estimateOffscreenCardCenterX(
-                    targetIndex = index,
-                    firstVisibleIndex = dataVis.firstOrNull()?.index,
-                    lastVisibleIndex = dataVis.lastOrNull()?.index,
-                    searchWindowWidth = searchWindowInfo.state.size.width,
-                    cardWidth = appSizeValue.sidePasteSize.width,
-                )
-            }
-        }
-    }
 
     val anchorLayout =
         computeBubbleAnchorLayout(
             searchWindowX = searchWindowInfo.state.position.x,
             searchWindowY = searchWindowInfo.state.position.y,
             searchWindowWidth = searchWindowInfo.state.size.width,
-            bubbleWidth = windowSize.width,
-            bubbleHeight = windowSize.height,
-            itemCenterXInSearchWindow = effectiveCenterX,
-            sideSearchTopBarHeight = appSizeValue.sideSearchTopBarHeight,
-            isLinux = isLinux,
+            monitorTopY = searchWindowInfo.monitorTopY,
         )
+    val windowSize = DpSize(width = anchorLayout.bubbleWidth, height = anchorLayout.bubbleHeight)
 
     val windowState =
         remember {
@@ -443,65 +344,28 @@ fun BubbleWindow(windowIcon: Painter?) {
             )
         }
 
-    // Track horizontal glides smoothly between visible cards while snapping 1:1 during active
-    // shelf scrolling so the floating sheet rides glued above the moving card with zero lag.
-    val animatedX = remember { Animatable(anchorLayout.bubbleX.value) }
-    var hasShownOnce by remember { mutableStateOf(false) }
-
-    LaunchedEffect(bubbleWindowInfo.show) {
-        if (!bubbleWindowInfo.show) {
-            hasShownOnce = false
+    // Track hide->show transitions in the outer unpaused ApplicationScope so child effects inside
+    // Window(visible = ...) reliably observe every re-show even though Compose pauses hidden window
+    // subcompositions.
+    var prevShow by remember { mutableStateOf(false) }
+    var showGeneration by remember { mutableStateOf(0L) }
+    remember(bubbleWindowInfo.show) {
+        if (!prevShow && bubbleWindowInfo.show) {
+            showGeneration++
         }
+        prevShow = bubbleWindowInfo.show
     }
 
-    LaunchedEffect(
-        bubbleWindowInfo.show,
-        anchorLayout.bubbleX,
-        anchorLayout.bubbleY,
-        windowSize,
-        reducedMotion,
-    ) {
-        if (!bubbleWindowInfo.show) return@LaunchedEffect
-        windowState.size = windowSize
-        val targetX = anchorLayout.bubbleX.value
-        val targetY = anchorLayout.bubbleY
-        val isShelfScrolling = pasteSelectionViewModel.searchListState?.isScrollInProgress == true
-        val distanceDp = abs(targetX - animatedX.value)
-
-        if (!hasShownOnce || reducedMotion || isShelfScrolling || distanceDp < 1.5f) {
-            animatedX.snapTo(targetX)
-            windowState.position = WindowPosition(x = targetX.dp, y = targetY)
-            hasShownOnce = true
-        } else {
-            animatedX.animateTo(
-                targetValue = targetX,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 540f),
-            ) {
-                windowState.position = WindowPosition(x = value.dp, y = targetY)
+    // Apply stationary bottom-center bounds synchronously during composition so the persistent
+    // native window already sits at exact display coordinates on the very first visible frame.
+    remember(bubbleWindowInfo.show, anchorLayout, windowSize) {
+        if (bubbleWindowInfo.show) {
+            if (windowState.size != windowSize) {
+                windowState.size = windowSize
             }
-        }
-    }
-
-    // Auto-hide smoothly if the user manually scrolls the target card completely out of view,
-    // waiting for active scroll/inertia flings to settle so Card #7 auto-scroll never hides
-    // prematurely and long trackpad flings still clean up once the card stays off-screen.
-    LaunchedEffect(visibleItemCenterX, bubbleWindowInfo.show, selectedIndexes) {
-        if (bubbleWindowInfo.show && visibleItemCenterX == null) {
-            delay(220.milliseconds)
-            val listState = pasteSelectionViewModel.searchListState
-            var waited = 0
-            while (listState?.isScrollInProgress == true && waited < 10) {
-                delay(60.milliseconds)
-                waited++
-            }
-            val index = searchResults.indexOfFirst { it.id == bubbleWindowInfo.pasteId }
-            val stillMissing =
-                listState
-                    ?.layoutInfo
-                    ?.visibleItemsInfo
-                    ?.none { it.index == index } == true
-            if (listState?.isScrollInProgress != true && stillMissing) {
-                appWindowManager.hideBubbleWindow()
+            val targetPosition = WindowPosition(x = anchorLayout.bubbleX, y = anchorLayout.bubbleY)
+            if (windowState.position != targetPosition) {
+                windowState.position = targetPosition
             }
         }
     }
@@ -531,9 +395,9 @@ fun BubbleWindow(windowIcon: Painter?) {
         resizable = false,
     ) {
         if (isMac) {
-            MacAcrylicEffect(window = this.window)
+            MacAcrylicEffect(window = this.window, refreshKey = showGeneration)
         } else if (isWindows) {
-            LaunchedEffect(window, isCurrentThemeDark, bubbleWindowInfo.show) {
+            LaunchedEffect(window, isCurrentThemeDark, showGeneration) {
                 applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
             }
         }
@@ -551,6 +415,7 @@ fun BubbleWindow(windowIcon: Painter?) {
                     }
 
                     override fun windowLostFocus(e: WindowEvent) {
+                        if (!appWindowManager.isBubbleWindowVisible()) return
                         if (ignoreFocusLoss.get()) {
                             logger.info { "Ignored focus loss during startup grace period" }
                             return
@@ -578,6 +443,7 @@ fun BubbleWindow(windowIcon: Painter?) {
             CompositionLocalProvider(LocalSearchShelfReducedMotion provides reducedMotion) {
                 BubbleWindowContent(
                     visible = bubbleWindowInfo.show,
+                    showGeneration = showGeneration,
                     pasteId = bubbleWindowInfo.pasteId,
                     pasteData = pasteData,
                     loading = effectiveLoading,
@@ -601,6 +467,7 @@ fun BubbleWindow(windowIcon: Painter?) {
 @Composable
 private fun BubbleWindowContent(
     visible: Boolean,
+    showGeneration: Long,
     pasteId: Long,
     pasteData: PasteData?,
     loading: Boolean,
@@ -627,6 +494,7 @@ private fun BubbleWindowContent(
 
     BubbleWindowShell(
         visible = visible,
+        showGeneration = showGeneration,
         pasteId = pasteId,
         loading = loading,
         hasData = pasteData != null,
@@ -704,23 +572,25 @@ internal fun BubbleWindowShell(
     isMac: Boolean,
     isWindows: Boolean,
     reducedMotion: Boolean,
+    showGeneration: Long = 0L,
     tabContent: @Composable (BubbleWindowTab) -> Unit,
 ) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val highContrast = LocalSystemContrast.current != null
 
-    // Origin-aware Liquid Materialize entrance (0.955 -> 1.0, +10px -> 0, 175ms Apple ease-out)
-    val enterProgress = remember { Animatable(0f) }
-    LaunchedEffect(visible) {
+    // Stationary pure-opacity fade (zero scale, zero vertical translation) so hide->show
+    // transitions across non-bubble cards never bounce or shift pixels.
+    val enterProgress = remember { Animatable(if (visible) 1f else 0f) }
+    LaunchedEffect(visible, showGeneration) {
         if (visible) {
             enterProgress.snapTo(if (reducedMotion) 0.85f else 0f)
             enterProgress.animateTo(
                 targetValue = 1f,
                 animationSpec =
                     if (reducedMotion) {
-                        tween(durationMillis = 100)
+                        tween(durationMillis = 80)
                     } else {
-                        tween(durationMillis = 175, easing = AppleFluidOut)
+                        tween(durationMillis = 120, easing = AppleFluidOut)
                     },
             )
         } else {
@@ -728,25 +598,7 @@ internal fun BubbleWindowShell(
         }
     }
 
-    // Smoothly track the bottom beacon pill along the floating sheet's bottom rim
-    val animatedBeaconFraction by animateFloatAsState(
-        targetValue = beaconFraction,
-        animationSpec =
-            if (reducedMotion) {
-                snap()
-            } else {
-                spring(dampingRatio = 0.92f, stiffness = 560f)
-            },
-    )
-
-    // One-shot crisp micro-glow pulse on the beacon when switching cards (never an idle loop)
-    val beaconPulse = remember { Animatable(0f) }
-    LaunchedEffect(pasteId) {
-        if (!reducedMotion && pasteId > 0L) {
-            beaconPulse.snapTo(1f)
-            beaconPulse.animateTo(0f, tween(durationMillis = 240, easing = AppleFluidOut))
-        }
-    }
+    val staticBeaconFraction = beaconFraction.coerceIn(0f, 1f)
 
     val cornerRadius =
         when {
@@ -769,29 +621,22 @@ internal fun BubbleWindowShell(
             else -> Color(0xFF0F172A).copy(alpha = 0.09f)
         }
 
-    val progress = enterProgress.value
-    val scaleFactor = if (reducedMotion) 1f else 0.955f + 0.045f * progress
-    val translateYPx = if (reducedMotion) 0f else (1f - progress) * 10f
+    val progress = enterProgress.value.coerceIn(0f, 1f)
 
-    // On Windows (opaque DWM-rounded window), keep the outer surface stationary to prevent any
-    // opaque AWT frame flash during entrance and animate the inner content smoothly instead.
+    // Pure-opacity crossfade with zero scale and zero translation across macOS, Windows, and Linux.
+    // On Windows (opaque DWM-rounded window), fade inner content so the native DWM surface never flashes.
     val outerLayerModifier =
         if (isWindows) {
             Modifier
         } else {
             Modifier.graphicsLayer {
-                alpha = progress.coerceIn(0f, 1f)
-                scaleX = scaleFactor
-                scaleY = scaleFactor
-                translationY = translateYPx
-                transformOrigin = TransformOrigin(animatedBeaconFraction, 1f)
+                alpha = progress
             }
         }
     val innerLayerModifier =
         if (isWindows) {
             Modifier.graphicsLayer {
-                alpha = progress.coerceIn(0f, 1f)
-                translationY = if (reducedMotion) 0f else (1f - progress) * 6f
+                alpha = progress
             }
         } else {
             Modifier
@@ -1009,10 +854,7 @@ internal fun BubbleWindowShell(
                                 if (reducedMotion) {
                                     fadeIn(tween(80)) togetherWith fadeOut(tween(60))
                                 } else {
-                                    (
-                                        fadeIn(tween(150, easing = AppleFluidOut)) +
-                                            slideInVertically(tween(150, easing = AppleFluidOut)) { 6 }
-                                    ) togetherWith fadeOut(tween(95))
+                                    fadeIn(tween(130, easing = AppleFluidOut)) togetherWith fadeOut(tween(80))
                                 }
                             },
                             label = "BubbleTabTransition",
@@ -1024,8 +866,7 @@ internal fun BubbleWindowShell(
             }
         }
 
-        // Anchor Option A: Flush Bottom-Edge Card-Tracking Beacon Pill (40×4dp)
-        // Slides smoothly along the bottom rim to stay vertically locked over the selected card center.
+        // Stationary bottom-center rim accent pill (40×4dp) — stays locked at center with zero jitter.
         BoxWithConstraints(
             modifier =
                 Modifier
@@ -1035,24 +876,19 @@ internal fun BubbleWindowShell(
                     .testTag("bubble_tracking_beacon"),
         ) {
             val maxOffset = (maxWidth - BUBBLE_BEACON_WIDTH).coerceAtLeast(0.dp)
+            val minBeaconX = 18.dp.coerceAtMost(maxOffset / 2)
+            val maxBeaconX = (maxOffset - minBeaconX).coerceAtLeast(minBeaconX)
             val beaconX =
-                (maxWidth * animatedBeaconFraction - BUBBLE_BEACON_WIDTH / 2)
-                    .coerceIn(18.dp.coerceAtMost(maxOffset), (maxOffset - 18.dp).coerceAtLeast(0.dp))
-            val pulseScaleX = 1f + 0.14f * beaconPulse.value
+                (maxWidth * staticBeaconFraction - BUBBLE_BEACON_WIDTH / 2)
+                    .coerceIn(minBeaconX, maxBeaconX)
             Box(
                 modifier =
                     Modifier
                         .offset(x = beaconX)
                         .width(BUBBLE_BEACON_WIDTH)
                         .height(BUBBLE_BEACON_HEIGHT)
-                        .graphicsLayer {
-                            scaleX = pulseScaleX
-                        }.clip(CircleShape)
-                        .background(
-                            AppUIColors.searchPrimary.copy(
-                                alpha = (0.88f + 0.12f * beaconPulse.value).coerceAtMost(1f),
-                            ),
-                        ),
+                        .clip(CircleShape)
+                        .background(AppUIColors.searchPrimary.copy(alpha = 0.88f)),
             )
         }
     }
@@ -1198,16 +1034,13 @@ internal fun BubbleModeTabPill(
 }
 
 /**
- * Computes the vertical screen position of [BubbleWindow] cleanly above `SearchWindow`.
- *
- * Under the approved UI Quality OS Anchor Option A design, the floating inspector sits cleanly
- * above `SearchWindow`'s top edge across macOS, Windows, and Linux so the search input bar stays
- * 100% unobstructed and Linux XWayland `alwaysOnTop` stacking never clips bottom actions.
+ * Computes the vertical screen position of [BubbleWindow] cleanly above `SearchWindow`, clamped
+ * to [monitorTopY] so stacked multi-monitor setups with negative Y coordinates stay on the
+ * active display and primary displays respect top system bar insets.
  */
 internal fun computeBubbleWindowY(
     searchWindowY: Dp,
     bubbleWindowHeight: Dp,
-    gap: Dp,
-    @Suppress("UNUSED_PARAMETER") sideSearchTopBarHeight: Dp,
-    @Suppress("UNUSED_PARAMETER") isLinux: Boolean,
-): Dp = (searchWindowY - bubbleWindowHeight - gap).coerceAtLeast(0.dp)
+    gap: Dp = BUBBLE_VERTICAL_GAP,
+    monitorTopY: Dp = 0.dp,
+): Dp = (searchWindowY - bubbleWindowHeight - gap).coerceAtLeast(monitorTopY)

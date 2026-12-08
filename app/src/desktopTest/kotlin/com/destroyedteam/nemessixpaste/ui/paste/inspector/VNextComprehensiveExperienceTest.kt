@@ -69,13 +69,13 @@ import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.presist.DirFileInfoTree
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
+import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_HEIGHT
+import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_WIDTH
 import com.destroyedteam.nemessixpaste.ui.BubbleWindowShell
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
-import com.destroyedteam.nemessixpaste.ui.computeAdaptiveBubbleSize
 import com.destroyedteam.nemessixpaste.ui.computeBubbleAnchorLayout
-import com.destroyedteam.nemessixpaste.ui.computeCardCenterXInSearchWindow
-import com.destroyedteam.nemessixpaste.ui.estimateOffscreenCardCenterX
+import com.destroyedteam.nemessixpaste.ui.computeBubbleWindowSize
 import com.destroyedteam.nemessixpaste.ui.paste.side.computeOffscreenSelectionScrollDelta
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
@@ -94,10 +94,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Base64
 import javax.swing.SwingUtilities
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -114,7 +112,7 @@ import kotlin.test.assertTrue
  *    across macOS, Windows DWM, and Linux profiles (Light/Dark + Reduced Motion).
  * 4. Multi-step shelf scroll & real-time bubble anchor tracking from Card #1 through off-screen
  *    Card #7/#8 and back across desktop viewport widths (1440dp and 1280dp).
- * 5. Integrated SearchWindow shelf + floating Anchor Option A BubbleWindow Skia visual proof PNGs.
+ * 5. Integrated SearchWindow shelf + floating stationary bottom-center BubbleWindow Skia visual proof PNGs.
  */
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
 class VNextComprehensiveExperienceTest {
@@ -461,7 +459,7 @@ class VNextComprehensiveExperienceTest {
                     isWindows = true,
                     dark = true,
                     reducedMotion = false,
-                    beaconFraction = 0.78f,
+                    beaconFraction = 0.50f,
                 ),
                 OsProfile(
                     "linux-dark-reduced",
@@ -469,7 +467,7 @@ class VNextComprehensiveExperienceTest {
                     isWindows = false,
                     dark = true,
                     reducedMotion = true,
-                    beaconFraction = 0.22f,
+                    beaconFraction = 0.50f,
                 ),
             )
 
@@ -688,8 +686,7 @@ class VNextComprehensiveExperienceTest {
     }
 
     @Test
-    fun `card 1 to 8 offscreen smooth scroll and BubbleAnchorLayout tracking across 1440dp and 1280dp screens`() {
-        val density = Density(1f)
+    fun `card 1 to 8 smooth scroll keeps BubbleWindow bottom-center on 1440dp and 1280dp screens`() {
         val railPad = 20
         val cardW = 218
         val spacing = 14
@@ -724,81 +721,146 @@ class VNextComprehensiveExperienceTest {
             if (delta != null && delta != 0f) {
                 scrollOffsetPx += delta.toInt()
             }
-            val itemOffset = targetIndex * pitch - scrollOffsetPx
-            val centerDp = computeCardCenterXInSearchWindow(itemOffset, cardW, railPad, density)
             val layout =
                 computeBubbleAnchorLayout(
                     searchWindowX = 0.dp,
                     searchWindowY = 820.dp,
                     searchWindowWidth = 1440.dp,
-                    bubbleWidth = 516.dp,
-                    bubbleHeight = 332.dp,
-                    itemCenterXInSearchWindow = centerDp,
-                    sideSearchTopBarHeight = 52.dp,
-                    isLinux = false,
+                    monitorTopY = 0.dp,
                 )
-            // Invariant: bubble stays strictly inside [16dp, 1440-516-16=908dp] and 10dp above SearchWindow
-            assertTrue(layout.bubbleX >= 16.dp && layout.bubbleX <= 908.dp)
-            assertEquals(820.dp - 332.dp - 10.dp, layout.bubbleY)
+            // Invariant: 576x368dp bubble stays strictly bottom-centered above SearchWindow regardless of card position
+            assertEquals(BUBBLE_DEFAULT_WIDTH, layout.bubbleWidth)
+            assertEquals(BUBBLE_DEFAULT_HEIGHT, layout.bubbleHeight)
+            assertEquals((1440.dp - BUBBLE_DEFAULT_WIDTH) / 2, layout.bubbleX)
+            assertEquals(820.dp - BUBBLE_DEFAULT_HEIGHT - 10.dp, layout.bubbleY)
+            assertEquals(0.5f, layout.beaconFraction)
             return delta to layout.beaconFraction
         }
 
-        // Cards #1..#6 stay in-view with zero scroll; beacon glides left -> center -> right
+        // Cards #1..#6 stay in-view with zero scroll; bubble remains stationary at bottom-center
         val (_, fracCard1) = advanceSelection(0)
-        assertTrue(fracCard1 < 0.30f, "Card #1 beacon should sit left of center: $fracCard1")
+        assertEquals(0.5f, fracCard1)
         for (idx in 1..5) {
-            val (delta, _) = advanceSelection(idx)
+            val (delta, frac) = advanceSelection(idx)
             assertEquals(0f, delta, "Visible card #${idx + 1} must not scroll unnecessarily")
+            assertEquals(0.5f, frac)
         }
 
-        // Before Card #7 enters view, off-screen estimator predicts exact right-edge center (no center-screen flash!)
-        val predictedCard7 =
-            estimateOffscreenCardCenterX(
-                targetIndex = 6,
-                firstVisibleIndex = 0,
-                lastVisibleIndex = 5,
-                searchWindowWidth = 1440.dp,
-                cardWidth = 218.dp,
-            )
-        assertEquals(1311.dp, predictedCard7)
-
-        // Selecting Card #7 scrolls minimally so Card #7 lands flush on the right edge (1311dp center)
+        // Selecting Card #7 scrolls the shelf minimally while bubble stays stationary at bottom-center
         val (delta7, fracCard7) = advanceSelection(6)
         assertNotNull(delta7)
         assertTrue(delta7 in 200f..235f, "Card #7 minimal scroll delta expected ~210px, got $delta7")
-        val settledCard7Center = computeCardCenterXInSearchWindow(6 * pitch - scrollOffsetPx, cardW, railPad, density)
+        val settledCard7RightEdge = railPad + (6 * pitch - scrollOffsetPx) + cardW
         assertEquals(
-            1311.dp,
-            settledCard7Center,
-            "Settled Card #7 center must match off-screen prediction pixel-for-pixel",
+            1420,
+            settledCard7RightEdge,
+            "Settled Card #7 must land flush on inner right edge (1440 - 20)",
         )
-        assertTrue(fracCard7 > 0.75f, "Card #7 beacon must lock on right rim: $fracCard7")
+        assertEquals(0.5f, fracCard7)
 
-        // Selecting Card #8 glides 1 more pitch (+232px)
+        // Selecting Card #8 glides 1 more pitch (+232px) with zero bubble drift
         val (delta8, fracCard8) = advanceSelection(7)
         assertEquals(232f, delta8)
-        assertTrue(abs(fracCard8 - fracCard7) < 0.01f)
+        assertEquals(0.5f, fracCard8)
 
-        // Navigating back to Card #1 glides smoothly left
+        // Navigating back to Card #1 scrolls shelf smoothly left while bubble stays stationary
         val (deltaBack, fracBack) = advanceSelection(0)
         assertNotNull(deltaBack)
         assertTrue(deltaBack < 0f)
-        assertNotEquals(fracCard8, fracBack)
+        assertEquals(0.5f, fracBack)
 
-        // Compact 1280dp viewport clamps cleanly without overflow + adaptive height scales cleanly
+        // Compact 1280dp viewport stays cleanly centered at 576x368dp without overflow or vertical jitter
+        val compactSize =
+            computeBubbleWindowSize(searchWindowWidth = 1280.dp, searchWindowY = 640.dp, monitorTopY = 0.dp)
+        assertEquals(BUBBLE_DEFAULT_WIDTH, compactSize.width)
+        assertEquals(BUBBLE_DEFAULT_HEIGHT, compactSize.height)
         val compactRight =
             computeBubbleAnchorLayout(
                 searchWindowX = 0.dp,
                 searchWindowY = 640.dp,
                 searchWindowWidth = 1280.dp,
-                bubbleWidth = 516.dp,
-                bubbleHeight = computeAdaptiveBubbleSize(BubbleWindowTab.BIG_BANG, 120, 0, true).height,
-                itemCenterXInSearchWindow = 1151.dp,
-                sideSearchTopBarHeight = 52.dp,
-                isLinux = true,
+                monitorTopY = 0.dp,
             )
-        assertEquals(1280.dp - 516.dp - 16.dp, compactRight.bubbleX)
-        assertTrue(compactRight.beaconFraction > 0.72f)
+        assertEquals((1280.dp - BUBBLE_DEFAULT_WIDTH) / 2, compactRight.bubbleX)
+        assertEquals(640.dp - BUBBLE_DEFAULT_HEIGHT - 10.dp, compactRight.bubbleY)
+        assertEquals(0.5f, compactRight.beaconFraction)
+    }
+
+    @Test
+    fun `BubbleWindowShell hide and re-show across non-bubble cards has zero scale or vertical bounce`() {
+        val cw = copywriterFor("zh")
+        val theme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        for (isWindows in listOf(false, true)) {
+            var visibleRef by mutableStateOf(true)
+            var pasteIdRef by mutableStateOf(1L)
+            val opts = BigBangOptionsState()
+            val scene =
+                edt {
+                    ImageComposeScene(width = 576, height = 368, density = Density(1f)) {
+                        CompositionLocalProvider(
+                            LocalThemeState provides theme,
+                            LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                            LocalSearchShelfReducedMotion provides false,
+                        ) {
+                            MaterialTheme(colorScheme = theme.colorScheme) {
+                                BubbleWindowShell(
+                                    visible = visibleRef,
+                                    pasteId = pasteIdRef,
+                                    loading = false,
+                                    hasData = true,
+                                    typeLabel = "文本",
+                                    cardPositionNumber = pasteIdRef.toInt(),
+                                    activeTab = BubbleWindowTab.BIG_BANG,
+                                    onActiveTabChange = {},
+                                    canBigBang = true,
+                                    canInspect = false,
+                                    canEdit = true,
+                                    subItemCount = 0,
+                                    copywriter = cw,
+                                    bigBangOptionsState = opts,
+                                    bigBangOptionsExpanded = false,
+                                    onBigBangOptionsExpandedChange = {},
+                                    onEscape = {},
+                                    beaconFraction = 0.5f,
+                                    isMac = !isWindows,
+                                    isWindows = isWindows,
+                                    reducedMotion = false,
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize())
+                                }
+                            }
+                        }
+                    }
+                }
+            try {
+                await(scene) { findByTag(scene, "bubble_window_shell") != null }
+                val initialBounds = assertNotNull(findByTag(scene, "bubble_window_shell")).boundsInRoot
+                assertEquals(0f, initialBounds.left)
+                assertEquals(0f, initialBounds.top)
+                assertEquals(576f, initialBounds.width)
+                assertEquals(368f, initialBounds.height)
+
+                // Simulate stepping onto a non-bubble single-image card (hide) then onto text card #3 (re-show).
+                edt { visibleRef = false }
+                edt { scene.render(System.nanoTime() + 20_000_000L).close() }
+                edt {
+                    pasteIdRef = 3L
+                    visibleRef = true
+                }
+                val baseTime = System.nanoTime() + 40_000_000L
+                for (frameMs in listOf(0L, 20L, 50L, 90L, 160L)) {
+                    edt { scene.render(baseTime + frameMs * 1_000_000L).close() }
+                    val shellBounds = assertNotNull(findByTag(scene, "bubble_window_shell")).boundsInRoot
+                    assertEquals(
+                        initialBounds,
+                        shellBounds,
+                        "isWindows=$isWindows frame=${frameMs}ms must stay stationary with zero scale/Y bounce",
+                    )
+                }
+            } finally {
+                edt { scene.close() }
+            }
+        }
     }
 
     @Test
@@ -810,7 +872,7 @@ class VNextComprehensiveExperienceTest {
             val opts = BigBangOptionsState()
             val scene =
                 edt {
-                    ImageComposeScene(width = 576, height = 340, density = Density(1f)) {
+                    ImageComposeScene(width = 576, height = 368, density = Density(1f)) {
                         CompositionLocalProvider(
                             LocalThemeState provides darkTheme,
                             LocalThemeExtState provides ThemeExt.buildThemeExt(true),
@@ -835,7 +897,7 @@ class VNextComprehensiveExperienceTest {
                                     bigBangOptionsExpanded = false,
                                     onBigBangOptionsExpandedChange = {},
                                     onEscape = {},
-                                    beaconFraction = 0.78f,
+                                    beaconFraction = 0.5f,
                                     isMac = false,
                                     isWindows = false,
                                     reducedMotion = true,
@@ -870,7 +932,7 @@ class VNextComprehensiveExperienceTest {
     }
 
     @Test
-    fun `renders integrated SearchShelf and floating Anchor A BubbleWindow visual proofs`() {
+    fun `renders integrated SearchShelf and stationary bottom-center BubbleWindow visual proofs`() {
         val outDir = File("build/reports/vnext-ui").apply { mkdirs() }
         val cw = copywriterFor("zh")
 
@@ -948,30 +1010,17 @@ class VNextComprehensiveExperienceTest {
 
         for (spec in specs) {
             val theme = ThemeState.createThemeState(NemessixPasteColor, false, spec.dark, false)
-            val slotIndex = spec.visibleCardNumbers.indexOf(spec.selectedCardNumber)
-            val cardCenterX = (20 + slotIndex * 232 + 109).dp
-            val bubbleH =
-                computeAdaptiveBubbleSize(
-                    activeTab = spec.tab,
-                    bigBangTextLength = 120,
-                    subItemCount = demoSubItems.size,
-                    hasEntities = true,
-                ).height
             val anchor =
                 computeBubbleAnchorLayout(
                     searchWindowX = 0.dp,
-                    searchWindowY = 382.dp,
+                    searchWindowY = 394.dp,
                     searchWindowWidth = 1440.dp,
-                    bubbleWidth = 576.dp,
-                    bubbleHeight = bubbleH,
-                    itemCenterXInSearchWindow = cardCenterX,
-                    sideSearchTopBarHeight = 52.dp,
-                    isLinux = !spec.isMac && !spec.isWindows,
+                    monitorTopY = 0.dp,
                 )
 
             val scene =
                 edt {
-                    ImageComposeScene(width = 1440, height = 614, density = Density(1f)) {
+                    ImageComposeScene(width = 1440, height = 626, density = Density(1f)) {
                         CompositionLocalProvider(
                             LocalThemeState provides theme,
                             LocalThemeExtState provides ThemeExt.buildThemeExt(spec.dark),
@@ -984,12 +1033,12 @@ class VNextComprehensiveExperienceTest {
                                             .fillMaxSize()
                                             .background(if (spec.dark) Color(0xFF0E1117) else Color(0xFFE7ECF3)),
                                 ) {
-                                    // Floating Anchor Option A BubbleWindow cleanly 10dp above SearchWindow
+                                    // Stationary bottom-center BubbleWindow cleanly 10dp above SearchWindow
                                     Box(
                                         modifier =
                                             Modifier
                                                 .offset(x = anchor.bubbleX, y = anchor.bubbleY)
-                                                .size(width = 576.dp, height = bubbleH),
+                                                .size(width = anchor.bubbleWidth, height = anchor.bubbleHeight),
                                     ) {
                                         val opts = remember { BigBangOptionsState() }
                                         val isSubTab = spec.tab == BubbleWindowTab.SUB_ITEMS
@@ -1047,11 +1096,11 @@ class VNextComprehensiveExperienceTest {
                                         }
                                     }
 
-                                    // Bottom SearchWindow dock (y = 382dp, h = 232dp) with unobstructed bar + 6 cards
+                                    // Bottom SearchWindow dock (y = 394dp, h = 232dp) with unobstructed bar + 6 cards
                                     Column(
                                         modifier =
                                             Modifier
-                                                .offset(x = 0.dp, y = 382.dp)
+                                                .offset(x = 0.dp, y = 394.dp)
                                                 .size(width = 1440.dp, height = 232.dp)
                                                 .background(
                                                     if (spec.dark) Color(0xFF171A21) else Color(0xFFF6F8FB),

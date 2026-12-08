@@ -1,18 +1,14 @@
 package com.destroyedteam.nemessixpaste.ui.paste.inspector
 
-import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowTab
-import com.destroyedteam.nemessixpaste.ui.computeAdaptiveBubbleSize
+import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_HEIGHT
+import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_WIDTH
 import com.destroyedteam.nemessixpaste.ui.computeBubbleAnchorLayout
-import com.destroyedteam.nemessixpaste.ui.computeCardCenterXInSearchWindow
-import com.destroyedteam.nemessixpaste.ui.estimateOffscreenCardCenterX
+import com.destroyedteam.nemessixpaste.ui.computeBubbleWindowSize
 import com.destroyedteam.nemessixpaste.ui.paste.side.computeOffscreenSelectionScrollDelta
-import com.destroyedteam.nemessixpaste.ui.resolveSearchListDensity
-import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -71,153 +67,151 @@ class BubbleAnchorAndScrollTrackingTest {
     }
 
     @Test
-    fun `computeCardCenterXInSearchWindow accounts for LazyRow beforeContentPadding accurately`() {
-        val density = Density(1f)
-        // First card (offset = 0px, width = 218px) with 20px LazyRow beforeContentPadding -> center at 129dp.
-        val card1Center =
-            computeCardCenterXInSearchWindow(
-                itemOffsetPx = 0,
-                itemSizePx = 218,
-                beforeContentPaddingPx = 20,
-                density = density,
-            )
-        assertEquals(129.dp, card1Center)
+    fun `BubbleWindow uses exact 576x368dp frame and stays strictly bottom-centered on standard displays`() {
+        val defaultSize =
+            computeBubbleWindowSize(searchWindowWidth = 1440.dp, searchWindowY = 820.dp, monitorTopY = 0.dp)
+        assertEquals(DpSize(576.dp, 368.dp), defaultSize)
+        assertEquals(BUBBLE_DEFAULT_WIDTH, defaultSize.width)
+        assertEquals(BUBBLE_DEFAULT_HEIGHT, defaultSize.height)
 
-        // Card #5 (offset = 4 * 232 = 928px, width = 218px) + 20px padding -> center at 1057dp.
-        val card5Center =
-            computeCardCenterXInSearchWindow(
-                itemOffsetPx = 928,
-                itemSizePx = 218,
-                beforeContentPaddingPx = 20,
-                density = density,
-            )
-        assertEquals(1057.dp, card5Center)
-    }
-
-    @Test
-    fun `Anchor Option A clamps bubble inside screen margins while beacon tracks edge cards`() {
-        val searchX = 0.dp
-        val searchY = 820.dp
-        val searchWidth = 1440.dp
-        val bubbleW = 516.dp
-        val bubbleH = 328.dp
-
-        // Frame 2: Card #5 at center X = 1057dp -> fits comfortably inside [16, 908]? 1057 - 258 = 799dp -> centered!
-        val midLayout =
+        val layout =
             computeBubbleAnchorLayout(
-                searchWindowX = searchX,
-                searchWindowY = searchY,
-                searchWindowWidth = searchWidth,
-                bubbleWidth = bubbleW,
-                bubbleHeight = bubbleH,
-                itemCenterXInSearchWindow = 1057.dp,
-                sideSearchTopBarHeight = 52.dp,
-                isLinux = false,
-            )
-        assertEquals(799.dp, midLayout.bubbleX)
-        assertEquals(482.dp, midLayout.bubbleY) // 820 - 328 - 10
-        assertTrue(abs(midLayout.beaconFraction - 0.5f) < 0.005f)
-
-        // Frame 3: Card #7 resting at right edge center X = 1311dp -> bubble clamps to 1440 - 516 - 16 = 908dp,
-        // and beacon shifts right to (1311 - 908) / 516 = 0.781 so it stays vertically locked above Card #7!
-        val rightEdgeLayout =
-            computeBubbleAnchorLayout(
-                searchWindowX = searchX,
-                searchWindowY = searchY,
-                searchWindowWidth = searchWidth,
-                bubbleWidth = bubbleW,
-                bubbleHeight = bubbleH,
-                itemCenterXInSearchWindow = 1311.dp,
-                sideSearchTopBarHeight = 52.dp,
-                isLinux = true,
-            )
-        assertEquals(908.dp, rightEdgeLayout.bubbleX)
-        assertEquals(482.dp, rightEdgeLayout.bubbleY)
-        assertTrue(rightEdgeLayout.beaconFraction > 0.75f && rightEdgeLayout.beaconFraction < 0.82f)
-
-        // Card #1 at left edge center X = 129dp -> bubble clamps to 16dp, beacon shifts left to (129 - 16) / 516 = 0.219!
-        val leftEdgeLayout =
-            computeBubbleAnchorLayout(
-                searchWindowX = searchX,
-                searchWindowY = searchY,
-                searchWindowWidth = searchWidth,
-                bubbleWidth = bubbleW,
-                bubbleHeight = bubbleH,
-                itemCenterXInSearchWindow = 129.dp,
-                sideSearchTopBarHeight = 52.dp,
-                isLinux = false,
-            )
-        assertEquals(16.dp, leftEdgeLayout.bubbleX)
-        assertTrue(leftEdgeLayout.beaconFraction > 0.19f && leftEdgeLayout.beaconFraction < 0.25f)
-    }
-
-    @Test
-    fun `off-screen edge prediction avoids center-of-screen flash and adaptive sizing avoids dead space`() {
-        val rightEstimate =
-            estimateOffscreenCardCenterX(
-                targetIndex = 6,
-                firstVisibleIndex = 0,
-                lastVisibleIndex = 5,
+                searchWindowX = 0.dp,
+                searchWindowY = 820.dp,
                 searchWindowWidth = 1440.dp,
-                cardWidth = 218.dp,
+                monitorTopY = 0.dp,
             )
-        assertNotNull(rightEstimate)
-        assertEquals(1311.dp, rightEstimate)
+        assertEquals(432.dp, layout.bubbleX)
+        assertEquals(442.dp, layout.bubbleY)
+        assertEquals(576.dp, layout.bubbleWidth)
+        assertEquals(368.dp, layout.bubbleHeight)
+        assertEquals(0.5f, layout.beaconFraction)
 
-        val leftEstimate =
-            estimateOffscreenCardCenterX(
-                targetIndex = 0,
-                firstVisibleIndex = 1,
-                lastVisibleIndex = 6,
-                searchWindowWidth = 1440.dp,
-                cardWidth = 218.dp,
+        // Right secondary monitor offset (searchX = 1920.dp) stays centered on that monitor's SearchWindow.
+        val rightMonitorLayout =
+            computeBubbleAnchorLayout(
+                searchWindowX = 1920.dp,
+                searchWindowY = 820.dp,
+                searchWindowWidth = 1280.dp,
+                monitorTopY = 0.dp,
             )
-        assertNotNull(leftEstimate)
-        assertEquals(129.dp, leftEstimate)
-
-        val shortText = computeAdaptiveBubbleSize(BubbleWindowTab.BIG_BANG, bigBangTextLength = 42, subItemCount = 0)
-        val longText = computeAdaptiveBubbleSize(BubbleWindowTab.BIG_BANG, bigBangTextLength = 420, subItemCount = 0)
-        assertTrue(shortText.height < longText.height)
-
-        val twoItems = computeAdaptiveBubbleSize(BubbleWindowTab.SUB_ITEMS, bigBangTextLength = 0, subItemCount = 2)
-        val sixItems = computeAdaptiveBubbleSize(BubbleWindowTab.SUB_ITEMS, bigBangTextLength = 0, subItemCount = 6)
-        assertTrue(twoItems.height < sixItems.height)
+        assertEquals(1920.dp + (1280.dp - 576.dp) / 2, rightMonitorLayout.bubbleX)
+        assertEquals(442.dp, rightMonitorLayout.bubbleY)
+        assertEquals(576.dp, rightMonitorLayout.bubbleWidth)
+        assertEquals(368.dp, rightMonitorLayout.bubbleHeight)
+        assertEquals(0.5f, rightMonitorLayout.beaconFraction)
     }
 
     @Test
-    fun `mixed-DPI multi-monitor uses SearchWindow monitor density instead of primary display density`() {
-        val primaryDisplay200 = Density(2f)
-        val secondaryDisplay100 = Density(1f)
-        val secondaryDisplay150 = Density(1.5f)
+    fun `negative-Y stacked and negative-X left multi-monitor coordinates stay on the active display`() {
+        // Upper stacked monitor: usableBounds.y = -1080dp, SearchWindow at y = -332dp.
+        val upperMonitor =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = (-332).dp,
+                searchWindowWidth = 1920.dp,
+                monitorTopY = (-1080).dp,
+            )
+        assertEquals(576.dp, upperMonitor.bubbleWidth)
+        assertEquals(368.dp, upperMonitor.bubbleHeight)
+        assertEquals((-710).dp, upperMonitor.bubbleY)
+        assertTrue(upperMonitor.bubbleY >= (-1080).dp)
+        assertTrue(upperMonitor.bubbleY + upperMonitor.bubbleHeight <= (-332).dp - 10.dp)
+        assertEquals(0.5f, upperMonitor.beaconFraction)
 
-        // SearchWindow opened on a 100% secondary display while primary display is 200%:
-        // Card #5 offset = 928px, width = 218px, padding = 20px at 1.0x -> exact center 1057dp (NOT 528.5dp).
-        val resolved100 = resolveSearchListDensity(secondaryDisplay100, fallbackDensity = primaryDisplay200)
-        assertEquals(secondaryDisplay100, resolved100)
-        assertEquals(
-            1057.dp,
-            computeCardCenterXInSearchWindow(
-                itemOffsetPx = 928,
-                itemSizePx = 218,
-                beforeContentPaddingPx = 20,
-                density = resolved100,
-            ),
+        // Left secondary monitor: searchWindowX = -1920dp.
+        val leftMonitor =
+            computeBubbleAnchorLayout(
+                searchWindowX = (-1920).dp,
+                searchWindowY = 748.dp,
+                searchWindowWidth = 1920.dp,
+                monitorTopY = 0.dp,
+            )
+        assertEquals((-1248).dp, leftMonitor.bubbleX)
+        assertTrue(leftMonitor.bubbleX >= (-1920).dp)
+        assertTrue(leftMonitor.bubbleX + leftMonitor.bubbleWidth <= 0.dp)
+        assertEquals(370.dp, leftMonitor.bubbleY)
+
+        // macOS primary display menu bar top inset (monitorTopY = 38dp).
+        val macNotchDisplay =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 400.dp,
+                searchWindowWidth = 1440.dp,
+                monitorTopY = 38.dp,
+            )
+        assertTrue(macNotchDisplay.bubbleY >= 38.dp, "Must never overlap macOS menu bar: ${macNotchDisplay.bubbleY}")
+        assertTrue(
+            macNotchDisplay.bubbleY + macNotchDisplay.bubbleHeight <= 400.dp - 10.dp,
+            "Must never overlap SearchWindow top bar: bottom=${macNotchDisplay.bubbleY + macNotchDisplay.bubbleHeight}",
         )
+    }
 
-        // SearchWindow opened on a 150% secondary display while primary display is 100%:
-        // Card #1 padding=30px (20dp), width=327px (218dp), offset=0px -> center 129dp.
-        val resolved150 = resolveSearchListDensity(secondaryDisplay150, fallbackDensity = secondaryDisplay100)
-        assertEquals(secondaryDisplay150, resolved150)
-        val center150 =
-            computeCardCenterXInSearchWindow(
-                itemOffsetPx = 0,
-                itemSizePx = 327,
-                beforeContentPaddingPx = 30,
-                density = resolved150,
+    @Test
+    fun `short and high-DPI displays clamp bubble height so SearchWindow top bar is never overlapped`() {
+        // 1080p @ 150% DPI: usableHeight = 672dp, SearchWindow height = 332dp -> searchWindowY = 340dp.
+        val dpi150 =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 340.dp,
+                searchWindowWidth = 1280.dp,
+                monitorTopY = 0.dp,
             )
-        assertTrue(abs(center150.value - 129f) < 0.5f, "Expected ~129dp on 150% display, got $center150")
+        assertEquals(576.dp, dpi150.bubbleWidth)
+        assertEquals(322.dp, dpi150.bubbleHeight)
+        assertEquals(8.dp, dpi150.bubbleY)
+        assertTrue(dpi150.bubbleY >= 0.dp)
+        assertTrue(dpi150.bubbleY + dpi150.bubbleHeight <= 340.dp - 10.dp)
 
-        // Before SearchWindow mounts, gracefully fall back to ApplicationScope primary density.
-        assertEquals(primaryDisplay200, resolveSearchListDensity(null, fallbackDensity = primaryDisplay200))
+        // Tall SearchWindow (420dp) on compact 680dp usable height -> searchWindowY = 260dp.
+        val compactShelf =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 260.dp,
+                searchWindowWidth = 1280.dp,
+                monitorTopY = 0.dp,
+            )
+        assertEquals(242.dp, compactShelf.bubbleHeight)
+        assertEquals(8.dp, compactShelf.bubbleY)
+        assertTrue(compactShelf.bubbleY + compactShelf.bubbleHeight <= 260.dp - 10.dp)
+    }
+
+    @Test
+    fun `narrow displays shrink bubble width so right edge never overflows SearchWindow`() {
+        val narrow500 =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 820.dp,
+                searchWindowWidth = 500.dp,
+                monitorTopY = 0.dp,
+            )
+        assertEquals(468.dp, narrow500.bubbleWidth)
+        assertEquals(16.dp, narrow500.bubbleX)
+        assertTrue(narrow500.bubbleX >= 0.dp)
+        assertTrue(narrow500.bubbleX + narrow500.bubbleWidth <= 500.dp)
+        assertEquals(0.5f, narrow500.beaconFraction)
+
+        val narrow380 =
+            computeBubbleAnchorLayout(
+                searchWindowX = 100.dp,
+                searchWindowY = 820.dp,
+                searchWindowWidth = 380.dp,
+                monitorTopY = 0.dp,
+            )
+        assertEquals(360.dp, narrow380.bubbleWidth)
+        assertEquals(110.dp, narrow380.bubbleX)
+        assertTrue(narrow380.bubbleX >= 100.dp)
+        assertTrue(narrow380.bubbleX + narrow380.bubbleWidth <= 480.dp)
+
+        val ultraNarrow300 =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 820.dp,
+                searchWindowWidth = 300.dp,
+                monitorTopY = 0.dp,
+            )
+        assertEquals(300.dp, ultraNarrow300.bubbleWidth)
+        assertEquals(0.dp, ultraNarrow300.bubbleX)
+        assertTrue(ultraNarrow300.bubbleX + ultraNarrow300.bubbleWidth <= 300.dp)
     }
 }

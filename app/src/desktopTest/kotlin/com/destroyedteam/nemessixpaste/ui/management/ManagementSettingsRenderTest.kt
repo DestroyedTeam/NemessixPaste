@@ -246,7 +246,12 @@ class ManagementSettingsRenderTest {
                     assertTrue(node(scene, "control.general.013").config[SemanticsProperties.Focused])
                     key(scene)
                 }
-                await(scene) { !fixture.config.config.value.enableAutoStartUp }
+                await(scene) {
+                    !fixture.config.config.value.enableAutoStartUp &&
+                        !fixture
+                            .reload()
+                            .config.value.enableAutoStartUp
+                }
                 edt {
                     assertEquals(
                         ToggleableState.Off,
@@ -319,7 +324,12 @@ class ManagementSettingsRenderTest {
                     }
                 }
                 edt { click(scene, "management.language.en") }
-                await(scene) { fixture.config.config.value.language == "en" }
+                await(scene) {
+                    fixture.config.config.value.language == "en" &&
+                        fixture
+                            .reload()
+                            .config.value.language == "en"
+                }
                 assertEquals(
                     "en",
                     fixture
@@ -352,7 +362,12 @@ class ManagementSettingsRenderTest {
                     assertNotNull(node(scene, "control.extension.087").config.getOrNull(SemanticsActions.OnClick))
                     click(scene, "control.extension.087")
                 }
-                await(scene) { !fixture.config.config.value.useManualProxy }
+                await(scene) {
+                    !fixture.config.config.value.useManualProxy &&
+                        !fixture
+                            .reload()
+                            .config.value.useManualProxy
+                }
                 assertFalse(
                     fixture
                         .reload()
