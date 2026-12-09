@@ -127,10 +127,17 @@ class SecureStoreCorruptBackupTest {
             val keyFile = pathProvider.resolve("syncgroup-v4.key", AppFileType.ENCRYPT).toFile()
             assertTrue(keyFile.exists())
             assertEquals(SecureStorageMode.LINUX_FILE_0600_FALLBACK, SecureStorageStatusRegistry.notice.value?.mode)
-            assertEquals(
-                PosixFilePermissions.fromString("rw-------"),
-                Files.getPosixFilePermissions(keyFile.toPath()),
-            )
+            if (keyFile
+                    .toPath()
+                    .fileSystem
+                    .supportedFileAttributeViews()
+                    .contains("posix")
+            ) {
+                assertEquals(
+                    PosixFilePermissions.fromString("rw-------"),
+                    Files.getPosixFilePermissions(keyFile.toPath()),
+                )
+            }
         }
 
     @Test

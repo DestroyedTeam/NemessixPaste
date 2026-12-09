@@ -21,8 +21,6 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.routing.routing
 import io.ktor.websocket.CloseReason
-import io.ktor.websocket.Frame
-import io.ktor.websocket.send
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -110,7 +108,7 @@ class WsAuthenticationIntegrationTest {
         }
 
     @Test
-    fun `loopback legacy client tolerates a malformed message`() =
+    fun `loopback client without authVersion is rejected with VIOLATED_POLICY`() =
         runBlocking {
             val serializer = SecureKeyPairSerializer()
             val serverKeys = CryptographyUtils.generateSecureKeyPair()
@@ -139,18 +137,10 @@ class WsAuthenticationIntegrationTest {
                     "/ws/sync?appInstanceId=${clientInfo.appInstanceId}" +
                         "&targetAppInstanceId=${serverInfo.appInstanceId}"
                 httpClient.webSocket(host = "127.0.0.1", port = server.port(), path = path) {
-                    send(Frame.Text("not-json"))
-                    WsSession(this, serverInfo.appInstanceId).sendEnvelope(
-                        WsEnvelope(type = "legacy-test", payload = "payload".encodeToByteArray()),
-                    )
-                    coVerify(timeout = 5_000) {
-                        serverHandler.handleMessage(
-                            clientInfo.appInstanceId,
-                            match { it.type == "legacy-test" && it.payload.decodeToString() == "payload" },
-                        )
-                    }
-                    assertTrue(serverSessions.isConnected(clientInfo.appInstanceId))
+                    val reason = withTimeout(5.seconds) { closeReason.await() }
+                    assertEquals(CloseReason.Codes.VIOLATED_POLICY.code, reason?.code)
                 }
+                assertTrue(!serverSessions.isConnected(clientInfo.appInstanceId))
             } finally {
                 serverSessions.closeAll()
                 httpClient.close()

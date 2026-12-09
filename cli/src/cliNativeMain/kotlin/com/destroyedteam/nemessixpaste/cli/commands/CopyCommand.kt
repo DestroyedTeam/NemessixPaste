@@ -68,13 +68,21 @@ internal fun CliktCommand.readPipedStdinOrFail(stdinReader: () -> String): Strin
     return content
 }
 
+private const val COPY_REQUEST_TIMEOUT_MILLIS = 15_000L
+
 internal fun CliktCommand.copyToNemessixPaste(
     content: String,
     jsonOutput: Boolean,
 ) {
     runCli { client ->
         val body = cliJson.encodeToString(CopyRequest.serializer(), CopyRequest(content))
-        val response = client.postBody("/cli/copy", body, CopyResponse.serializer())
+        val response =
+            client.postBody(
+                "/cli/copy",
+                body,
+                CopyResponse.serializer(),
+                timeoutMillis = COPY_REQUEST_TIMEOUT_MILLIS,
+            )
         if (jsonOutput) {
             echo(cliJson.encodeToString(CopyResponse.serializer(), response))
         } else {
