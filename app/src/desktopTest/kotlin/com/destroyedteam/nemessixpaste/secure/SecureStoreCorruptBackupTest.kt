@@ -7,6 +7,7 @@ import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -23,6 +24,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SecureStoreCorruptBackupTest {
@@ -289,5 +291,218 @@ class SecureStoreCorruptBackupTest {
             "Confirmed reset should persist a fresh secure.data",
         )
         assertFalse(SecureStorageStatusRegistry.notice.value?.requiresRecoveryPrompt == true)
+    }
+
+    private fun fakeDpapiEncrypt(plain: ByteArray): ByteArray =
+        DPAPI_TEST_PREFIX + plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+
+    private fun fakeDpapiDecrypt(cipher: ByteArray): ByteArray? {
+        if (cipher.size < DPAPI_TEST_PREFIX.size ||
+            !cipher.copyOfRange(0, DPAPI_TEST_PREFIX.size).contentEquals(DPAPI_TEST_PREFIX)
+        ) {
+            return null
+        }
+        return cipher
+            .copyOfRange(DPAPI_TEST_PREFIX.size, cipher.size)
+            .map { (it.toInt() xor 0x5A).toByte() }
+            .toByteArray()
+    }
+
+    @Test
+    fun `WindowsSecureStoreFactory preserves corrupt file when decrypt returns null and resets on confirmation`() {
+        val pathProvider = testPathProvider(tempDir)
+        val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
+        val corruptBytes = "corrupted-windows-dpapi-blob".encodeToByteArray()
+        secureFile.writeBytes(corruptBytes)
+        var encryptWrites = 0
+        val serializer = SecureKeyPairSerializer()
+
+        val factory =
+            WindowsSecureStoreFactory(
+                appPathProvider = pathProvider,
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                encryptData = { plain ->
+                    encryptWrites += 1
+                    fakeDpapiEncrypt(plain)
+                },
+                decryptData = ::fakeDpapiDecrypt,
+            )
+
+        val recoveryStore = factory.createSecureStore()
+        assertNotNull(recoveryStore)
+        assertNotNull(recoveryStore.secureKeyPair)
+        val ephemeralPublicKey =
+            runBlocking {
+                serializer.encodeSignPublicKey(recoveryStore.secureKeyPair.signKeyPair.publicKey)
+            }
+        assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
+        assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
+        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+
+        val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)
+        assertTrue(notice.requiresRecoveryPrompt)
+        val backupPath = assertNotNull(notice.corruptBackupPath)
+        val backupFile = File(backupPath)
+        assertTrue(backupFile.exists(), "Corrupt secure.data must be preserved as .bak")
+        assertTrue(backupFile.name.startsWith("secure.data.corrupt.") && backupFile.name.endsWith(".bak"))
+        assertContentEquals(corruptBytes, backupFile.readBytes())
+
+        val resetStore = factory.resetCorruptStoreAfterUserConfirmation()
+        assertNotNull(resetStore.secureKeyPair)
+        assertEquals(1, encryptWrites, "Confirmed reset should encrypt and persist once")
+        assertTrue(secureFile.exists(), "Confirmed reset should persist a fresh secure.data")
+        assertTrue(
+            secureFile.readBytes().copyOfRange(0, DPAPI_TEST_PREFIX.size).contentEquals(DPAPI_TEST_PREFIX),
+            "Persisted secure.data must be encrypted with DPAPI",
+        )
+        val resetNotice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertEquals(SecureStorageMode.WINDOWS_DPAPI, resetNotice.mode)
+        assertFalse(resetNotice.requiresRecoveryPrompt)
+        assertNull(resetNotice.corruptBackupPath)
+
+        val reloadedStore = factory.createSecureStore()
+        assertEquals(1, encryptWrites, "Reloading persisted store must not rewrite secure.data")
+        val reloadedNotice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertEquals(SecureStorageMode.WINDOWS_DPAPI, reloadedNotice.mode)
+        assertFalse(reloadedNotice.requiresRecoveryPrompt)
+        assertNull(reloadedNotice.corruptBackupPath)
+        runBlocking {
+            assertContentEquals(
+                serializer.encodeSignPublicKey(resetStore.secureKeyPair.signKeyPair.publicKey),
+                serializer.encodeSignPublicKey(reloadedStore.secureKeyPair.signKeyPair.publicKey),
+                "Subsequent createSecureStore() should load the persisted keypair cleanly",
+            )
+        }
+    }
+
+    @Test
+    fun `WindowsSecureStoreFactory preserves corrupt secure data when decrypt throws`() {
+        val pathProvider = testPathProvider(tempDir)
+        val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
+        val corruptBytes = "dpapi-throwing-payload".encodeToByteArray()
+        secureFile.writeBytes(corruptBytes)
+        var encryptWrites = 0
+        val serializer = SecureKeyPairSerializer()
+
+        val factory =
+            WindowsSecureStoreFactory(
+                appPathProvider = pathProvider,
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                encryptData = { plain ->
+                    encryptWrites += 1
+                    fakeDpapiEncrypt(plain)
+                },
+                decryptData = { throw IllegalStateException("Simulated DPAPI CryptUnprotectData failure") },
+            )
+
+        val recoveryStore = factory.createSecureStore()
+        assertNotNull(recoveryStore)
+        assertNotNull(recoveryStore.secureKeyPair)
+        val ephemeralPublicKey =
+            runBlocking {
+                serializer.encodeSignPublicKey(recoveryStore.secureKeyPair.signKeyPair.publicKey)
+            }
+        assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
+        assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
+        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+
+        val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)
+        assertTrue(notice.requiresRecoveryPrompt)
+        val backupFile = File(assertNotNull(notice.corruptBackupPath))
+        assertTrue(backupFile.exists(), "Corrupt secure.data must be preserved as .bak")
+        assertTrue(backupFile.name.startsWith("secure.data.corrupt.") && backupFile.name.endsWith(".bak"))
+        assertContentEquals(corruptBytes, backupFile.readBytes())
+    }
+
+    @Test
+    fun `WindowsSecureStoreFactory preserves corrupt secure data when decoded keypair is invalid`() {
+        val pathProvider = testPathProvider(tempDir)
+        val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
+        val encryptedInvalidKeyPair = fakeDpapiEncrypt("not-a-valid-serialized-keypair".encodeToByteArray())
+        secureFile.writeBytes(encryptedInvalidKeyPair)
+        var encryptWrites = 0
+        val serializer = SecureKeyPairSerializer()
+
+        val factory =
+            WindowsSecureStoreFactory(
+                appPathProvider = pathProvider,
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                encryptData = { plain ->
+                    encryptWrites += 1
+                    fakeDpapiEncrypt(plain)
+                },
+                decryptData = ::fakeDpapiDecrypt,
+            )
+
+        val recoveryStore = factory.createSecureStore()
+        assertNotNull(recoveryStore)
+        assertNotNull(recoveryStore.secureKeyPair)
+        val ephemeralPublicKey =
+            runBlocking {
+                serializer.encodeSignPublicKey(recoveryStore.secureKeyPair.signKeyPair.publicKey)
+            }
+        assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
+        assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
+        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+
+        val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
+        assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)
+        assertTrue(notice.requiresRecoveryPrompt)
+        val backupFile = File(assertNotNull(notice.corruptBackupPath))
+        assertTrue(backupFile.exists(), "Corrupt secure.data must be preserved as .bak")
+        assertTrue(backupFile.name.startsWith("secure.data.corrupt.") && backupFile.name.endsWith(".bak"))
+        assertContentEquals(encryptedInvalidKeyPair, backupFile.readBytes())
+    }
+
+    @Test
+    fun `WindowsSecureStoreFactory confirmed reset preserves existing file before overwriting`() {
+        val pathProvider = testPathProvider(tempDir)
+        val secureFile = pathProvider.resolve("secure.data", AppFileType.ENCRYPT).toFile()
+        val originalCorruptBytes = "unmoved-corrupt-secure-data".encodeToByteArray()
+        secureFile.writeBytes(originalCorruptBytes)
+        var encryptWrites = 0
+        val serializer = SecureKeyPairSerializer()
+
+        val factory =
+            WindowsSecureStoreFactory(
+                appPathProvider = pathProvider,
+                secureKeyPairSerializer = serializer,
+                secureIO = mockk<SecureIO>(relaxed = true),
+                encryptData = { plain ->
+                    encryptWrites += 1
+                    fakeDpapiEncrypt(plain)
+                },
+                decryptData = ::fakeDpapiDecrypt,
+            )
+
+        val resetStore = factory.resetCorruptStoreAfterUserConfirmation()
+        assertEquals(1, encryptWrites)
+        assertTrue(secureFile.exists())
+        val backups =
+            secureFile.parentFile
+                .listFiles { _, name -> name.startsWith("secure.data.corrupt.") && name.endsWith(".bak") }
+                .orEmpty()
+        assertEquals(1, backups.size, "Existing secure.data must be preserved before confirmed reset overwrites it")
+        assertContentEquals(originalCorruptBytes, backups.single().readBytes())
+
+        val reloadedStore = factory.createSecureStore()
+        assertEquals(1, encryptWrites)
+        assertFalse(SecureStorageStatusRegistry.notice.value?.requiresRecoveryPrompt == true)
+        runBlocking {
+            assertContentEquals(
+                serializer.encodeSignPublicKey(resetStore.secureKeyPair.signKeyPair.publicKey),
+                serializer.encodeSignPublicKey(reloadedStore.secureKeyPair.signKeyPair.publicKey),
+            )
+        }
+    }
+
+    private companion object {
+        val DPAPI_TEST_PREFIX =
+            byteArrayOf('D'.code.toByte(), 'P'.code.toByte(), 'A'.code.toByte(), 'P'.code.toByte())
     }
 }

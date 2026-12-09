@@ -60,6 +60,7 @@ import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelState
 import com.destroyedteam.nemessixpaste.test.IntegrationTest
 import com.destroyedteam.nemessixpaste.ui.LocalMainWindowInfoState
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
+import com.destroyedteam.nemessixpaste.ui.Route
 import com.destroyedteam.nemessixpaste.ui.ScreenProvider
 import com.destroyedteam.nemessixpaste.ui.devices.ManualDeviceTarget
 import com.destroyedteam.nemessixpaste.ui.devices.PairingV3UiController
@@ -375,6 +376,134 @@ class PairingV4WorkbenchRenderTest {
             }
         } finally {
             SecureStorageStatusRegistry.clear()
+        }
+    }
+
+    @Test
+    fun managementDevicePaneLegacyUpgradeDualConfirmFlowCoversInitiatorAndReceiver() {
+        // (a) Initiator side: LEGACY_UPGRADE_APPROVAL_REQUIRED keeps user on ManagementDevicePane & shows waiting state
+        Fixture(bindSyncGroup = true).use { fixture ->
+            fixture.syncGroupService.status.value =
+                fixture.syncGroupService.status.value?.copy(
+                    legacyPeers =
+                        listOf(
+                            LegacyBridgePeerView(
+                                appInstanceId = "legacy-win-01",
+                                deviceName = "Legacy Windows Box",
+                                platform = "WINDOWS",
+                                migratedToV4 = false,
+                                supportsV4Upgrade = true,
+                                upgradeVerificationCode = "739204",
+                                endpoint = "192.168.1.44:13129",
+                                awaitingLocalConfirmation = false,
+                            ),
+                        ),
+                )
+            fixture.syncGroupService.nextInitiateLegacyUpgradeResult =
+                Result.failure(IllegalStateException("LEGACY_UPGRADE_APPROVAL_REQUIRED"))
+            val scene =
+                fixture.scene(
+                    pairing = false,
+                    width = 960,
+                    height = 1800,
+                    dark = false,
+                    reducedMotion = true,
+                )
+            try {
+                await(scene) { findNode(scene, "management.syncgroup.upgrade.action.legacy-win-01") != null }
+                edt {
+                    assertNull(findNode(scene, "management.syncgroup.upgrade.waiting.legacy-win-01"))
+                    assertNull(findNode(scene, "management.syncgroup.upgrade.incoming.legacy-win-01"))
+                    click(scene, "management.syncgroup.upgrade.action.legacy-win-01")
+                }
+                await(scene) { findNode(scene, "management.syncgroup.upgrade.waiting.legacy-win-01") != null }
+                assertEquals(listOf("legacy-win-01"), fixture.syncGroupService.initiatedLegacyUpgrades)
+                assertTrue(
+                    fixture.navigatedRoutes.isEmpty(),
+                    "Waiting for peer confirmation must stay on ManagementDevicePane",
+                )
+                for (locale in ALL_TEN_LOCALES) {
+                    edt { fixture.copywriter.switchLanguage(locale) }
+                    val expectedWaiting =
+                        DesktopCopywriter(locale).getText(
+                            "syncgroup_upgrade_v2_waiting_peer",
+                            "Legacy Windows Box",
+                            "739204",
+                        )
+                    await(scene) { expectedWaiting in texts(scene) }
+                    edt {
+                        assertNotNull(findNode(scene, "management.syncgroup.upgrade.waiting.legacy-win-01"))
+                        assertNoMissingCopyPlaceholders(scene, "legacy-upgrade-waiting/$locale")
+                        assertNoClippedText(scene, "legacy-upgrade-waiting/$locale")
+                    }
+                }
+            } finally {
+                edt { scene.close() }
+            }
+        }
+
+        // (b) Receiver side: awaitingLocalConfirmation highlights card, approves locally, and completes upgrade
+        Fixture(bindSyncGroup = true).use { fixture ->
+            fixture.syncGroupService.status.value =
+                fixture.syncGroupService.status.value?.copy(
+                    legacyPeers =
+                        listOf(
+                            LegacyBridgePeerView(
+                                appInstanceId = "legacy-mac-02",
+                                deviceName = "Legacy MacBook",
+                                platform = "MACOS",
+                                migratedToV4 = false,
+                                supportsV4Upgrade = true,
+                                upgradeVerificationCode = "739204",
+                                endpoint = "192.168.1.45:13129",
+                                awaitingLocalConfirmation = true,
+                            ),
+                        ),
+                )
+            fixture.syncGroupService.nextInitiateLegacyUpgradeResult =
+                Result.success(fixture.syncGroupService.sampleSyncGroupRecord())
+            val scene =
+                fixture.scene(
+                    pairing = false,
+                    width = 960,
+                    height = 1800,
+                    dark = false,
+                    reducedMotion = true,
+                )
+            try {
+                await(scene) { findNode(scene, "management.syncgroup.upgrade.incoming.legacy-mac-02") != null }
+                for (locale in ALL_TEN_LOCALES) {
+                    edt { fixture.copywriter.switchLanguage(locale) }
+                    val cw = DesktopCopywriter(locale)
+                    val expectedIncomingTitle = cw.getText("syncgroup_upgrade_v2_incoming_title", "Legacy MacBook")
+                    val expectedIncomingAction = cw.getText("syncgroup_upgrade_v2_incoming_action")
+                    await(scene) { expectedIncomingTitle in texts(scene) && expectedIncomingAction in texts(scene) }
+                    edt {
+                        assertNotNull(findNode(scene, "management.syncgroup.upgrade.incoming.legacy-mac-02"))
+                        assertNoMissingCopyPlaceholders(scene, "legacy-upgrade-incoming/$locale")
+                        assertNoClippedText(scene, "legacy-upgrade-incoming/$locale")
+                    }
+                }
+                edt { click(scene, "management.syncgroup.upgrade.action.legacy-mac-02") }
+                await(scene) {
+                    "legacy-mac-02" in fixture.syncGroupService.initiatedLegacyUpgrades &&
+                        findNode(scene, "management.syncgroup.upgrade.legacy-mac-02") == null
+                }
+                assertEquals(
+                    listOf("legacy-mac-02" to "739204"),
+                    fixture.syncGroupService.approvedLegacyUpgrades,
+                )
+                assertEquals(
+                    listOf("legacy-mac-02"),
+                    fixture.syncGroupService.initiatedLegacyUpgrades,
+                )
+                assertTrue(
+                    fixture.navigatedRoutes.isEmpty(),
+                    "Completing receiver approval must not navigate to PairingCode",
+                )
+            } finally {
+                edt { scene.close() }
+            }
         }
     }
 
@@ -698,11 +827,69 @@ class PairingV4WorkbenchRenderTest {
 
         override suspend fun isLegacyBridgePeer(legacyAppInstanceId: String): Boolean = true
 
+        val initiatedLegacyUpgrades = mutableListOf<String>()
+        val approvedLegacyUpgrades = mutableListOf<Pair<String, String>>()
+        var nextInitiateLegacyUpgradeResult: Result<SyncGroupRecord> =
+            Result.failure(UnsupportedOperationException())
+
+        fun sampleSyncGroupRecord(): SyncGroupRecord =
+            SyncGroupRecord(
+                groupId = "grp_studio",
+                groupName = "Studio SyncGroup",
+                localDeviceId = localMember.deviceId,
+                epoch = 5L,
+                activeKeyEpoch = 4L,
+                activeKeyEventId = "ev_key_4",
+                headHashesJson = "[\"head_2\"]",
+                compileStatus = "OK",
+                activeGskEnc = ByteArray(32),
+                groupHintKeyEnc = ByteArray(32),
+                compiledRosterJson = "{}",
+                updatedAt = now,
+            )
+
         override suspend fun confirmLegacyV2ToV4Upgrade(
             legacyAppInstanceId: String,
             peerDeviceId: String,
             joinIntentJson: String,
         ): Result<SyncGroupRecord> = Result.failure(UnsupportedOperationException())
+
+        override suspend fun initiateLegacyV2ToV4Upgrade(legacyAppInstanceId: String): Result<SyncGroupRecord> {
+            initiatedLegacyUpgrades += legacyAppInstanceId
+            if (nextInitiateLegacyUpgradeResult.isSuccess) {
+                status.value =
+                    status.value?.copy(
+                        legacyPeers =
+                            status.value?.legacyPeers.orEmpty().map { peer ->
+                                if (peer.appInstanceId == legacyAppInstanceId) {
+                                    peer.copy(migratedToV4 = true, awaitingLocalConfirmation = false)
+                                } else {
+                                    peer
+                                }
+                            },
+                    )
+            }
+            return nextInitiateLegacyUpgradeResult
+        }
+
+        override suspend fun approveLegacyV2ToV4Upgrade(
+            legacyAppInstanceId: String,
+            verificationCode: String,
+        ): Result<Unit> {
+            approvedLegacyUpgrades += legacyAppInstanceId to verificationCode
+            status.value =
+                status.value?.copy(
+                    legacyPeers =
+                        status.value?.legacyPeers.orEmpty().map { peer ->
+                            if (peer.appInstanceId == legacyAppInstanceId) {
+                                peer.copy(awaitingLocalConfirmation = false)
+                            } else {
+                                peer
+                            }
+                        },
+                )
+            return Result.success(Unit)
+        }
 
         override fun updateActiveChannel(channel: ActivePeerChannel) {}
 
@@ -740,6 +927,11 @@ class PairingV4WorkbenchRenderTest {
         val copywriter = StrictGlobalCopywriter(config as CommonConfigManager)
         val coordinator = FakePairingV4Coordinator()
         val syncGroupService = FakeSyncGroupService()
+        val navigatedRoutes = mutableListOf<Route>()
+        val screens: ScreenProvider =
+            mockk(relaxed = true) {
+                every { navigate(any()) } answers { navigatedRoutes += firstArg<Route>() }
+            }
         val nearbyDevices =
             MutableStateFlow<List<SyncInfo>>(
                 if (bindSyncGroup) {
@@ -765,7 +957,7 @@ class PairingV4WorkbenchRenderTest {
                         }
                         single<GlobalCopywriter> { copywriter }
                         single<NavigationManager> { mockk(relaxed = true) }
-                        single<ScreenProvider> { mockk(relaxed = true) }
+                        single<ScreenProvider> { screens }
                         single<PairingV4Coordinator> { coordinator }
                         if (bindSyncGroup) {
                             single<SyncGroupService> { syncGroupService }

@@ -7,6 +7,7 @@ use nemessix_core::crypto::identity::DeviceIdentity;
 use nemessix_core::ffi::*;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
+use std::ptr;
 use std::sync::{Arc, Barrier, Mutex, MutexGuard, OnceLock};
 use std::thread;
 
@@ -94,10 +95,20 @@ fn bounded_c_string_length_never_reads_past_requested_limit() {
     let empty = CString::new("").unwrap();
     let hello = CString::new("hello").unwrap();
 
-    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(std::ptr::null(), 5) }, -1);
-    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(empty.as_ptr(), 0) }, 0);
-    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 5) }, 5);
-    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 4) }, -1);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(ptr::null(), 5_u64) }, -1_i64);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(empty.as_ptr(), 0_u64) }, 0_i64);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 5_u64) }, 5_i64);
+    assert_eq!(unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), 4_u64) }, -1_i64);
+    assert_eq!(
+        unsafe { nemessix_core_c_str_len_bounded(hello.as_ptr(), u64::MAX) },
+        -1_i64
+    );
+    assert_eq!(
+        unsafe {
+            nemessix_core_c_str_len_bounded(hello.as_ptr(), (i64::MAX as u64) + 1)
+        },
+        -1_i64
+    );
 }
 
 #[test]

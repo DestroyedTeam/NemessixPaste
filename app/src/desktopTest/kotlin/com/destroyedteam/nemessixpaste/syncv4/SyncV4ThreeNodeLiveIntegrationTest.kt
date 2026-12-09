@@ -72,12 +72,17 @@ import com.destroyedteam.nemessixpaste.syncv4.dedup.SyncEventDedupGate
 import com.destroyedteam.nemessixpaste.syncv4.dedup.WatermarkAdvanceOutcome
 import com.destroyedteam.nemessixpaste.syncv4.discovery.GossipEndpointProvider
 import com.destroyedteam.nemessixpaste.syncv4.group.DefaultSyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.group.LegacyBridgePeerView
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
 import com.destroyedteam.nemessixpaste.syncv4.l1.SyncV4HttpClient
 import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
 import com.destroyedteam.nemessixpaste.syncv4.model.UuidV7
 import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4HelloRequest
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4HelloResponse
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4InfoResponse
 import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4RateLimiter
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4VerifyRequest
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
 import com.destroyedteam.nemessixpaste.syncv4.runtime.SyncV4PeerOrchestrator
 import com.destroyedteam.nemessixpaste.syncv4.runtime.SyncV4RuntimeService
@@ -121,6 +126,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -128,6 +134,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.io.readByteArray
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -193,6 +201,7 @@ class SyncV4ThreeNodeLiveIntegrationTest {
     private inner class LiveV4Node(
         val name: String,
         val legacyAppInstanceId: String,
+        val autoExecuteMergeOnApprove: Boolean = true,
     ) {
         val port: Int = allocateLoopbackPort()
         val endpoint: String = "127.0.0.1:$port"
@@ -452,17 +461,24 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                     localPlatformProvider = { "Desktop" },
                     localEndpointsProvider = { listOf(endpoint) },
                     rateLimiter = PairingV4RateLimiter(),
-                    onMergeApproved = { sessionId, winnerGroupId ->
-                        runCatching {
-                            val pending =
-                                pairingCoordinator.state.value.pendingMerge
-                                    ?: error("No pending GROUP_MERGE active")
-                            val ep =
-                                pending.peerEndpoints.firstOrNull { it.isNotBlank() }
-                                    ?: error("Pending merge missing peerEndpoints")
-                            peerOrchestrator.executeRemoteGroupMerge(ep, winnerGroupId, sessionId).getOrThrow()
-                        }.map { }
-                    },
+                    onMergeApproved =
+                        if (autoExecuteMergeOnApprove) {
+                            { sessionId, winnerGroupId ->
+                                runCatching {
+                                    val pending =
+                                        pairingCoordinator.state.value.pendingMerge
+                                            ?: error("No pending GROUP_MERGE active")
+                                    val ep =
+                                        pending.peerEndpoints.firstOrNull { it.isNotBlank() }
+                                            ?: error("Pending merge missing peerEndpoints")
+                                    peerOrchestrator
+                                        .executeRemoteGroupMerge(ep, winnerGroupId, sessionId)
+                                        .getOrThrow()
+                                }.map { }
+                            }
+                        } else {
+                            null
+                        },
                     onPairingCompleted = { peerId, eps ->
                         runtimeService.onPeerPaired(peerId, eps)
                     },
@@ -1216,7 +1232,8 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                     "Migrated peer calling legacy /sync/paste must receive 426 UPGRADE_REQUIRED",
                 )
 
-                val replayLegacyUpgradeResp =
+                // Unauthenticated request for already-migrated peer MUST return 401 (ZERO pre-auth 426 oracle!)
+                val unauthMigratedResp =
                     plainClient.post("http://${nodeB.endpoint}/sync/v4/legacy/upgrade") {
                         contentType(ContentType.Application.Json)
                         setBody(
@@ -1230,9 +1247,29 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                         )
                     }
                 assertEquals(
-                    HttpStatusCode.UpgradeRequired,
-                    replayLegacyUpgradeResp.status,
-                    "Already-migrated peer calling /sync/v4/legacy/upgrade must receive 426 UPGRADE_REQUIRED",
+                    HttpStatusCode.Unauthorized,
+                    unauthMigratedResp.status,
+                    "Unauthenticated /sync/v4/legacy/upgrade must return 401 even if peer is already migrated",
+                )
+
+                // Authenticated already-migrated peer replaying /sync/v4/legacy/upgrade MUST receive 426!
+                val authReplayResult =
+                    nodeA.peerOrchestrator.initiateRemoteLegacyUpgrade(
+                        LegacyBridgePeerView(
+                            appInstanceId = nodeB.legacyAppInstanceId,
+                            deviceName = "LegacyHostB",
+                            platform = "Desktop",
+                            migratedToV4 = false,
+                            supportsV4Upgrade = true,
+                            upgradeVerificationCode = codeOnA,
+                            endpoint = nodeB.endpoint,
+                        ),
+                    )
+                assertTrue(authReplayResult.isFailure, "Authenticated replay after migration must fail")
+                assertTrue(
+                    authReplayResult.exceptionOrNull()?.message?.contains("UPGRADE_REQUIRED") == true,
+                    "Expected UPGRADE_REQUIRED (426) for authenticated migrated peer, got: " +
+                        "${authReplayResult.exceptionOrNull()?.message}",
                 )
             } finally {
                 plainClient.close()
@@ -1372,4 +1409,354 @@ class SyncV4ThreeNodeLiveIntegrationTest {
         assertEquals("[2001:db8::1]:9999", formatHostPort("[2001:db8::1]", 9999))
         assertEquals("macbook.local:9999", formatHostPort("macbook.local", 9999))
     }
+
+    @Test
+    fun `legacy upgrade enforces 429 rate limit and control-plane routes reject oversized 413 bodies`() =
+        runBlocking {
+            val victim = LiveV4Node("RateLimitVictim", "legacy-rl-victim")
+            val sizeVictim = LiveV4Node("SizeLimitVictim", "legacy-size-victim")
+            val plainClient = HttpClient(CIO)
+            try {
+                victim.start()
+                sizeVictim.start()
+
+                // Exceed DEFAULT_LEGACY_RATE_LIMIT_MAX requests -> must return 429 LEGACY_UPGRADE_RATE_LIMITED
+                val payload =
+                    json.encodeToString(
+                        LegacyUpgradeHttpRequest(
+                            legacyAppInstanceId = "unknown-rate-probe",
+                            phase = 1,
+                            ciphertextB64 = "AAAAAAAAAAAAAAAAAAAAAA==",
+                        ),
+                    )
+                repeat(SyncV4PeerOrchestrator.DEFAULT_LEGACY_RATE_LIMIT_MAX) { idx ->
+                    val resp =
+                        plainClient.post("http://${victim.endpoint}/sync/v4/legacy/upgrade") {
+                            contentType(ContentType.Application.Json)
+                            setBody(payload)
+                        }
+                    assertEquals(
+                        HttpStatusCode.Unauthorized,
+                        resp.status,
+                        "Request #$idx before limit should be 401 Unauthorized",
+                    )
+                }
+                val throttledResp =
+                    plainClient.post("http://${victim.endpoint}/sync/v4/legacy/upgrade") {
+                        contentType(ContentType.Application.Json)
+                        setBody(payload)
+                    }
+                assertEquals(
+                    HttpStatusCode.TooManyRequests,
+                    throttledResp.status,
+                    "Exceeding legacy upgrade rate limit must return 429 Too Many Requests",
+                )
+                val throttledBody = json.decodeFromString<LegacyUpgradeHttpResponse>(throttledResp.bodyAsText())
+                assertFalse(throttledBody.ok)
+                assertEquals("LEGACY_UPGRADE_RATE_LIMITED", throttledBody.errorCode)
+
+                // Control-plane 4 MiB body limit -> 413 Payload Too Large on both /pairing/merge and /legacy/upgrade
+                val oversizedPayload = "A".repeat(4 * 1024 * 1024 + 128)
+                val mergeTooLarge =
+                    plainClient.post("http://${sizeVictim.endpoint}/sync/v4/pairing/merge") {
+                        contentType(ContentType.Application.Json)
+                        setBody(oversizedPayload)
+                    }
+                assertEquals(
+                    HttpStatusCode.PayloadTooLarge,
+                    mergeTooLarge.status,
+                    "/sync/v4/pairing/merge must reject >4 MiB request with 413 Payload Too Large",
+                )
+                val legacyTooLarge =
+                    plainClient.post("http://${sizeVictim.endpoint}/sync/v4/legacy/upgrade") {
+                        contentType(ContentType.Application.Json)
+                        setBody(oversizedPayload)
+                    }
+                assertEquals(
+                    HttpStatusCode.PayloadTooLarge,
+                    legacyTooLarge.status,
+                    "/sync/v4/legacy/upgrade must reject >4 MiB request with 413 Payload Too Large",
+                )
+            } finally {
+                plainClient.close()
+                victim.stop()
+                sizeVictim.stop()
+            }
+        }
+
+    @Test
+    fun `concurrent GROUP_MERGE COMMIT, Legacy Phase 2, and pairing verify replays allow at most one winner`() =
+        runBlocking {
+            // --- Part A: Concurrent GROUP_MERGE COMMIT replay + closeWorkbench zeroize check ---
+            val a1 = LiveV4Node("ConcA1", "legacy-conc-a1", autoExecuteMergeOnApprove = false)
+            val a2 = LiveV4Node("ConcA2", "legacy-conc-a2")
+            val b1 = LiveV4Node("ConcB1", "legacy-conc-b1", autoExecuteMergeOnApprove = false)
+            val b2 = LiveV4Node("ConcB2", "legacy-conc-b2")
+            val plainClient = HttpClient(CIO)
+            try {
+                a1.start()
+                a2.start()
+                b1.start()
+                b2.start()
+
+                val winA = a1.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(a2.pairingCoordinator.joinPeer(pin = winA.pin, targetEndpoint = a1.endpoint).paired)
+                val groupAlphaId = a1.syncGroupService.getActiveGroup().groupId
+
+                val winB = b1.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(b2.pairingCoordinator.joinPeer(pin = winB.pin, targetEndpoint = b1.endpoint).paired)
+
+                // First trigger an unapproved merge session and verify closeWorkbench() purges it (R3-P2-02)
+                val winDiscard = a1.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                val discardOutcome = b1.pairingCoordinator.joinPeer(pin = winDiscard.pin, targetEndpoint = a1.endpoint)
+                assertEquals(DefaultPairingV4Coordinator.CODE_GROUP_MERGE_REQUIRED, discardOutcome.errorCode)
+                val discardSessionId = assertNotNull(a1.pairingCoordinator.state.value.pendingMerge).sessionId
+                assertNotNull(a1.pairingCoordinator.getAuthenticatedMergeSession(discardSessionId))
+                a1.pairingCoordinator.closeWorkbench()
+                assertNull(
+                    a1.pairingCoordinator.getAuthenticatedMergeSession(discardSessionId),
+                    "closeWorkbench() must clear and zeroize unapproved merge sessions",
+                )
+                assertNull(a1.pairingCoordinator.state.value.pendingMerge)
+
+                // Now open fresh SPAKE2 merge session, approve BOTH sides locally, and fire 4 concurrent merges!
+                val winMerge = a1.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                val conflictOutcome = b1.pairingCoordinator.joinPeer(pin = winMerge.pin, targetEndpoint = a1.endpoint)
+                assertEquals(DefaultPairingV4Coordinator.CODE_GROUP_MERGE_REQUIRED, conflictOutcome.errorCode)
+                val mergeSessionId = assertNotNull(b1.pairingCoordinator.state.value.pendingMerge).sessionId
+
+                assertTrue(a1.pairingCoordinator.resolvePendingMerge(mergeSessionId, groupAlphaId).isSuccess)
+                assertTrue(b1.pairingCoordinator.resolvePendingMerge(mergeSessionId, groupAlphaId).isSuccess)
+
+                val mergeResults =
+                    coroutineScope {
+                        (1..4)
+                            .map {
+                                async(Dispatchers.IO) {
+                                    b1.peerOrchestrator.executeRemoteGroupMerge(
+                                        targetEndpoint = a1.endpoint,
+                                        winnerGroupId = groupAlphaId,
+                                        sessionId = mergeSessionId,
+                                    )
+                                }
+                            }.awaitAll()
+                    }
+                val mergeSuccesses = mergeResults.count { it.isSuccess }
+                assertEquals(1, mergeSuccesses, "Exactly ONE concurrent GROUP_MERGE COMMIT may succeed")
+                assertEquals(4, a1.syncGroupService.getActiveMembers().size)
+                assertEquals(4, b1.syncGroupService.getActiveMembers().size)
+                assertNull(a1.pairingCoordinator.getAuthenticatedMergeSession(mergeSessionId))
+
+                // --- Part B: Concurrent Legacy Phase 2 replay ---
+                val legA = LiveV4Node("ConcLegA", "legacy-conc-up-a")
+                val legB = LiveV4Node("ConcLegB", "legacy-conc-up-b")
+                try {
+                    legA.start()
+                    legB.start()
+                    legA.syncRuntimeInfoDao.insertOrUpdateSyncInfo(
+                        SyncTestFixtures.createSyncInfo(
+                            appInstanceId = legB.legacyAppInstanceId,
+                            deviceId = "dev-conc-b",
+                            deviceName = "ConcLegB",
+                            hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1")),
+                            port = legB.port,
+                        ),
+                        ConnectInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1"),
+                    )
+                    legB.syncRuntimeInfoDao.insertOrUpdateSyncInfo(
+                        SyncTestFixtures.createSyncInfo(
+                            appInstanceId = legA.legacyAppInstanceId,
+                            deviceId = "dev-conc-a",
+                            deviceName = "ConcLegA",
+                            hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1")),
+                            port = legA.port,
+                        ),
+                        ConnectInfo(networkPrefixLength = 24, hostAddress = "127.0.0.1"),
+                    )
+                    legA.legacySecureStore.saveCryptPublicKey(
+                        legB.legacyAppInstanceId,
+                        legB.legacyKeyPairSerializer.encodeCryptPublicKey(
+                            legB.legacySecureKeyPair.cryptKeyPair.publicKey,
+                        ),
+                    )
+                    legB.legacySecureStore.saveCryptPublicKey(
+                        legA.legacyAppInstanceId,
+                        legA.legacyKeyPairSerializer.encodeCryptPublicKey(
+                            legA.legacySecureKeyPair.cryptKeyPair.publicKey,
+                        ),
+                    )
+                    val code =
+                        assertNotNull(
+                            legA.syncGroupService.expectedLegacyUpgradeVerificationCode(legB.legacyAppInstanceId),
+                        )
+                    assertTrue(
+                        legB.syncGroupService.approveLegacyV2ToV4Upgrade(legA.legacyAppInstanceId, code).isSuccess,
+                    )
+                    val legacyPeerView =
+                        LegacyBridgePeerView(
+                            appInstanceId = legB.legacyAppInstanceId,
+                            deviceName = "ConcLegB",
+                            platform = "Desktop",
+                            migratedToV4 = false,
+                            supportsV4Upgrade = true,
+                            upgradeVerificationCode = code,
+                            endpoint = legB.endpoint,
+                        )
+                    val legacyResults =
+                        coroutineScope {
+                            (1..4)
+                                .map {
+                                    async(Dispatchers.IO) {
+                                        legA.peerOrchestrator.initiateRemoteLegacyUpgrade(legacyPeerView)
+                                    }
+                                }.awaitAll()
+                        }
+                    val legacySuccesses = legacyResults.count { it.isSuccess }
+                    assertEquals(1, legacySuccesses, "Exactly ONE concurrent Legacy Phase 2 upgrade may succeed")
+                    assertEquals(
+                        legA.syncGroupService.getActiveGroup().groupId,
+                        legB.syncGroupService.getActiveGroup().groupId,
+                    )
+                    assertEquals(2, legB.syncGroupService.getActiveMembers().size)
+                } finally {
+                    legA.stop()
+                    legB.stop()
+                }
+
+                // --- Part C: Concurrent /sync/v4/pairing/verify replay with same attemptId ---
+                val acceptor = LiveV4Node("ConcAcc", "legacy-conc-acc")
+                val joiner = LiveV4Node("ConcJoin", "legacy-conc-join")
+                try {
+                    acceptor.start()
+                    joiner.start()
+                    val win = acceptor.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                    val infoResp =
+                        json.decodeFromString<PairingV4InfoResponse>(
+                            plainClient.get("http://${acceptor.endpoint}/sync/v4/pairing/info").bodyAsText(),
+                        )
+                    val joinerId = joiner.syncGroupService.getLocalIdentity()
+                    val joinerGroup = joiner.syncGroupService.getActiveGroup()
+                    val startResp =
+                        crypto
+                            .spake2InitiatorStart(
+                                buildJsonObject {
+                                    put("sessionIdB64", infoResp.sessionIdB64)
+                                    put("aDeviceId", infoResp.aDeviceId)
+                                    put("bDeviceId", joinerId.deviceId)
+                                    put("pin", win.pin)
+                                }.toString(),
+                            ).getOrThrow()
+                    val initiatorHandle = startResp["handle"]!!.jsonPrimitive.long
+                    val pAB64 = startResp["pAB64"]!!.jsonPrimitive.content
+                    val nonceBB64 = startResp["nonceBB64"]!!.jsonPrimitive.content
+                    try {
+                        val helloHttp =
+                            plainClient.post("http://${acceptor.endpoint}/sync/v4/pairing/hello") {
+                                contentType(ContentType.Application.Json)
+                                setBody(
+                                    json.encodeToString(
+                                        PairingV4HelloRequest(
+                                            sessionIdB64 = infoResp.sessionIdB64,
+                                            bDeviceId = joinerId.deviceId,
+                                            bSignPubB64 = joinerId.signPublicKeyB64,
+                                            bKxPubB64 = joinerId.kxPublicKeyB64,
+                                            pAB64 = pAB64,
+                                            nonceBB64 = nonceBB64,
+                                            authMethod = "PIN",
+                                        ),
+                                    ),
+                                )
+                            }
+                        assertEquals(HttpStatusCode.OK, helloHttp.status)
+                        val helloResp = json.decodeFromString<PairingV4HelloResponse>(helloHttp.bodyAsText())
+                        val deviceCtxJson =
+                            buildJsonObject {
+                                put("osHardwareUuidB64", null as String?)
+                                put("existingGroupId", joinerGroup.groupId)
+                                put("existingGroupName", joinerGroup.groupName)
+                                put("existingMemberCount", 1)
+                                put("endpoints", buildJsonArray { add(joiner.endpoint) })
+                            }.toString()
+                        val verifyCrypto =
+                            crypto
+                                .spake2InitiatorVerify(
+                                    buildJsonObject {
+                                        put("handle", initiatorHandle)
+                                        put("pBB64", helloResp.pBB64)
+                                        put("nonceAB64", helloResp.nonceAB64)
+                                        put("aDeviceId", helloResp.aDeviceId)
+                                        put("aSignPubB64", helloResp.aSignPubB64)
+                                        put("aKxPubB64", helloResp.aKxPubB64)
+                                        put("aGroupId", helloResp.aGroupId)
+                                        put(
+                                            "aRosterHeadHashes",
+                                            buildJsonArray { helloResp.aRosterHeadHashes.forEach { add(it) } },
+                                        )
+                                        put("expiresAtMs", helloResp.expiresAtMs)
+                                        put("aSigB64", helloResp.aSigB64)
+                                        put("bSignPubB64", joinerId.signPublicKeyB64)
+                                        put("bSignSecretB64", joinerId.signSecretKeyB64)
+                                        put("bKxPubB64", joinerId.kxPublicKeyB64)
+                                        put("requestedRole", GroupMemberRecord.ROLE_ADMIN)
+                                        put("displayName", "ConcJoin")
+                                        put("platform", "Desktop")
+                                        put(
+                                            "deviceContextPlaintextB64",
+                                            com.destroyedteam.nemessixpaste.utils
+                                                .getCodecsUtils()
+                                                .base64Encode(deviceCtxJson.encodeToByteArray()),
+                                        )
+                                    }.toString(),
+                                ).getOrThrow()
+                        val verifyReqJson =
+                            json.encodeToString(
+                                PairingV4VerifyRequest(
+                                    attemptId = helloResp.attemptId,
+                                    sessionIdB64 = infoResp.sessionIdB64,
+                                    bDeviceId = joinerId.deviceId,
+                                    confirmBB64 = verifyCrypto["confirmBB64"]!!.jsonPrimitive.content,
+                                    joinIntent = verifyCrypto["joinIntent"]!!,
+                                    deviceContextCiphertextB64 =
+                                        verifyCrypto["deviceContextCiphertextB64"]!!.jsonPrimitive.content,
+                                ),
+                            )
+                        val verifyStatuses =
+                            coroutineScope {
+                                (1..4)
+                                    .map {
+                                        async(Dispatchers.IO) {
+                                            plainClient
+                                                .post("http://${acceptor.endpoint}/sync/v4/pairing/verify") {
+                                                    contentType(ContentType.Application.Json)
+                                                    setBody(verifyReqJson)
+                                                }.status
+                                        }
+                                    }.awaitAll()
+                            }
+                        assertEquals(
+                            1,
+                            verifyStatuses.count { it == HttpStatusCode.OK },
+                            "Exactly ONE concurrent /sync/v4/pairing/verify may succeed; got $verifyStatuses",
+                        )
+                        assertEquals(
+                            3,
+                            verifyStatuses.count { it == HttpStatusCode.Conflict },
+                            "All 3 concurrent /verify replays must be rejected with 409 Conflict; got $verifyStatuses",
+                        )
+                        assertEquals(2, acceptor.syncGroupService.getActiveMembers().size)
+                    } finally {
+                        crypto.handleClose(initiatorHandle)
+                    }
+                } finally {
+                    acceptor.stop()
+                    joiner.stop()
+                }
+            } finally {
+                plainClient.close()
+                a1.stop()
+                a2.stop()
+                b1.stop()
+                b2.stop()
+            }
+        }
 }
