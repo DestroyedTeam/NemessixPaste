@@ -18,6 +18,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.awt.Toolkit
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.Transferable
@@ -73,8 +75,9 @@ class MacosPasteboardService(
                     val remote = IntByReference()
                     val isNemessixPaste = IntByReference()
                     val isNexusDroidOrigin = IntByReference()
+                    val isConcealed = IntByReference()
                     MacosApi.INSTANCE
-                        .getPasteboardChangeCount(changeCount, remote, isNemessixPaste, isNexusDroidOrigin)
+                        .getPasteboardChangeCount(changeCount, remote, isNemessixPaste, isNexusDroidOrigin, isConcealed)
                         .let { currentChangeCount ->
                             if (changeCount != currentChangeCount) {
                                 logger.info { "currentChangeCount $currentChangeCount changeCount $changeCount" }
@@ -96,7 +99,9 @@ class MacosPasteboardService(
                                     return@let
                                 }
 
-                                if (isNemessixPaste.value != 0) {
+                                if (isConcealed.value != 0) {
+                                    logger.debug { "Ignoring concealed/transient pasteboard change" }
+                                } else if (isNemessixPaste.value != 0) {
                                     logger.debug { "Ignoring nemessixpaste change" }
                                 } else {
                                     val droidOrigin =
@@ -211,15 +216,11 @@ class MacosPasteboardService(
                 size,
             ) ?: return null
         return try {
-            if (size.value <= 0) return null
+            if (size.value <= 0 || size.value > 4096) return null
             val json = pointer.getByteArray(0, size.value).toString(StandardCharsets.UTF_8)
-            val avdName =
-                Regex("\\\"avdName\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(json)?.groupValues?.get(1)
-                    ?: return null
-            val kind =
-                Regex("\\\"kind\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(json)?.groupValues?.get(1)
-                    ?: return null
-            NexusDroidOrigin(avdName = avdName, kind = kind)
+            val wire = nexusDroidOriginJson.decodeFromString<NexusDroidOriginWire>(json)
+            val avdName = sanitizeAvdName(wire.avdName) ?: return null
+            NexusDroidOrigin(avdName = avdName, kind = wire.kind)
         } finally {
             Native.free(Pointer.nativeValue(pointer))
         }
@@ -230,7 +231,7 @@ class MacosPasteboardService(
         transferable: DesktopWriteTransferable,
     ) {
         super.writePasteboard(pasteItem, transferable)
-        MacosApi.INSTANCE.markPasteboardOriginMarkers()
+        if (currentWriteLocalOnly) markCurrentPasteboardOrigin()
     }
 
     override fun writePasteboard(
@@ -238,7 +239,19 @@ class MacosPasteboardService(
         transferable: DesktopWriteTransferable,
     ) {
         super.writePasteboard(pasteData, transferable)
-        MacosApi.INSTANCE.markPasteboardOriginMarkers()
+        if (currentWriteLocalOnly) markCurrentPasteboardOrigin()
+    }
+
+    private fun markCurrentPasteboardOrigin() {
+        val expected =
+            MacosApi.INSTANCE.getPasteboardChangeCount(
+                -1,
+                IntByReference(),
+                IntByReference(),
+                IntByReference(),
+                IntByReference(),
+            )
+        MacosApi.INSTANCE.markPasteboardOriginMarkers(expected)
     }
 
     override suspend fun shutdown() {
@@ -249,7 +262,37 @@ class MacosPasteboardService(
 
 private data class NexusDroidOrigin(
     val avdName: String,
-    val kind: String,
+    val kind: String?,
 ) {
     val sourceLabel: String get() = "Nexus Droid · $avdName"
+}
+
+@Serializable
+private data class NexusDroidOriginWire(
+    val avdName: String,
+    val kind: String? = null,
+    val ts: Long? = null,
+)
+
+private val nexusDroidOriginJson =
+    Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
+
+private fun sanitizeAvdName(value: String): String? {
+    val sanitized =
+        value
+            .filter { character ->
+                character.code !in 0x00..0x1F &&
+                    character.code != 0x7F &&
+                    character.code !in 0x202A..0x202E &&
+                    character.code !in 0x2066..0x2069 &&
+                    character != '/' &&
+                    character != '\\'
+            }.trim()
+            .replace("..", "")
+            .take(64)
+            .trim()
+    return sanitized.takeIf { it.isNotBlank() }
 }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.MacAppWindowManager
 import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
@@ -166,18 +167,26 @@ class PasteSelectionViewModel(
     fun createPasteAction(pasteData: PasteData): suspend () -> Unit = createPasteAction(listOf(pasteData))
 
     private fun createPasteAction(pasteDataList: List<PasteData>): suspend () -> Unit {
-        val originalAction =
-            appWindowManager.createSearchPasteAction(pasteDataList.size) { index, commit ->
-                withContext(ioDispatcher) {
-                    pasteboardService
-                        .tryWritePasteboard(
-                            pasteData = pasteDataList[index],
-                            localOnly = true,
-                            updateCreateTime = true,
-                            commit = commit,
-                        ).getOrNull() != null
-                }
+        val preparePaste: suspend (
+            Int,
+            com.destroyedteam.nemessixpaste.paste.PasteboardCommit,
+        ) -> Boolean = { index, commit ->
+            withContext(ioDispatcher) {
+                pasteboardService
+                    .tryWritePasteboard(
+                        pasteData = pasteDataList[index],
+                        localOnly = true,
+                        updateCreateTime = true,
+                        commit = commit,
+                    ).getOrNull() != null
             }
+        }
+        val originalAction =
+            (appWindowManager as? MacAppWindowManager)?.createSearchPasteActionWithInterop(
+                pasteDataList = pasteDataList,
+                preparePaste = preparePaste,
+                onInteropDelivered = { pasteboardService.updatePasteRecency(it) },
+            ) ?: appWindowManager.createSearchPasteAction(pasteDataList.size, preparePaste)
         // B1 is a single aggregated entry choice, NOT a multi-record filter or batch policy.
         return if (pasteDataList.size == 1 && macPasteDecisionController != null) {
             macPasteDecisionController.createPasteAction(pasteDataList.single(), originalAction = originalAction)

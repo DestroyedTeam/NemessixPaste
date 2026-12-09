@@ -44,6 +44,9 @@ abstract class AbstractPasteboardService :
 
     abstract val sourceExclusionService: DesktopSourceExclusionService
 
+    @Volatile
+    protected var currentWriteLocalOnly: Boolean = false
+
     override val remotePasteboardChannel: Channel<suspend () -> Result<Unit?>> = Channel(Channel.CONFLATED)
 
     override val serviceScope = namedScope(ioDispatcher, "AbstractPasteboardService")
@@ -95,7 +98,12 @@ abstract class AbstractPasteboardService :
                     lastPublishedTransferable = it
                     owner = true
                     try {
-                        writePasteboard(pasteItem, it)
+                        currentWriteLocalOnly = localOnly
+                        try {
+                            writePasteboard(pasteItem, it)
+                        } finally {
+                            currentWriteLocalOnly = false
+                        }
                     } catch (error: Throwable) {
                         if (ownerTransferable === it) {
                             ownerTransferable = previousOwner
@@ -165,7 +173,12 @@ abstract class AbstractPasteboardService :
                     0L
                 }
             try {
-                writePasteboard(pasteData, produced)
+                currentWriteLocalOnly = localOnly
+                try {
+                    writePasteboard(pasteData, produced)
+                } finally {
+                    currentWriteLocalOnly = false
+                }
             } catch (error: Throwable) {
                 pasteReleaseService.removeLocalOnlySelfWrite(selfWriteToken)
                 if (ownerTransferable === produced || ownerTransferable === lastPublishedTransferable) {
@@ -196,6 +209,10 @@ abstract class AbstractPasteboardService :
             if (e is CancellationException) throw e
             logger.error(e) { "tryWritePasteboard post-commit error" }
         }
+    }
+
+    override suspend fun updatePasteRecency(pasteData: PasteData) {
+        if (pasteData.id > 0L) currentPaste.pasteDao.updateCreateTime(pasteData.id)
     }
 
     protected open fun publishClipboard(

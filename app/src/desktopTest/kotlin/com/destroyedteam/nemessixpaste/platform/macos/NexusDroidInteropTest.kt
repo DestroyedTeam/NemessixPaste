@@ -1,5 +1,9 @@
 package com.destroyedteam.nemessixpaste.platform.macos
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import java.net.StandardProtocolFamily
@@ -14,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @EnabledOnOs(OS.MAC)
@@ -36,11 +41,17 @@ class NexusDroidInteropTest {
                     )
                 assertEquals(NexusDroidInteropResult.DELIVERED, result)
                 val request = received.get(2, TimeUnit.SECONDS)
-                assertTrue(request.contains("\"schema\":\"nexus.paste.interop.v1\""))
+                val json = Json.parseToJsonElement(request).jsonObject
+                assertEquals("nexus.paste.interop.v1", json["schema"]?.jsonPrimitive?.content)
+                assertNotNull(json["requestId"])
+                assertEquals("dev.nexus.paste", json["sourceApp"]?.jsonPrimitive?.content)
                 assertTrue(request.contains("\"sourceApp\":\"dev.nexus.paste\""))
                 assertTrue(request.contains("\"targetPid\":66531"))
                 assertTrue(request.contains("\"explicitUserTrigger\":true"))
                 assertTrue(request.contains("\"kind\":\"$kind\""))
+                assertEquals("ask", json["apkInstallPolicy"]?.jsonPrimitive?.content)
+                assertEquals(0, json["clearGuestClipboardAfterSec"]?.jsonPrimitive?.int)
+                assertNotNull(json["filePaths"])
                 text?.let { assertTrue(request.contains(it)) }
                 paths.forEach { assertTrue(request.contains(it)) }
             }
@@ -100,7 +111,9 @@ class NexusDroidInteropTest {
                     val one = ByteBuffer.allocate(1)
                     while (count < bytes.size) {
                         one.clear()
-                        if (client.read(one) < 1) continue
+                        val n = client.read(one)
+                        if (n < 0) break
+                        if (n == 0) continue
                         one.flip()
                         val value = one.get()
                         if (value == '\n'.code.toByte()) break

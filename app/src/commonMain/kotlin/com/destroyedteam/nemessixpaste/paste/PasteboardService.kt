@@ -50,6 +50,9 @@ interface PasteboardService : PasteboardMonitor {
         commit: PasteboardCommit? = null,
     ): Result<Unit?>
 
+    /** Updates history recency after a delivery that did not touch the system pasteboard. */
+    suspend fun updatePasteRecency(pasteData: PasteData) {}
+
     suspend fun tryWriteRemotePasteboard(pasteData: PasteData): Result<Unit?>
 
     suspend fun tryWriteRemotePasteboardList(pasteDataList: List<PasteData>): Result<Unit?>

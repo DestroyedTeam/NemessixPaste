@@ -111,7 +111,7 @@ pub fn classify_target_app(app_name: Option<&str>, window_title: Option<&str>) -
     // classifier deliberately path/name based so the synthesized `unbundled.<name>` identity
     // and bundled Android Studio emulator variants take the same Interop v1 route.
     let emulator_name = app.strip_prefix("unbundled.").unwrap_or(&app);
-    if app.starts_with("unbundled.qemu-system-")
+    if emulator_name.starts_with("qemu-system-")
         || emulator_name == "emulator"
         || app.contains("com.android.emulator")
         || app.contains("android emulator")
