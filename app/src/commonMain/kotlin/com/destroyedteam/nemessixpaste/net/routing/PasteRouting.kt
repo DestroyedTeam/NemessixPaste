@@ -18,8 +18,10 @@ import com.destroyedteam.nemessixpaste.utils.requireTargetAppInstance
 import com.destroyedteam.nemessixpaste.utils.successResponse
 import io.github.oshai.kotlinlogging.KLogger
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -35,6 +37,7 @@ fun Routing.pasteRouting(
     pasteRoutingScope: CoroutineScope,
     pushSessionManager: PushSessionManager,
     syncRoutingApi: SyncRoutingApi,
+    isLegacyMigratedToV4: (suspend (String) -> Boolean)? = null,
 ) {
     post("/sync/paste") {
         handleSyncPaste(
@@ -47,6 +50,7 @@ fun Routing.pasteRouting(
             pasteRoutingScope,
             pushSessionManager,
             syncRoutingApi,
+            isLegacyMigratedToV4,
         )
     }
 }
@@ -61,6 +65,7 @@ private suspend fun handleSyncPaste(
     pasteRoutingScope: CoroutineScope,
     pushSessionManager: PushSessionManager,
     syncRoutingApi: SyncRoutingApi,
+    isLegacyMigratedToV4: (suspend (String) -> Boolean)? = null,
 ) {
     val appInstanceId = getAppInstanceId(call) ?: return
 
@@ -69,6 +74,14 @@ private suspend fun handleSyncPaste(
     // address — #4894) targets the old id; storing it would duplicate every paste
     // once per stale row.
     if (!requireTargetAppInstance(call, appInfo)) return
+
+    if (isLegacyMigratedToV4?.invoke(appInstanceId) == true) {
+        logger.warn {
+            "Legacy /sync/paste downgrade rejected for v4-migrated peer $appInstanceId (426 UPGRADE_REQUIRED)"
+        }
+        call.respond(HttpStatusCode.UpgradeRequired, "UPGRADE_REQUIRED")
+        return
+    }
 
     val syncHandler = requireSyncHandler(call, syncRoutingApi, appInstanceId) ?: return
 
@@ -123,13 +136,25 @@ private suspend fun receiveRemotePasteData(
     }.onFailure { e ->
         logger.error(e) { "sync handler ($appInstanceId) receive pasteData error" }
         val code =
-            if (e is PasteException && e.match(StandardErrorCode.DECRYPT_FAIL)) {
+            if (hasDecryptFailInCauseChain(e)) {
                 StandardErrorCode.DECRYPT_FAIL
             } else {
                 StandardErrorCode.UNKNOWN_ERROR
             }
         failResponse(call, code.toErrorCode())
     }.getOrNull()
+
+internal fun hasDecryptFailInCauseChain(throwable: Throwable): Boolean {
+    var current: Throwable? = throwable
+    val visited = HashSet<Throwable>()
+    while (current != null && visited.add(current)) {
+        if (current is PasteException && current.match(StandardErrorCode.DECRYPT_FAIL)) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
 
 internal fun PasteData.bindAuthenticatedRemoteIdentity(appInstanceId: String): PasteData =
     copy(

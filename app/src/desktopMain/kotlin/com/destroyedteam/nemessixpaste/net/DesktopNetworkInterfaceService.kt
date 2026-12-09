@@ -80,30 +80,38 @@ open class DesktopNetworkInterfaceService(
         val useNetworkInterfaces =
             jsonUtils.JSON.decodeFromString<List<String>>(useNetworkInterfacesJson)
 
-        if (config.enableDiscovery && useNetworkInterfaces.isEmpty()) {
-            autoSelectPreferredInterface(persist = true)?.let { return it }
-        }
-
         val allNetworkInterfaceInfos = getAllNetworkInterfaceInfo()
+
+        // RFC-004 §3.2.1: Default AUTO_MULTI_NIC manages all non-EXCLUDED active NICs
+        // (including Wi-Fi, Ethernet, VM bridges like bridge100 .1, and active tunnels)
+        // without locking persisted config to a single interface. Users can still pin
+        // explicit interfaces via `useNetworkInterfaces`.
+        if (config.enableDiscovery && useNetworkInterfaces.isEmpty()) {
+            val autoMultiNic = selectAutoMultiNicInterfaces(allNetworkInterfaceInfos)
+            if (autoMultiNic.isNotEmpty()) {
+                return autoMultiNic
+            }
+            return emptyList()
+        }
 
         val interfaceInfos = allNetworkInterfaceInfos.filter { it.name in useNetworkInterfaces }
 
         if (interfaceInfos.isEmpty() && allNetworkInterfaceInfos.isNotEmpty()) {
-            autoSelectPreferredInterface(persist = false)?.let { return it }
+            val fallback = selectAutoMultiNicInterfaces(allNetworkInterfaceInfos)
+            if (fallback.isNotEmpty()) {
+                return fallback
+            }
         }
 
         return interfaceInfos
     }
 
-    private fun autoSelectPreferredInterface(persist: Boolean): List<NetworkInterfaceInfo>? =
-        getPreferredNetworkInterface()?.let {
-            if (persist) {
-                val useNetworkInterfacesJson =
-                    jsonUtils.JSON.encodeToString(listOf(it.name))
-                configManager.updateConfig("useNetworkInterfaces", useNetworkInterfacesJson)
-            }
-            listOf(it)
-        }
+    private fun selectAutoMultiNicInterfaces(
+        allNetworkInterfaceInfos: List<NetworkInterfaceInfo>,
+    ): List<NetworkInterfaceInfo> {
+        val eligible = allNetworkInterfaceInfos.filterNot { isExcludedForAutoMultiNic(it) }
+        return sortAddresses(eligible)
+    }
 
     companion object {
         private val NETWORK_CHANGE_DEBOUNCE = 500L.milliseconds

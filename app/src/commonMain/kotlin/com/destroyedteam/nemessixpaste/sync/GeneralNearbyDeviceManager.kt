@@ -140,6 +140,36 @@ class GeneralNearbyDeviceManager(
         }
     }
 
+    override fun removeDeviceAddress(
+        appInstanceId: String,
+        hostAddress: String,
+    ) {
+        logger.debug { "Service address removed: $appInstanceId@$hostAddress" }
+        var changed = false
+        syncInfos.update { current ->
+            val existing = current[appInstanceId] ?: return@update current
+            val remaining = existing.endpointInfo.hostInfoList.filterNot { it.hostAddress == hostAddress }
+            if (remaining.size == existing.endpointInfo.hostInfoList.size) {
+                current
+            } else {
+                changed = true
+                if (remaining.isEmpty()) {
+                    current - appInstanceId
+                } else {
+                    current + (
+                        appInstanceId to
+                            existing.copy(
+                                endpointInfo = existing.endpointInfo.copy(hostInfoList = remaining),
+                            )
+                    )
+                }
+            }
+        }
+        if (changed) {
+            ratingPromptManager.trackSignificantAction()
+        }
+    }
+
     override fun startSearching() {
         _searching.value = true
     }

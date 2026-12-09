@@ -1,0 +1,553 @@
+import kotlin.Boolean;
+
+-- 1. Local active SyncGroup (single-group invariant)
+CREATE TABLE IF NOT EXISTS SyncGroupEntity (
+    groupId TEXT PRIMARY KEY NOT NULL,
+    groupName TEXT NOT NULL,
+    localDeviceId TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    activeKeyEpoch INTEGER NOT NULL,
+    activeKeyEventId TEXT NOT NULL,
+    headHashesJson TEXT NOT NULL,
+    compileStatus TEXT NOT NULL,
+    activeGskEnc BLOB NOT NULL,
+    groupHintKeyEnc BLOB NOT NULL,
+    compiledRosterJson TEXT NOT NULL,
+    updatedAt INTEGER NOT NULL
+);
+
+-- 2. Group members (ACTIVE / QUARANTINED / REVOKED)
+CREATE TABLE IF NOT EXISTS GroupMemberEntity (
+    groupId TEXT NOT NULL,
+    deviceId TEXT NOT NULL,
+    legacyAppInstanceId TEXT,
+    migratedToV4 INTEGER AS Boolean NOT NULL DEFAULT 0,
+    displayName TEXT NOT NULL,
+    noteName TEXT,
+    platform TEXT NOT NULL,
+    role TEXT NOT NULL,
+    state TEXT NOT NULL,
+    signPublicKey BLOB NOT NULL,
+    kxPublicKey BLOB NOT NULL,
+    machineHint TEXT,
+    addEventId TEXT NOT NULL,
+    endorsementsJson TEXT NOT NULL,
+    allowSend INTEGER AS Boolean NOT NULL DEFAULT 1,
+    allowReceive INTEGER AS Boolean NOT NULL DEFAULT 1,
+    updatedAt INTEGER NOT NULL,
+    PRIMARY KEY (groupId, deviceId)
+);
+CREATE INDEX IF NOT EXISTS IdxGroupMemberLegacy ON GroupMemberEntity(legacyAppInstanceId);
+
+-- 3. Immutable signed causal roster event log
+CREATE TABLE IF NOT EXISTS GroupRosterEventEntity (
+    eventId TEXT PRIMARY KEY NOT NULL,
+    groupId TEXT NOT NULL,
+    height INTEGER NOT NULL,
+    eventBytes BLOB NOT NULL,
+    receivedAt INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS IdxRosterEventGroupHeight ON GroupRosterEventEntity(groupId, height);
+
+-- 4. Multi-channel per-endpoint health and quarantine table
+CREATE TABLE IF NOT EXISTS PeerEndpointHealthEntity (
+    deviceId TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    localRouteHintTier INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    ewmaRttMs REAL,
+    consecutiveFailures INTEGER NOT NULL DEFAULT 0,
+    quarantineUntil INTEGER NOT NULL DEFAULT 0,
+    lastSeenAt INTEGER NOT NULL,
+    PRIMARY KEY (deviceId, endpoint)
+);
+
+-- 5. Permanent per-origin high watermark and 256-bit sliding window bitmap
+CREATE TABLE IF NOT EXISTS OriginWatermarkEntity (
+    groupId TEXT NOT NULL,
+    originDeviceId TEXT NOT NULL,
+    highSeq INTEGER NOT NULL DEFAULT 0 CHECK(highSeq >= 0),
+    seenBitmap BLOB NOT NULL CHECK(length(seenBitmap) = 32),
+    updatedAt INTEGER NOT NULL,
+    PRIMARY KEY (groupId, originDeviceId)
+);
+
+-- 6. In-window seen sync event idempotency lookup table
+CREATE TABLE IF NOT EXISTS SeenSyncEventEntity (
+    groupId TEXT NOT NULL,
+    originDeviceId TEXT NOT NULL,
+    eventId TEXT NOT NULL,
+    originSeq INTEGER NOT NULL,
+    receivedAt INTEGER NOT NULL,
+    PRIMARY KEY (groupId, originDeviceId, eventId)
+);
+CREATE INDEX IF NOT EXISTS IdxSeenSyncEventSeq ON SeenSyncEventEntity(groupId, originDeviceId, originSeq);
+
+-- 7. Persistent mapping between PasteDataEntity and immutable sync event envelopes
+CREATE TABLE IF NOT EXISTS PasteEventIndexEntity (
+    groupId TEXT NOT NULL,
+    originDeviceId TEXT NOT NULL,
+    eventId TEXT NOT NULL,
+    originSeq INTEGER NOT NULL,
+    contentSha256 TEXT NOT NULL,
+    canonicalImageSha256 TEXT,
+    pasteDataId INTEGER REFERENCES PasteDataEntity(id) ON DELETE SET NULL,
+    transferState TEXT NOT NULL,
+    manifestJson TEXT,
+    createdAt INTEGER NOT NULL,
+    PRIMARY KEY (groupId, originDeviceId, eventId)
+);
+CREATE INDEX IF NOT EXISTS IdxPasteEventPasteId ON PasteEventIndexEntity(pasteDataId);
+CREATE INDEX IF NOT EXISTS IdxPasteEventGroupSeq ON PasteEventIndexEntity(groupId, originDeviceId, originSeq);
+
+-- =========================================================================
+-- SyncGroup queries
+-- =========================================================================
+
+getActiveSyncGroup:
+SELECT * FROM SyncGroupEntity
+ORDER BY updatedAt DESC
+LIMIT 1;
+
+upsertSyncGroup:
+INSERT INTO SyncGroupEntity (
+    groupId,
+    groupName,
+    localDeviceId,
+    epoch,
+    activeKeyEpoch,
+    activeKeyEventId,
+    headHashesJson,
+    compileStatus,
+    activeGskEnc,
+    groupHintKeyEnc,
+    compiledRosterJson,
+    updatedAt
+)
+VALUES (
+    :groupId,
+    :groupName,
+    :localDeviceId,
+    :epoch,
+    :activeKeyEpoch,
+    :activeKeyEventId,
+    :headHashesJson,
+    :compileStatus,
+    :activeGskEnc,
+    :groupHintKeyEnc,
+    :compiledRosterJson,
+    :updatedAt
+)
+ON CONFLICT(groupId) DO UPDATE SET
+    groupName = excluded.groupName,
+    localDeviceId = excluded.localDeviceId,
+    epoch = excluded.epoch,
+    activeKeyEpoch = excluded.activeKeyEpoch,
+    activeKeyEventId = excluded.activeKeyEventId,
+    headHashesJson = excluded.headHashesJson,
+    compileStatus = excluded.compileStatus,
+    activeGskEnc = excluded.activeGskEnc,
+    groupHintKeyEnc = excluded.groupHintKeyEnc,
+    compiledRosterJson = excluded.compiledRosterJson,
+    updatedAt = excluded.updatedAt;
+
+deleteAllSyncGroups:
+DELETE FROM SyncGroupEntity;
+
+deleteSyncGroupById:
+DELETE FROM SyncGroupEntity
+WHERE groupId = :groupId;
+
+deleteSyncGroupsExcept:
+DELETE FROM SyncGroupEntity
+WHERE groupId != :groupId;
+
+deleteSyncGroupsOtherThan:
+DELETE FROM SyncGroupEntity
+WHERE groupId != :groupId;
+
+updateGroupName:
+UPDATE SyncGroupEntity
+SET groupName = :groupName,
+    updatedAt = :updatedAt
+WHERE groupId = :groupId;
+
+-- =========================================================================
+-- GroupMember queries
+-- =========================================================================
+
+getMembersByGroupId:
+SELECT * FROM GroupMemberEntity
+WHERE groupId = :groupId
+ORDER BY deviceId ASC;
+
+getMember:
+SELECT * FROM GroupMemberEntity
+WHERE groupId = :groupId AND deviceId = :deviceId;
+
+getMemberByLegacyAppInstanceId:
+SELECT * FROM GroupMemberEntity
+WHERE legacyAppInstanceId = :legacyAppInstanceId
+ORDER BY updatedAt DESC
+LIMIT 1;
+
+isLegacyAppInstanceMigratedToV4:
+SELECT EXISTS(
+    SELECT 1 FROM GroupMemberEntity
+    WHERE legacyAppInstanceId = :legacyAppInstanceId AND migratedToV4 = 1
+) AS migrated;
+
+upsertGroupMember:
+INSERT INTO GroupMemberEntity (
+    groupId,
+    deviceId,
+    legacyAppInstanceId,
+    migratedToV4,
+    displayName,
+    noteName,
+    platform,
+    role,
+    state,
+    signPublicKey,
+    kxPublicKey,
+    machineHint,
+    addEventId,
+    endorsementsJson,
+    allowSend,
+    allowReceive,
+    updatedAt
+)
+VALUES (
+    :groupId,
+    :deviceId,
+    :legacyAppInstanceId,
+    :migratedToV4,
+    :displayName,
+    :noteName,
+    :platform,
+    :role,
+    :state,
+    :signPublicKey,
+    :kxPublicKey,
+    :machineHint,
+    :addEventId,
+    :endorsementsJson,
+    :allowSend,
+    :allowReceive,
+    :updatedAt
+)
+ON CONFLICT(groupId, deviceId) DO UPDATE SET
+    legacyAppInstanceId = excluded.legacyAppInstanceId,
+    migratedToV4 = excluded.migratedToV4,
+    displayName = excluded.displayName,
+    noteName = excluded.noteName,
+    platform = excluded.platform,
+    role = excluded.role,
+    state = excluded.state,
+    signPublicKey = excluded.signPublicKey,
+    kxPublicKey = excluded.kxPublicKey,
+    machineHint = excluded.machineHint,
+    addEventId = excluded.addEventId,
+    endorsementsJson = excluded.endorsementsJson,
+    allowSend = excluded.allowSend,
+    allowReceive = excluded.allowReceive,
+    updatedAt = excluded.updatedAt;
+
+markMigratedToV4:
+UPDATE GroupMemberEntity
+SET legacyAppInstanceId = :legacyAppInstanceId,
+    migratedToV4 = 1,
+    updatedAt = :updatedAt
+WHERE groupId = :groupId AND deviceId = :deviceId;
+
+updateMemberPermissions:
+UPDATE GroupMemberEntity
+SET allowSend = :allowSend,
+    allowReceive = :allowReceive,
+    updatedAt = :updatedAt
+WHERE groupId = :groupId AND deviceId = :deviceId;
+
+updateMemberNoteName:
+UPDATE GroupMemberEntity
+SET noteName = :noteName,
+    updatedAt = :updatedAt
+WHERE groupId = :groupId AND deviceId = :deviceId;
+
+deleteMembersByGroupId:
+DELETE FROM GroupMemberEntity
+WHERE groupId = :groupId;
+
+deleteMember:
+DELETE FROM GroupMemberEntity
+WHERE groupId = :groupId AND deviceId = :deviceId;
+
+deleteAllGroupMembers:
+DELETE FROM GroupMemberEntity;
+
+-- =========================================================================
+-- GroupRosterEvent queries
+-- =========================================================================
+
+getRosterEventsByGroupId:
+SELECT * FROM GroupRosterEventEntity
+WHERE groupId = :groupId
+ORDER BY height ASC, eventId ASC;
+
+getRosterEventById:
+SELECT * FROM GroupRosterEventEntity
+WHERE eventId = :eventId;
+
+getRosterEventIdsByGroupId:
+SELECT eventId FROM GroupRosterEventEntity
+WHERE groupId = :groupId
+ORDER BY height ASC, eventId ASC;
+
+insertRosterEventIgnore:
+INSERT OR IGNORE INTO GroupRosterEventEntity (
+    eventId,
+    groupId,
+    height,
+    eventBytes,
+    receivedAt
+)
+VALUES (
+    :eventId,
+    :groupId,
+    :height,
+    :eventBytes,
+    :receivedAt
+);
+
+deleteRosterEventsByGroupId:
+DELETE FROM GroupRosterEventEntity
+WHERE groupId = :groupId;
+
+deleteAllRosterEvents:
+DELETE FROM GroupRosterEventEntity;
+
+-- =========================================================================
+-- PeerEndpointHealth queries
+-- =========================================================================
+
+getEndpointsByDeviceId:
+SELECT * FROM PeerEndpointHealthEntity
+WHERE deviceId = :deviceId
+ORDER BY localRouteHintTier DESC, CASE WHEN ewmaRttMs IS NULL THEN 1 ELSE 0 END ASC, ewmaRttMs ASC, endpoint ASC;
+
+getAllEndpointHealth:
+SELECT * FROM PeerEndpointHealthEntity
+ORDER BY deviceId ASC, localRouteHintTier DESC, CASE WHEN ewmaRttMs IS NULL THEN 1 ELSE 0 END ASC, ewmaRttMs ASC, endpoint ASC;
+
+upsertEndpointHealth:
+INSERT INTO PeerEndpointHealthEntity (
+    deviceId,
+    endpoint,
+    localRouteHintTier,
+    source,
+    ewmaRttMs,
+    consecutiveFailures,
+    quarantineUntil,
+    lastSeenAt
+)
+VALUES (
+    :deviceId,
+    :endpoint,
+    :localRouteHintTier,
+    :source,
+    :ewmaRttMs,
+    :consecutiveFailures,
+    :quarantineUntil,
+    :lastSeenAt
+)
+ON CONFLICT(deviceId, endpoint) DO UPDATE SET
+    localRouteHintTier = excluded.localRouteHintTier,
+    source = excluded.source,
+    ewmaRttMs = excluded.ewmaRttMs,
+    consecutiveFailures = excluded.consecutiveFailures,
+    quarantineUntil = excluded.quarantineUntil,
+    lastSeenAt = excluded.lastSeenAt;
+
+deleteEndpointHealth:
+DELETE FROM PeerEndpointHealthEntity
+WHERE deviceId = :deviceId AND endpoint = :endpoint;
+
+deleteEndpointsByDeviceId:
+DELETE FROM PeerEndpointHealthEntity
+WHERE deviceId = :deviceId;
+
+deleteAllPeerEndpointHealth:
+DELETE FROM PeerEndpointHealthEntity;
+
+clearQuarantineByDeviceId:
+UPDATE PeerEndpointHealthEntity
+SET consecutiveFailures = 0,
+    quarantineUntil = 0
+WHERE deviceId = :deviceId;
+
+clearAllQuarantines:
+UPDATE PeerEndpointHealthEntity
+SET consecutiveFailures = 0,
+    quarantineUntil = 0;
+
+-- =========================================================================
+-- OriginWatermark queries
+-- =========================================================================
+
+getWatermark:
+SELECT * FROM OriginWatermarkEntity
+WHERE groupId = :groupId AND originDeviceId = :originDeviceId;
+
+upsertWatermark:
+INSERT INTO OriginWatermarkEntity (
+    groupId,
+    originDeviceId,
+    highSeq,
+    seenBitmap,
+    updatedAt
+)
+VALUES (
+    :groupId,
+    :originDeviceId,
+    :highSeq,
+    :seenBitmap,
+    :updatedAt
+)
+ON CONFLICT(groupId, originDeviceId) DO UPDATE SET
+    highSeq = excluded.highSeq,
+    seenBitmap = excluded.seenBitmap,
+    updatedAt = excluded.updatedAt;
+
+deleteWatermarksByGroupId:
+DELETE FROM OriginWatermarkEntity
+WHERE groupId = :groupId;
+
+deleteOriginWatermarksByGroup:
+DELETE FROM OriginWatermarkEntity
+WHERE groupId = :groupId;
+
+deleteAllOriginWatermarks:
+DELETE FROM OriginWatermarkEntity;
+
+-- =========================================================================
+-- SeenSyncEvent queries
+-- =========================================================================
+
+existsSeenEvent:
+SELECT EXISTS(
+    SELECT 1 FROM SeenSyncEventEntity
+    WHERE groupId = :groupId
+      AND originDeviceId = :originDeviceId
+      AND eventId = :eventId
+) AS isSeen;
+
+insertSeenEventIgnore:
+INSERT OR IGNORE INTO SeenSyncEventEntity (
+    groupId,
+    originDeviceId,
+    eventId,
+    originSeq,
+    receivedAt
+)
+VALUES (
+    :groupId,
+    :originDeviceId,
+    :eventId,
+    :originSeq,
+    :receivedAt
+);
+
+pruneSeenEventsBelowSeq:
+DELETE FROM SeenSyncEventEntity
+WHERE groupId = :groupId
+  AND originDeviceId = :originDeviceId
+  AND originSeq < :minSeq;
+
+deleteSeenEventsByGroupId:
+DELETE FROM SeenSyncEventEntity
+WHERE groupId = :groupId;
+
+deleteSeenSyncEventsByGroup:
+DELETE FROM SeenSyncEventEntity
+WHERE groupId = :groupId;
+
+deleteAllSeenSyncEvents:
+DELETE FROM SeenSyncEventEntity;
+
+-- =========================================================================
+-- PasteEventIndex queries
+-- =========================================================================
+
+getPasteEventByKey:
+SELECT * FROM PasteEventIndexEntity
+WHERE groupId = :groupId
+  AND originDeviceId = :originDeviceId
+  AND eventId = :eventId;
+
+getPasteEventByPasteDataId:
+SELECT * FROM PasteEventIndexEntity
+WHERE pasteDataId = :pasteDataId
+ORDER BY createdAt DESC
+LIMIT 1;
+
+getRecentPasteEventsByGroupId:
+SELECT * FROM PasteEventIndexEntity
+WHERE groupId = :groupId
+ORDER BY createdAt DESC, originSeq DESC
+LIMIT :limit;
+
+upsertPasteEventIndex:
+INSERT INTO PasteEventIndexEntity (
+    groupId,
+    originDeviceId,
+    eventId,
+    originSeq,
+    contentSha256,
+    canonicalImageSha256,
+    pasteDataId,
+    transferState,
+    manifestJson,
+    createdAt
+)
+VALUES (
+    :groupId,
+    :originDeviceId,
+    :eventId,
+    :originSeq,
+    :contentSha256,
+    :canonicalImageSha256,
+    :pasteDataId,
+    :transferState,
+    :manifestJson,
+    :createdAt
+)
+ON CONFLICT(groupId, originDeviceId, eventId) DO UPDATE SET
+    originSeq = excluded.originSeq,
+    contentSha256 = excluded.contentSha256,
+    canonicalImageSha256 = excluded.canonicalImageSha256,
+    pasteDataId = excluded.pasteDataId,
+    transferState = excluded.transferState,
+    manifestJson = excluded.manifestJson,
+    createdAt = excluded.createdAt;
+
+updatePasteEventTransferState:
+UPDATE PasteEventIndexEntity
+SET transferState = :transferState,
+    manifestJson = COALESCE(:manifestJson, manifestJson),
+    pasteDataId = COALESCE(:pasteDataId, pasteDataId)
+WHERE groupId = :groupId
+  AND originDeviceId = :originDeviceId
+  AND eventId = :eventId;
+
+deletePasteEventsByGroupId:
+DELETE FROM PasteEventIndexEntity
+WHERE groupId = :groupId;
+
+deletePasteEventIndexesByGroup:
+DELETE FROM PasteEventIndexEntity
+WHERE groupId = :groupId;
+
+deleteAllPasteEventIndexes:
+DELETE FROM PasteEventIndexEntity;
+
+change:
+SELECT changes() AS changes;

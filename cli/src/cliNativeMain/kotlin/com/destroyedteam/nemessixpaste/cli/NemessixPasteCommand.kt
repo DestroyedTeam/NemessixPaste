@@ -5,6 +5,7 @@ import com.destroyedteam.nemessixpaste.cli.commands.CopyCommand
 import com.destroyedteam.nemessixpaste.cli.commands.DeleteCommand
 import com.destroyedteam.nemessixpaste.cli.commands.DevicesCommand
 import com.destroyedteam.nemessixpaste.cli.commands.EditCommand
+import com.destroyedteam.nemessixpaste.cli.commands.GroupCommand
 import com.destroyedteam.nemessixpaste.cli.commands.HistoryCommand
 import com.destroyedteam.nemessixpaste.cli.commands.PairCommand
 import com.destroyedteam.nemessixpaste.cli.commands.PasteCommand
@@ -41,6 +42,8 @@ internal val cliCommandName: String =
 class NemessixPasteCommand(
     /** Injectable so tests of the implicit-copy path never touch real stdin. */
     private val stdinReader: () -> String = ::readAllStdin,
+    private val pairCommandFactory: () -> CliktCommand = { PairCommand() },
+    private val groupCommandFactory: () -> CliktCommand = { GroupCommand() },
 ) : CliktCommand(name = cliCommandName) {
 
     /** Lets a bare invocation with piped stdin behave as `copy`. */
@@ -97,7 +100,8 @@ class NemessixPasteCommand(
             EditCommand(),
             DeleteCommand(),
             DevicesCommand(),
-            PairCommand(),
+            pairCommandFactory(),
+            groupCommandFactory(),
             TokenCommand(),
             ConfigCommand(),
             TagsCommand(),

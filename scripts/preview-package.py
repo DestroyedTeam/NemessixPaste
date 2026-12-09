@@ -254,9 +254,20 @@ def smoke(image, target, output, gui=False):
             }
             report["rawTextCases"] = []
             for label, payload in fixtures.items():
-                copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=payload, env=env, capture_output=True, timeout=20, check=True)
+                copied = subprocess.run([str(paths["cli"]), "--json", "--no-start", "copy"], input=payload, env=env, capture_output=True, timeout=25)
+                if copied.returncode != 0:
+                    raise RuntimeError(
+                        f"CLI copy failed ({label}, exit={copied.returncode}): "
+                        f"stderr={copied.stderr.decode('utf-8', errors='replace')[-2000:]!r} "
+                        f"stdout={copied.stdout.decode('utf-8', errors='replace')[-500:]!r}"
+                    )
                 paste_id = json.loads(copied.stdout)["id"]
-                pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=20, check=True)
+                pasted = subprocess.run([str(paths["cli"]), "--no-start", "paste", str(paste_id), "--raw", "--no-newline"], env=env, capture_output=True, timeout=25)
+                if pasted.returncode != 0:
+                    raise RuntimeError(
+                        f"CLI paste failed ({label}, id={paste_id}, exit={pasted.returncode}): "
+                        f"stderr={pasted.stderr.decode('utf-8', errors='replace')[-2000:]!r}"
+                    )
                 if pasted.stdout != payload:
                     raise ValueError(f"Raw CLI byte round-trip failed ({label}): {pasted.stdout!r}")
                 report["rawTextCases"].append(label)

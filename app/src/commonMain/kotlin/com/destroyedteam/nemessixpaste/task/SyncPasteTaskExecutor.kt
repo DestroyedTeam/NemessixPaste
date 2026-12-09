@@ -30,6 +30,7 @@ import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
 import com.destroyedteam.nemessixpaste.secure.SecureStore
 import com.destroyedteam.nemessixpaste.sync.SyncHandler
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
 import com.destroyedteam.nemessixpaste.utils.HostAndPort
 import com.destroyedteam.nemessixpaste.utils.TaskUtils
 import com.destroyedteam.nemessixpaste.utils.buildUrl
@@ -52,6 +53,7 @@ class SyncPasteTaskExecutor(
     private val wsSessionManager: WsSessionManager,
     private val wsSingleFramePayloadLimit: Long = WS_MAX_FRAME_SIZE,
     private val wsChunkedPayloadLimit: Long = WS_MAX_PAYLOAD_SIZE,
+    private val syncV4PastePipeline: SyncV4PastePipeline? = null,
 ) : SingleTypeTaskExecutor {
 
     private val logger = KotlinLogging.logger {}
@@ -120,50 +122,76 @@ class SyncPasteTaskExecutor(
             deferredResults.add(deferred)
         }
 
-        return deferredResults.associate { it.await() }
+        val v4Results: Map<String, ClientApiResult> =
+            if (syncV4PastePipeline != null && syncExtraInfo.appInstanceId == appInfo.appInstanceId) {
+                val effectiveTargets =
+                    when {
+                        syncExtraInfo.syncFails.isNotEmpty() && syncExtraInfo.targetAppInstanceIds != null ->
+                            syncExtraInfo.targetAppInstanceIds!!.intersect(syncExtraInfo.syncFails)
+                        syncExtraInfo.syncFails.isNotEmpty() -> syncExtraInfo.syncFails.toSet()
+                        else -> syncExtraInfo.targetAppInstanceIds
+                    }
+                syncV4PastePipeline.dispatchLocalPasteToV4Group(pasteData, effectiveTargets)
+            } else {
+                emptyMap()
+            }
+
+        val legacyResults = deferredResults.associate { it.await() }
+        return legacyResults + v4Results
     }
 
     // Only CONNECTED handlers are eligible: a stale row left behind by a peer whose
     // appInstanceId changed keeps the last known address, so pushing to DISCONNECTED
     // handlers delivers duplicates to whoever now owns that address (#4894). A peer
     // that reconnects catches up via the pull cursor.
-    private suspend fun getEligibleSyncHandlers(syncExtraInfo: SyncExtraInfo): Map<String, SyncHandler> =
-        if (syncExtraInfo.appInstanceId == appInfo.appInstanceId) {
-            syncManager.getSyncHandlers().filter { (key, handler) ->
-                handler.currentSyncRuntimeInfo.allowSend &&
-                    handler.currentSyncRuntimeInfo.connectState == SyncState.CONNECTED &&
-                    handler.currentVersionRelation == VersionRelation.EQUAL_TO &&
-                    (
-                        syncExtraInfo.targetAppInstanceIds?.contains(key) != false
-                    ) &&
-                    (syncExtraInfo.syncFails.isEmpty() || syncExtraInfo.syncFails.contains(key))
-            }
-        } else {
-            syncManager.getSyncHandler(syncExtraInfo.appInstanceId)?.let { handler ->
-                handler.getConnectHostInfo()?.let { connectHostInfo ->
-                    syncManager.getSyncHandlers().filter { (key, handler) ->
-                        if (key != syncExtraInfo.appInstanceId) {
-                            val isEligible =
-                                handler.currentSyncRuntimeInfo.allowSend &&
-                                    handler.currentSyncRuntimeInfo.connectState == SyncState.CONNECTED &&
-                                    handler.currentVersionRelation == VersionRelation.EQUAL_TO &&
-                                    (syncExtraInfo.syncFails.isEmpty() || syncExtraInfo.syncFails.contains(key))
-                            if (!isEligible) {
-                                false
-                            } else if (handler.currentSyncRuntimeInfo.platform.isExtension()) {
-                                // Extension devices use WebSocket — no host address to filter
-                                true
+    private suspend fun getEligibleSyncHandlers(syncExtraInfo: SyncExtraInfo): Map<String, SyncHandler> {
+        val candidates =
+            if (syncExtraInfo.appInstanceId == appInfo.appInstanceId) {
+                syncManager.getSyncHandlers().filter { (key, handler) ->
+                    handler.currentSyncRuntimeInfo.allowSend &&
+                        handler.currentSyncRuntimeInfo.connectState == SyncState.CONNECTED &&
+                        handler.currentVersionRelation == VersionRelation.EQUAL_TO &&
+                        (
+                            syncExtraInfo.targetAppInstanceIds?.contains(key) != false
+                        ) &&
+                        (syncExtraInfo.syncFails.isEmpty() || syncExtraInfo.syncFails.contains(key))
+                }
+            } else {
+                syncManager.getSyncHandler(syncExtraInfo.appInstanceId)?.let { handler ->
+                    handler.getConnectHostInfo()?.let { connectHostInfo ->
+                        syncManager.getSyncHandlers().filter { (key, handler) ->
+                            if (key != syncExtraInfo.appInstanceId) {
+                                val isEligible =
+                                    handler.currentSyncRuntimeInfo.allowSend &&
+                                        handler.currentSyncRuntimeInfo.connectState == SyncState.CONNECTED &&
+                                        handler.currentVersionRelation == VersionRelation.EQUAL_TO &&
+                                        (syncExtraInfo.syncFails.isEmpty() || syncExtraInfo.syncFails.contains(key))
+                                if (!isEligible) {
+                                    false
+                                } else if (handler.currentSyncRuntimeInfo.platform.isExtension()) {
+                                    // Extension devices use WebSocket — no host address to filter
+                                    true
+                                } else {
+                                    val address = handler.getConnectHostAddress()
+                                    address != null && !connectHostInfo.filter(address)
+                                }
                             } else {
-                                val address = handler.getConnectHostAddress()
-                                address != null && !connectHostInfo.filter(address)
+                                false
                             }
-                        } else {
-                            false
                         }
                     }
-                }
-            } ?: mapOf()
+                } ?: mapOf()
+            }
+
+        val pipeline = syncV4PastePipeline ?: return candidates
+        val filtered = LinkedHashMap<String, SyncHandler>(candidates.size)
+        for ((key, handler) in candidates) {
+            if (!pipeline.isLegacyMigratedToV4(key)) {
+                filtered[key] = handler
+            }
         }
+        return filtered
+    }
 
     private fun createSyncTask(
         handlerKey: String,

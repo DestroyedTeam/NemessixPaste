@@ -51,6 +51,7 @@ import com.destroyedteam.nemessixpaste.rendering.RenderingService
 import com.destroyedteam.nemessixpaste.sync.PastePullService
 import com.destroyedteam.nemessixpaste.sync.QRCodeGenerator
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.runtime.SyncV4RuntimeService
 import com.destroyedteam.nemessixpaste.task.TaskExecutor
 import com.destroyedteam.nemessixpaste.ui.DesktopScreenProvider
 import com.destroyedteam.nemessixpaste.ui.LocalAppSizeValueState
@@ -154,6 +155,7 @@ class NemessixPaste {
             PASTE_BONJOUR,
             RENDERING,
             RESOURCES_CLIENT,
+            SYNC_V4_RUNTIME,
             SYNC_MANAGER,
             TASK_EXECUTOR,
             USER_DATA_PATH,
@@ -221,6 +223,9 @@ class NemessixPaste {
                     }
                     koin.get<QRCodeGenerator>()
                     getManagedService<SyncManager>(ManagedService.SYNC_MANAGER).start()
+                    koin.getOrNull<SyncV4RuntimeService>()?.let { runtime ->
+                        manageService(ManagedService.SYNC_V4_RUNTIME, runtime).start()
+                    }
                     koin.get<PastePullService>().init()
                     val pasteServer = getManagedService<Server>(ManagedService.PASTE_SERVER)
                     if (headless) {
@@ -431,6 +436,12 @@ class NemessixPaste {
         }
 
         private suspend fun shutdownAllServices() {
+            // Stop managed Sync v4 before the paste server and legacy sync manager so
+            // no new encrypted session can race the transport shutdown.
+            stopManagedService<SyncV4RuntimeService>(
+                ManagedService.SYNC_V4_RUNTIME,
+                "SyncV4RuntimeService",
+            ) { it.stop() }
             withTimeoutOrNull(5.seconds) {
                 supervisorScope {
                     val jobs =

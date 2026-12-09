@@ -33,6 +33,10 @@ abstract class AbstractNetworkInterfaceService : NetworkInterfaceService {
                 "vethernet", // Hyper-V
                 "tun",
                 "tap", // VPN tunnels
+                "tailscale",
+                "wg",
+                "zt",
+                "wintun", // Overlay/VPN tunnels (RFC-004 F5)
                 "wsl", // Windows Subsystem for Linux
                 "ham", // Hamachi VPN
                 "pangp", // Palo Alto GlobalProtect
@@ -115,6 +119,62 @@ abstract class AbstractNetworkInterfaceService : NetworkInterfaceService {
             runCatching {
                 nic.hardwareAddress?.joinToString(":") { "%02x".format(it) }
             }.getOrNull()
+
+        fun isExcludedFakeIpOrReserved(hostAddress: String): Boolean {
+            val parts = hostAddress.split(".")
+            if (parts.size != 4) return true
+            val a = parts[0].toIntOrNull() ?: return true
+            val b = parts[1].toIntOrNull() ?: return true
+            val c = parts[2].toIntOrNull() ?: return true
+            val d = parts[3].toIntOrNull() ?: return true
+            if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return true
+            // 0.0.0.0/8, 127.0.0.0/8 (loopback), 198.18.0.0/15 (Fake-IP Clash/Mihomo/Sing-box),
+            // 224.0.0.0/4 (multicast), 240.0.0.0/4 (reserved/broadcast)
+            if (a == 0 || a == 127 || a >= 224) return true
+            if (a == 198 && (b == 18 || b == 19)) return true
+            return false
+        }
+
+        /**
+         * RFC-004 F5 fix: validates a usable IPv4 host address using `prefixLength`, rejecting
+         * ONLY subnet network and broadcast addresses plus reserved/Fake-IP ranges.
+         * Valid VM/Thunderbolt host bridge `.1` addresses (e.g. `10.200.0.1/24`, `192.168.64.1/24`)
+         * are explicitly ALLOWED.
+         */
+        fun isValidHostIpv4ForPrefix(
+            hostAddress: String,
+            prefixLength: Short,
+        ): Boolean {
+            if (hostAddress.isEmpty() || prefixLength < 0 || prefixLength > 32) return false
+            if (isExcludedFakeIpOrReserved(hostAddress)) return false
+            if (prefixLength >= 31) return true
+            val parts = hostAddress.split(".")
+            val ipU32 =
+                ((parts[0].toLong() and 0xFF) shl 24) or
+                    ((parts[1].toLong() and 0xFF) shl 16) or
+                    ((parts[2].toLong() and 0xFF) shl 8) or
+                    (parts[3].toLong() and 0xFF)
+            val mask =
+                if (prefixLength.toInt() ==
+                    0
+                ) {
+                    0L
+                } else {
+                    (0xFFFFFFFFL shl (32 - prefixLength.toInt())) and 0xFFFFFFFFL
+                }
+            val network = ipU32 and mask
+            val broadcast = network or (mask.inv() and 0xFFFFFFFFL)
+            return ipU32 != network && ipU32 != broadcast
+        }
+
+        fun isExcludedForAutoMultiNic(info: NetworkInterfaceInfo): Boolean {
+            if (isExcludedFakeIpOrReserved(info.hostAddress)) return true
+            val lower = info.name.trim().lowercase()
+            if (lower.startsWith("awdl") || lower.startsWith("llw") || lower.startsWith("anpi")) return true
+            if (lower == "docker0" || lower.startsWith("veth") || lower.startsWith("br-")) return true
+            if (isLikelyCellularByName(lower)) return true
+            return false
+        }
     }
 
     private val logger = KotlinLogging.logger {}
@@ -123,11 +183,10 @@ abstract class AbstractNetworkInterfaceService : NetworkInterfaceService {
 
     protected val preferredNetworkInterfaceInfo = ValueProvider<NetworkInterfaceInfo?>()
 
-    protected fun isValidLocalAddress(hostAddress: String): Boolean =
-        hostAddress.isNotEmpty() &&
-            !hostAddress.endsWith(INVALID_END_OCTET_0) &&
-            !hostAddress.endsWith(INVALID_END_OCTET_1) &&
-            !hostAddress.endsWith(INVALID_END_OCTET_255)
+    protected fun isValidLocalAddress(
+        hostAddress: String,
+        prefixLength: Short = 24,
+    ): Boolean = isValidHostIpv4ForPrefix(hostAddress, prefixLength)
 
     override fun getAllNetworkInterfaceInfo(): List<NetworkInterfaceInfo> =
         Collections
@@ -166,7 +225,7 @@ abstract class AbstractNetworkInterfaceService : NetworkInterfaceService {
         val hostAddress = address.hostAddress ?: return null
         val networkPrefixLength = addr.networkPrefixLength
 
-        if (!isValidLocalAddress(hostAddress)) {
+        if (!isValidLocalAddress(hostAddress, networkPrefixLength)) {
             logger.debug {
                 "Not a local address, Network interface: $nicName " +
                     "address: $hostAddress networkPrefixLength: $networkPrefixLength"

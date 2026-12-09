@@ -31,6 +31,8 @@ import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -44,6 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -81,6 +84,7 @@ fun Routing.cliRouting(
     searchContentService: SearchContentService,
     syncRuntimeInfoDao: SyncRuntimeInfoDao,
     userDataPathProvider: UserDataPathProvider,
+    cliSyncGroupV4Service: CliSyncGroupV4Service? = null,
 ) {
     route("/cli") {
         get("/status") {
@@ -221,9 +225,166 @@ fun Routing.cliRouting(
             post("/cancel") {
                 handlePairCancel(call, cliPairingService)
             }
+
+            route("/v4") {
+                post("/open") {
+                    val svc =
+                        cliSyncGroupV4Service ?: run {
+                            call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                            return@post
+                        }
+                    val req = receiveOrRespondBadRequest<CliPairV4OpenRequest>(call) ?: return@post
+                    call.respond(svc.openPairV4(req))
+                }
+
+                post("/join") {
+                    val svc =
+                        cliSyncGroupV4Service ?: run {
+                            call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                            return@post
+                        }
+                    val req = receiveOrRespondBadRequest<CliPairV4JoinRequest>(call) ?: return@post
+                    call.respond(svc.joinPairV4(req))
+                }
+
+                post("/approve") {
+                    val svc =
+                        cliSyncGroupV4Service ?: run {
+                            call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                            return@post
+                        }
+                    val req = receiveOrRespondBadRequest<CliPairV4ApproveRequest>(call) ?: return@post
+                    svc.approvePairV4(req).fold(
+                        onSuccess = { call.respond(it) },
+                        onFailure = {
+                            call.respond(
+                                HttpStatusCode.BadRequest,
+                                CliMessageDto(
+                                    it.message ?: "Approval failed.",
+                                ),
+                            )
+                        },
+                    )
+                }
+
+                get("/status") {
+                    val svc =
+                        cliSyncGroupV4Service ?: run {
+                            call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                            return@get
+                        }
+                    call.respond(svc.pairV4Status())
+                }
+
+                post("/cancel") {
+                    val svc =
+                        cliSyncGroupV4Service ?: run {
+                            call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                            return@post
+                        }
+                    val req = receiveOrRespondBadRequest<CliPairCancelRequest>(call) ?: return@post
+                    call.respond(svc.cancelPairV4(req.sessionId))
+                }
+            }
+        }
+
+        route("/group") {
+            get("/status") {
+                val svc =
+                    cliSyncGroupV4Service ?: run {
+                        call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                        return@get
+                    }
+                call.respond(svc.groupStatus())
+            }
+
+            get("/members") {
+                val svc =
+                    cliSyncGroupV4Service ?: run {
+                        call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                        return@get
+                    }
+                call.respond(svc.groupMembers())
+            }
+
+            post("/revoke") {
+                val svc =
+                    cliSyncGroupV4Service ?: run {
+                        call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                        return@post
+                    }
+                val req = receiveOrRespondBadRequest<CliGroupRevokeRequest>(call) ?: return@post
+                if (req.deviceId.isBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, CliMessageDto("deviceId must not be blank."))
+                    return@post
+                }
+                svc.revokeMember(req).fold(
+                    onSuccess = { call.respond(it) },
+                    onFailure = {
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            CliMessageDto(it.message ?: "Revoke failed."),
+                        )
+                    },
+                )
+            }
+
+            post("/merge") {
+                val svc =
+                    cliSyncGroupV4Service ?: run {
+                        call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                        return@post
+                    }
+                val req = receiveOrRespondBadRequest<CliGroupMergeRequest>(call) ?: return@post
+                svc.mergeGroup(req).fold(
+                    onSuccess = { call.respond(it) },
+                    onFailure = {
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            CliMessageDto(it.message ?: "Merge failed."),
+                        )
+                    },
+                )
+            }
+
+            post("/rename") {
+                val svc =
+                    cliSyncGroupV4Service ?: run {
+                        call.respond(HttpStatusCode.ServiceUnavailable, CliMessageDto("SyncGroup v4 unavailable."))
+                        return@post
+                    }
+                val req = receiveOrRespondBadRequest<CliGroupRenameRequest>(call) ?: return@post
+                if (req.name.isBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, CliMessageDto("Group name must not be blank."))
+                    return@post
+                }
+                svc.renameGroup(req).fold(
+                    onSuccess = { call.respond(it) },
+                    onFailure = {
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            CliMessageDto(it.message ?: "Rename failed."),
+                        )
+                    },
+                )
+            }
         }
     }
 }
+
+private suspend inline fun <reified T : Any> receiveOrRespondBadRequest(call: ApplicationCall): T? =
+    try {
+        call.receive<T>()
+    } catch (_: BadRequestException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    } catch (_: ContentTransformationException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    } catch (_: SerializationException) {
+        call.respond(HttpStatusCode.BadRequest, CliMessageDto("Invalid request body."))
+        null
+    }
 
 private suspend fun handlePairNearby(
     call: ApplicationCall,

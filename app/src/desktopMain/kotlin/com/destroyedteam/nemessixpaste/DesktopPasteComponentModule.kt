@@ -251,6 +251,7 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                 syncRuntimeInfoDao = get(),
                 taskSubmitter = get(),
                 userDataPathProvider = get(),
+                causalEchoGuard = getOrNull(),
             )
         }
         single<PasteSyncProcessManager<Long>> { DefaultPasteSyncProcessManager() }
@@ -279,10 +280,20 @@ fun desktopPasteComponentModule(headless: Boolean): Module =
                         lazy { get<RenderingService<String>>(named("urlRendering")) },
                         get(),
                     ),
-                    PullFileTaskExecutor(get(), get(), get(), get(), get(), get()),
-                    PullIconTaskExecutor(get(), get(), get(), get()),
+                    PullFileTaskExecutor(get(), get(), get(), get(), get(), get(), syncV4PastePipeline = getOrNull()),
+                    PullIconTaskExecutor(get(), get(), get(), get(), syncV4PastePipeline = getOrNull()),
                     SwitchLanguageTaskExecutor(get(), get()),
-                    SyncPasteTaskExecutor(get(), get(), get(), get(), get(), get(), get(), get()),
+                    SyncPasteTaskExecutor(
+                        get(),
+                        get(),
+                        get(),
+                        get(),
+                        get(),
+                        get(),
+                        get(),
+                        get(),
+                        syncV4PastePipeline = getOrNull(),
+                    ),
                 ),
                 get(),
             )

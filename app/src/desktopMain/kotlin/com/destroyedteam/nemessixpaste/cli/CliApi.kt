@@ -7,8 +7,9 @@ import kotlinx.serialization.Serializable
  * Bump when the wire contract changes in a way the CLI must know about.
  * 2: GET /cli/paste/{id}/image raw-RGBA transcode endpoint (sixel support).
  * 3: GET /cli/pair/token acceptor-side pairing code endpoint.
+ * 4: SyncGroup v4 /cli/pair/v4/... and /cli/group/... endpoints.
  */
-const val CLI_API_VERSION = 3
+const val CLI_API_VERSION = 4
 
 /** Response headers carrying the exact dimensions of a transcoded image. */
 const val CLI_IMAGE_WIDTH_HEADER = "X-Image-Width"
@@ -241,4 +242,181 @@ data class CliPairTokenDto(
      * another requester's code.
      */
     val requests: List<CliPairRequestDto>,
+)
+
+// ---------------------------------------------------------------------------
+// SyncGroup v4 & Pairing v4 CLI Wire DTOs (CLI_API_VERSION = 4, RFC-004 §4.6)
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class CliPairV4OpenRequest(
+    val role: String = "ADMIN",
+    val unattended: Boolean = false,
+)
+
+@Serializable
+data class CliPairV4OpenResponse(
+    val sessionId: String,
+    val pin: String,
+    val inviteUri: String,
+    val asciiQr: String,
+    val deviceId: String,
+    val groupId: String,
+    val joinMode: String,
+    val role: String,
+    val endpoints: List<String>,
+    val expiresAtMs: Long,
+)
+
+@Serializable
+data class CliPairV4JoinRequest(
+    val pin: String? = null,
+    val inviteUri: String? = null,
+    val target: String? = null,
+    val role: String = "ADMIN",
+)
+
+@Serializable
+data class CliPairV4JoinResponse(
+    val paired: Boolean,
+    val groupId: String? = null,
+    val deviceId: String? = null,
+    val peerDeviceId: String? = null,
+    val peerDeviceName: String? = null,
+    val pendingApproval: Boolean = false,
+    val requiresMergeConfirmation: Boolean = false,
+    val errorCode: String? = null,
+    val message: String,
+)
+
+@Serializable
+data class CliPairV4ApproveRequest(
+    val sessionId: String,
+    val approve: Boolean = true,
+    val replaceExistingDeviceId: String? = null,
+)
+
+@Serializable
+data class CliPairV4BeaconDto(
+    val p4Tag: String,
+    val deviceName: String,
+    val deviceId: String,
+    val signPubFingerprint: String,
+    val endpoints: List<String>,
+)
+
+@Serializable
+data class CliPairV4PendingApprovalDto(
+    val sessionId: String,
+    val candidateDeviceId: String,
+    val candidateDeviceName: String,
+    val candidateFingerprint: String,
+    val requestedRole: String,
+    val matchedExistingDeviceId: String? = null,
+    val matchedExistingOnline: Boolean = false,
+)
+
+@Serializable
+data class CliPairV4PendingMergeDto(
+    val sessionId: String,
+    val localGroupId: String,
+    val localGroupName: String,
+    val localMemberCount: Int,
+    val remoteGroupId: String,
+    val remoteGroupName: String,
+    val remoteMemberCount: Int,
+    val peerDeviceId: String,
+)
+
+@Serializable
+data class CliPairV4StatusResponse(
+    val windowOpen: Boolean,
+    val windowLocked: Boolean,
+    val sessionId: String? = null,
+    val pin: String? = null,
+    val inviteUri: String? = null,
+    val expiresAtMs: Long? = null,
+    val graceEndsAtMs: Long? = null,
+    val discoveredPeers: List<CliPairV4BeaconDto> = emptyList(),
+    val pendingApproval: CliPairV4PendingApprovalDto? = null,
+    val pendingMerge: CliPairV4PendingMergeDto? = null,
+)
+
+@Serializable
+data class CliActiveChannelDto(
+    val tier: String,
+    val endpoint: String,
+    val rttMs: Double? = null,
+    val channelGeneration: Long,
+)
+
+@Serializable
+data class CliGroupMemberDto(
+    val deviceId: String,
+    val displayName: String,
+    val platform: String,
+    val role: String,
+    val state: String,
+    val isLocal: Boolean = false,
+    val online: Boolean = false,
+    val endorsementCount: Int = 0,
+    val activeChannel: CliActiveChannelDto? = null,
+)
+
+@Serializable
+data class CliGroupRevokedDto(
+    val deviceId: String,
+    val revokeEventId: String,
+    val reason: String,
+    val replacementDeviceId: String? = null,
+)
+
+@Serializable
+data class CliLegacyPeerDto(
+    val appInstanceId: String,
+    val deviceName: String,
+    val migratedToV4: Boolean,
+    val upgradeCode: String? = null,
+)
+
+@Serializable
+data class CliGroupStatusDto(
+    val groupId: String,
+    val groupName: String,
+    val localDeviceId: String,
+    val compileStatus: String,
+    val epoch: Long,
+    val activeKeyEpoch: Long,
+    val activeKeyEventId: String,
+    val headHashes: List<String>,
+    val members: List<CliGroupMemberDto>,
+    val quarantined: List<CliGroupMemberDto> = emptyList(),
+    val revoked: List<CliGroupRevokedDto> = emptyList(),
+    val legacyPeers: List<CliLegacyPeerDto> = emptyList(),
+)
+
+@Serializable
+data class CliGroupRevokeRequest(
+    val deviceId: String,
+    val reason: String = "USER_REMOVED",
+)
+
+@Serializable
+data class CliGroupMergeRequest(
+    val peerDeviceId: String? = null,
+    val target: String? = null,
+    val winnerGroupId: String? = null,
+)
+
+@Serializable
+data class CliGroupMergeResponse(
+    val merged: Boolean,
+    val winnerGroupId: String,
+    val loserGroupId: String? = null,
+    val message: String,
+)
+
+@Serializable
+data class CliGroupRenameRequest(
+    val name: String,
 )

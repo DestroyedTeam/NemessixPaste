@@ -233,6 +233,7 @@ private val pilotLabels =
         "management_preferences" to "偏好设置",
         "management_more" to "更多",
         "devices" to "设备",
+        "management_sync_devices" to "同步与设备",
         "management_pairing" to "配对",
         "settings_category_sync_network" to "同步与网络",
         "settings_category_general" to "通用",

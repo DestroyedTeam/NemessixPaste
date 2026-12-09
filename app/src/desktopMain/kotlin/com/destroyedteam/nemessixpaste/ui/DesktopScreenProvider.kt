@@ -177,7 +177,14 @@ class DesktopScreenProvider(
                             )
                         },
                 ) {
-                    SettingsCategoryDetail(target = managementTarget(), category = category)
+                    if (category == SettingsCategory.SYNC_NETWORK) {
+                        DevicesScreen(
+                            initialModal = ConnectionsModal.NETWORK_ADVANCED,
+                            onModalDismissed = { navigateAndClearStack(Devices) },
+                        )
+                    } else {
+                        SettingsCategoryDetail(target = managementTarget(), category = category)
+                    }
                 }
             }
             composable<About> { AboutScreen() }
@@ -191,7 +198,7 @@ class DesktopScreenProvider(
 
             navigation<DevicesGraph>(startDestination = Devices) {
                 composable<Devices> {
-                    DevicesScreen()
+                    DevicesScreen(initialModal = ConnectionsModal.NONE)
                 }
                 composable<DeviceDetail>(
                     exitTransition = { ExitTransition.None },
@@ -235,7 +242,12 @@ class DesktopScreenProvider(
                 }
             }
             composable<Import> { ImportScreen() }
-            composable<PairingCode> { PairingCodeScreen() }
+            composable<PairingCode> {
+                DevicesScreen(
+                    initialModal = ConnectionsModal.ADD_DEVICE,
+                    onModalDismissed = { navigateAndClearStack(Devices) },
+                )
+            }
             composable<Share> { ShareScreen() }
             navigation<SettingsGraph>(startDestination = Settings) {
                 composable<Settings> { SettingsScreen() }
@@ -255,7 +267,10 @@ class DesktopScreenProvider(
                     exitTransition = { ExitTransition.None },
                     enterTransition = { EnterTransition.None },
                 ) {
-                    NetworkSettingsScreen()
+                    DevicesScreen(
+                        initialModal = ConnectionsModal.NETWORK_ADVANCED,
+                        onModalDismissed = { navigateAndClearStack(Devices) },
+                    )
                 }
                 composable<StorageSettings>(
                     exitTransition = { ExitTransition.None },
@@ -323,8 +338,14 @@ class DesktopScreenProvider(
     }
 
     @Composable
-    private fun DevicesScreen() {
-        ManagementDevicePane()
+    private fun DevicesScreen(
+        initialModal: ConnectionsModal = ConnectionsModal.NONE,
+        onModalDismissed: (() -> Unit)? = null,
+    ) {
+        ManagementDevicePane(
+            initialModal = initialModal,
+            onModalDismissed = onModalDismissed,
+        )
     }
 
     @Composable
@@ -408,11 +429,6 @@ class DesktopScreenProvider(
         }
     }
 
-    @Composable
-    private fun PairingCodeScreen() {
-        ManagementPairingPane()
-    }
-
     private fun managementTarget(): String =
         when {
             platform.isMacos() -> "macos"
@@ -443,14 +459,6 @@ class DesktopScreenProvider(
         SettingsCategoryDetail(
             target = managementTarget(),
             category = settingsWorkspaceCategory(PasteboardSettings.NAME)!!,
-        )
-    }
-
-    @Composable
-    private fun NetworkSettingsScreen() {
-        SettingsCategoryDetail(
-            target = managementTarget(),
-            category = settingsWorkspaceCategory(NetworkSettings.NAME)!!,
         )
     }
 

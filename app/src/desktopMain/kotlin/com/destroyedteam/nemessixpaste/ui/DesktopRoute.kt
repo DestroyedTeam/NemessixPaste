@@ -40,7 +40,7 @@ fun getRootRouteName(dest: NavDestination): String? =
         dest.hasRoute<About>() -> About.NAME
         dest.hasRoute<ChangeLog>() -> ChangeLog.NAME
         dest.hasRoute<Licenses>() -> About.NAME
-        dest.hasRoute<ServerPlan>() -> PairingCode.NAME
+        dest.hasRoute<ServerPlan>() -> Devices.NAME
         dest.hasRoute<DeviceDetail>() -> Devices.NAME
         dest.hasRoute<Devices>() -> Devices.NAME
         dest.hasRoute<CliTool>() -> Extension.NAME
@@ -52,12 +52,12 @@ fun getRootRouteName(dest: NavDestination): String? =
         dest.hasRoute<MCP>() -> Extension.NAME
         dest.hasRoute<SourceControl>() -> Extension.NAME
         dest.hasRoute<Pasteboard>() -> Pasteboard.NAME
-        dest.hasRoute<PairingCode>() -> PairingCode.NAME
+        dest.hasRoute<PairingCode>() -> Devices.NAME
         dest.hasRoute<Share>() -> Share.NAME
         dest.hasRoute<Settings>() -> Settings.NAME
         dest.hasRoute<AppearanceSettings>() -> Settings.NAME
         dest.hasRoute<PasteboardSettings>() -> Settings.NAME
-        dest.hasRoute<NetworkSettings>() -> Settings.NAME
+        dest.hasRoute<NetworkSettings>() -> Devices.NAME
         dest.hasRoute<StorageSettings>() -> Settings.NAME
         dest.hasRoute<ShortcutKeys>() -> Settings.NAME
         else -> null

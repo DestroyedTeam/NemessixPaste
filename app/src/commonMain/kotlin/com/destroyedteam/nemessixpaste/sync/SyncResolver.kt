@@ -280,6 +280,7 @@ class SyncResolver(
             if (connectState != SyncState.DISCONNECTED) {
                 updateConnectState(SyncState.DISCONNECTED)
             }
+            callback.markPollFailure()
             return
         }
 
@@ -296,6 +297,7 @@ class SyncResolver(
                     logger.info { "$appInstanceId no reachable host, hostInfoList: $hostInfoList" }
                     updateConnectState(SyncState.DISCONNECTED)
                 }
+                callback.markPollFailure()
                 return
             }
 

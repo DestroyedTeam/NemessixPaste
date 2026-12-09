@@ -13,7 +13,9 @@ import com.destroyedteam.nemessixpaste.utils.requireSyncHandler
 import com.destroyedteam.nemessixpaste.utils.requireTargetAppInstance
 import com.destroyedteam.nemessixpaste.utils.successResponse
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.http.*
 import io.ktor.server.request.*
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.utils.io.*
 
@@ -23,6 +25,8 @@ fun Routing.pullRouting(
     pasteDao: PasteDao,
     syncRoutingApi: SyncRoutingApi,
     userDataPathProvider: UserDataPathProvider,
+    isLegacyMigratedToV4: (suspend (String) -> Boolean)? = null,
+    isLegacyBridgePeer: (suspend (String) -> Boolean)? = null,
 ) {
     val logger = KotlinLogging.logger {}
 
@@ -31,6 +35,10 @@ fun Routing.pullRouting(
     post("/pull/file") {
         getAppInstanceId(call)?.let { fromAppInstanceId ->
             if (!requireTargetAppInstance(call, appInfo)) return@let
+            if (isLegacyMigratedToV4?.invoke(fromAppInstanceId) == true) {
+                call.respond(HttpStatusCode.UpgradeRequired, "UPGRADE_REQUIRED")
+                return@let
+            }
             val pullFileRequest: PullFileRequest = call.receive()
 
             val syncHandler = requireSyncHandler(call, syncRoutingApi, fromAppInstanceId) ?: return@let
@@ -71,37 +79,64 @@ fun Routing.pullRouting(
     }
 
     get("/pull/icon/{source}") {
-        val source =
-            call.parameters["source"] ?: run {
-                logger.error { "source is null" }
-                failResponse(call, StandardErrorCode.NOT_FOUND_SOURCE.toErrorCode())
-                return@get
+        // F4 fix (RFC-004 §0.2 & §6.1): Require peer authentication & authorization on /pull/icon/{source}.
+        getAppInstanceId(call)?.let { fromAppInstanceId ->
+            if (!requireTargetAppInstance(call, appInfo)) return@let
+            if (isLegacyMigratedToV4?.invoke(fromAppInstanceId) == true) {
+                call.respond(HttpStatusCode.UpgradeRequired, "UPGRADE_REQUIRED")
+                return@let
             }
 
-        val iconPath =
-            runCatching {
-                userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source)
-            }.getOrElse {
-                logger.warn { "icon source contains invalid characters: $source" }
-                failResponse(call, StandardErrorCode.NOT_FOUND_SOURCE.toErrorCode())
-                return@get
+            val syncHandler = requireSyncHandler(call, syncRoutingApi, fromAppInstanceId) ?: return@let
+
+            if (!syncHandler.currentSyncRuntimeInfo.allowSend) {
+                logger.debug { "sync handler ($fromAppInstanceId) not allow send icon" }
+                failResponse(call, StandardErrorCode.SYNC_NOT_ALLOW_SEND_BY_USER.toErrorCode())
+                return@let
             }
 
-        if (!fileUtils.existFile(iconPath)) {
-            logger.error { "icon not found: $source" }
-            failResponse(call, StandardErrorCode.NOT_FOUND_ICON.toErrorCode())
-            return@get
-        }
+            val source =
+                call.parameters["source"] ?: run {
+                    logger.error { "source is null" }
+                    failResponse(call, StandardErrorCode.NOT_FOUND_SOURCE.toErrorCode())
+                    return@let
+                }
 
-        val producer: suspend ByteWriteChannel.() -> Unit = {
-            fileUtils.readFile(iconPath, this)
+            val iconPath =
+                runCatching {
+                    userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source)
+                }.getOrElse {
+                    logger.warn { "icon source contains invalid characters: $source" }
+                    failResponse(call, StandardErrorCode.NOT_FOUND_SOURCE.toErrorCode())
+                    return@let
+                }
+
+            if (!fileUtils.existFile(iconPath)) {
+                logger.error { "icon not found: $source" }
+                failResponse(call, StandardErrorCode.NOT_FOUND_ICON.toErrorCode())
+                return@let
+            }
+
+            val producer: suspend ByteWriteChannel.() -> Unit = {
+                fileUtils.readFile(iconPath, this)
+            }
+            successResponse(call, producer)
         }
-        successResponse(call, producer)
     }
 
     get("/pull/pasteBatch") {
         getAppInstanceId(call)?.let { fromAppInstanceId ->
             if (!requireTargetAppInstance(call, appInfo)) return@let
+            if (isLegacyMigratedToV4?.invoke(fromAppInstanceId) == true) {
+                call.respond(HttpStatusCode.UpgradeRequired, "UPGRADE_REQUIRED")
+                return@let
+            }
+            // RFC-004 §6.1: Unupgraded v0.2.x peers in LegacyBridge have zero /pull/pasteBatch history access.
+            if (isLegacyBridgePeer?.invoke(fromAppInstanceId) == true) {
+                logger.warn { "Blocked /pull/pasteBatch for LegacyBridge peer $fromAppInstanceId" }
+                call.respond(HttpStatusCode.Forbidden, "LEGACY_BRIDGE_RESTRICTED")
+                return@let
+            }
 
             val syncHandler = requireSyncHandler(call, syncRoutingApi, fromAppInstanceId) ?: return@let
 
@@ -129,6 +164,10 @@ fun Routing.pullRouting(
     get("/pull/paste") {
         getAppInstanceId(call)?.let { fromAppInstanceId ->
             if (!requireTargetAppInstance(call, appInfo)) return@let
+            if (isLegacyMigratedToV4?.invoke(fromAppInstanceId) == true) {
+                call.respond(HttpStatusCode.UpgradeRequired, "UPGRADE_REQUIRED")
+                return@let
+            }
 
             val syncHandler = requireSyncHandler(call, syncRoutingApi, fromAppInstanceId) ?: return@let
 

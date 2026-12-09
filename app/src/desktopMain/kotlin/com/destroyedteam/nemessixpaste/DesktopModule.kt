@@ -18,6 +18,8 @@ import com.destroyedteam.nemessixpaste.db.secure.SecureIO
 import com.destroyedteam.nemessixpaste.db.secure.SqlSecureDao
 import com.destroyedteam.nemessixpaste.db.sync.SqlSyncRuntimeInfoDao
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfoDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.SqlSyncGroupDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.db.task.SqlTaskDao
 import com.destroyedteam.nemessixpaste.db.task.TaskDao
 import com.destroyedteam.nemessixpaste.headless.headlessUiModule
@@ -46,9 +48,11 @@ import com.destroyedteam.nemessixpaste.paste.plugin.type.UrlTypePlugin
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.secure.DesktopSecureStoreFactory
+import com.destroyedteam.nemessixpaste.secure.DesktopSyncSecretBox
 import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
 import com.destroyedteam.nemessixpaste.secure.SecureStore
 import com.destroyedteam.nemessixpaste.secure.SecureStoreFactory
+import com.destroyedteam.nemessixpaste.secure.SyncSecretBox
 import com.destroyedteam.nemessixpaste.ui.model.GeneralPasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.MarketingPasteData
 import com.destroyedteam.nemessixpaste.ui.model.MarketingPasteSearchViewModel
@@ -122,6 +126,7 @@ class DesktopModule(
             single<QueryPasteTag> { get<PasteTagDao>() }
             single<SearchPasteData> { get<PasteDao>() }
             single<SecureIO> { SqlSecureDao(get()) }
+            single<SyncGroupDao> { SqlSyncGroupDao(get()) }
             single<SyncRuntimeInfoDao> { SqlSyncRuntimeInfoDao(get()) }
             single<TaskDao> { SqlTaskDao(get()) }
         }
@@ -138,6 +143,7 @@ class DesktopModule(
             single<SecureStoreFactory> { DesktopSecureStoreFactory(get(), get(), get(), get(), get()) }
             single<ServerDecryptionPluginFactory> { ServerDecryptionPluginFactory(get()) }
             single<ServerEncryptPluginFactory> { ServerEncryptPluginFactory(get()) }
+            single<SyncSecretBox> { DesktopSyncSecretBox(get(), get(), get()) }
         }
 
     // PasteTypePluginModule

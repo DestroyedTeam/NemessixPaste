@@ -13,6 +13,8 @@ class WindowsSecureStoreFactory(
     appPathProvider: AppPathProvider,
     private val secureKeyPairSerializer: SecureKeyPairSerializer,
     private val secureIO: SecureIO,
+    private val encryptData: (ByteArray) -> ByteArray? = { WindowDapiHelper.encryptData(it) },
+    private val decryptData: (ByteArray) -> ByteArray? = { WindowDapiHelper.decryptData(it) },
 ) : SecureStoreFactory {
     private val logger = KotlinLogging.logger {}
 
@@ -26,35 +28,73 @@ class WindowsSecureStoreFactory(
             val file = filePersist.path.toFile()
             if (file.exists()) {
                 logger.info { "Found secureKeyPair encrypt file" }
-                filePersist.readBytes()?.let {
+                val resolved =
                     runCatching {
-                        val decryptData = WindowDapiHelper.decryptData(it)
-                        decryptData?.let { byteArray ->
+                        val rawBytes = filePersist.readBytes()
+                        val decrypted = rawBytes?.let(decryptData)
+                        decrypted?.let { byteArray ->
                             val secureKeyPair = secureKeyPairSerializer.decodeSecureKeyPair(byteArray)
-                            return@runBlocking GeneralSecureStore(
-                                secureKeyPair,
-                                secureKeyPairSerializer,
-                                secureIO,
-                            )
+                            GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
                         }
                     }.onFailure { e ->
                         logger.error(e) { "Failed to decrypt secureKeyPair" }
-                    }
+                    }.getOrNull()
+
+                if (resolved != null) {
+                    SecureStorageStatusRegistry.report(
+                        SecureStorageNotice(mode = SecureStorageMode.WINDOWS_DPAPI),
+                    )
+                    return@runBlocking resolved
                 }
-                if (file.delete()) {
-                    logger.info { "Delete secureKeyPair encrypt file" }
+
+                val backup = preserveCorruptSecureFile(file)
+                logger.warn {
+                    "Preserved unreadable Windows secure.data at ${backup?.absolutePath ?: file.absolutePath} " +
+                        "instead of deleting; user recovery/re-pair prompt required"
                 }
+                SecureStorageStatusRegistry.report(
+                    SecureStorageNotice(
+                        mode = SecureStorageMode.WINDOWS_DPAPI,
+                        corruptBackupPath = backup?.absolutePath ?: file.absolutePath,
+                        requiresRecoveryPrompt = true,
+                        detail = "Windows DPAPI secure.data could not be decrypted; original preserved as backup",
+                    ),
+                )
+                return@runBlocking ephemeralRecoveryStore()
             } else {
                 logger.info { "Not found secureKeyPair encrypt file" }
             }
 
             logger.info { "Generate secureKeyPair" }
-            val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
-            val data = secureKeyPairSerializer.encodeSecureKeyPair(secureKeyPair)
-            val encryptData =
-                WindowDapiHelper.encryptData(data)
-                    ?: throw IllegalStateException("DPAPI encryption failed — cannot persist secure key pair")
-            filePersist.saveBytes(encryptData)
-            GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
+            persistFreshStore()
         }
+
+    fun resetCorruptStoreAfterUserConfirmation(): SecureStore =
+        runBlocking {
+            val file = filePersist.path.toFile()
+            if (file.exists()) {
+                preserveCorruptSecureFile(file)
+            }
+            logger.info { "Resetting Windows secureKeyPair after user confirmation" }
+            persistFreshStore()
+        }
+
+    private suspend fun persistFreshStore(): SecureStore {
+        val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
+        val data = secureKeyPairSerializer.encodeSecureKeyPair(secureKeyPair)
+        val encrypted =
+            encryptData(data)
+                ?: throw IllegalStateException("DPAPI encryption failed — cannot persist secure key pair")
+        filePersist.saveBytes(encrypted)
+        SecureStorageStatusRegistry.clear()
+        SecureStorageStatusRegistry.report(
+            SecureStorageNotice(mode = SecureStorageMode.WINDOWS_DPAPI),
+        )
+        return GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
+    }
+
+    private suspend fun ephemeralRecoveryStore(): SecureStore {
+        val secureKeyPair = CryptographyUtils.generateSecureKeyPair()
+        return GeneralSecureStore(secureKeyPair, secureKeyPairSerializer, secureIO)
+    }
 }

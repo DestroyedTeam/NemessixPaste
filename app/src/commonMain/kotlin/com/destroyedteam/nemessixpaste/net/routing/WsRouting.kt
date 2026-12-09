@@ -31,6 +31,7 @@ fun Routing.wsRouting(
     secureStore: SecureStore,
     wsSessionManager: WsSessionManager,
     wsMessageHandler: WsMessageHandler,
+    isLegacyMigratedToV4: (suspend (String) -> Boolean)? = null,
 ) {
     val logger = KotlinLogging.logger {}
 
@@ -48,6 +49,12 @@ fun Routing.wsRouting(
             return@webSocket
         }
 
+        if (isLegacyMigratedToV4?.invoke(appInstanceId) == true) {
+            logger.warn { "Legacy WS downgrade rejected for v4-migrated peer $appInstanceId (426 UPGRADE_REQUIRED)" }
+            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "426 UPGRADE_REQUIRED"))
+            return@webSocket
+        }
+
         if (!secureStore.existCryptPublicKey(appInstanceId)) {
             logger.warn { "WS connection rejected: $appInstanceId not paired" }
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Not paired"))
@@ -56,27 +63,20 @@ fun Routing.wsRouting(
 
         val authenticationRequested =
             call.request.queryParameters["authVersion"] == WsAuthenticationCodec.VERSION.toString()
-        val serverAuthentication =
-            if (authenticationRequested) {
-                authenticateWebSocketPeer(appInfo, appInstanceId, secureStore) ?: return@webSocket
-            } else {
-                val remoteAddress = runCatching { call.request.origin.remoteAddress }.getOrNull()
-                if (!isLoopbackAddress(remoteAddress)) {
-                    // Deliberately loud: a peer landing here dials without authVersion
-                    // (e.g. an outdated extension) and would otherwise disappear without
-                    // a trace — the peer's own onopen already fired, so it believes it
-                    // is connected while we never register the session.
-                    logger.warn {
-                        "WS connection rejected: $appInstanceId from $remoteAddress " +
-                            "requires authenticated WebSocket (authVersion missing)"
-                    }
-                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Authenticated WebSocket required"))
-                    return@webSocket
-                }
-                logger.warn { "Allowing legacy unauthenticated WebSocket from loopback for $appInstanceId" }
-                null
+        if (!authenticationRequested) {
+            // F4 fix (RFC-004 §2.5.1): Unauthenticated loopback bypass removed unconditionally.
+            val remoteAddress = runCatching { call.request.origin.remoteAddress }.getOrNull()
+            logger.warn {
+                "WS connection rejected: $appInstanceId from $remoteAddress " +
+                    "requires authenticated WebSocket (authVersion=${WsAuthenticationCodec.VERSION})"
             }
-        val authenticationContext = serverAuthentication?.context
+            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Authenticated WebSocket required"))
+            return@webSocket
+        }
+
+        val serverAuthentication =
+            authenticateWebSocketPeer(appInfo, appInstanceId, secureStore) ?: return@webSocket
+        val authenticationContext = serverAuthentication.context
 
         logger.info { "WebSocket connected: $appInstanceId → ${appInfo.appInstanceId}" }
         val wsSession =
@@ -85,7 +85,7 @@ fun Routing.wsRouting(
                 appInstanceId,
                 authenticationContext,
                 peerSupportsChunkedPayload =
-                    SyncApi.supportsPairingV3(serverAuthentication?.remotePairingVersion),
+                    SyncApi.supportsPairingV3(serverAuthentication.remotePairingVersion),
             )
         wsSessionManager.registerSession(appInstanceId, wsSession)
 
@@ -168,7 +168,7 @@ private suspend fun DefaultWebSocketServerSession.authenticateWebSocketPeer(
 
 private suspend fun DefaultWebSocketServerSession.receiveWebSocketMessages(
     appInstanceId: String,
-    authenticationContext: WsAuthenticationContext?,
+    authenticationContext: WsAuthenticationContext,
     wsMessageHandler: WsMessageHandler,
 ) {
     val logger = KotlinLogging.logger {}
@@ -177,18 +177,12 @@ private suspend fun DefaultWebSocketServerSession.receiveWebSocketMessages(
         val receiveFailure = receivedResult.exceptionOrNull()
         if (receiveFailure != null) {
             if (receiveFailure is CancellationException) throw receiveFailure
-            if (authenticationContext != null) {
-                logger.warn { "Rejected malformed authenticated WS message from $appInstanceId" }
-                close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Malformed authenticated message"))
-                break
-            }
-            logger.error(receiveFailure) { "Failed to handle legacy WS message from $appInstanceId" }
-            continue
+            logger.warn { "Rejected malformed authenticated WS message from $appInstanceId" }
+            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Malformed authenticated message"))
+            break
         }
         val received = receivedResult.getOrNull() ?: break
-        if (authenticationContext != null &&
-            !authenticationContext.verify(received.header, received.envelope.payload)
-        ) {
+        if (!authenticationContext.verify(received.header, received.envelope.payload)) {
             logger.warn { "Rejected unauthenticated WS message from $appInstanceId" }
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Invalid message authentication"))
             break
