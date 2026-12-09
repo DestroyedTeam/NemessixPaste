@@ -1,6 +1,6 @@
 # Project Roadmap
 
-Below is the current roadmap for **NemessixPaste**. Features are grouped into what is shipped (`v0.1.0`), what is actively planned for desktop (`v0.2+`), and long-term future plans (including native mobile extensions). For the full technical design, see [vNext Architecture & Multi-Platform Plan](ArchitectureVNext.md).
+Below is the current roadmap for **NemessixPaste**. Features are grouped into what is shipped (`v0.1.0`), what is actively planned for desktop (`v0.2+`), and long-term plans for mobile clients and Nexus Droid. For the full technical design, see [vNext Architecture & Multi-Platform Plan](ArchitectureVNext.md).
 
 ```mermaid
 graph LR
@@ -8,8 +8,7 @@ graph LR
 
     B -.- B1["Cross-platform parity<br/>macOS · Windows · Linux"]
     B -.- B2["Native CLI &<br/>headless daemon"]
-    B -.- B3["Independent Chrome<br/>extension"]
-    B -.- B4["Offline OCR, MCP server<br/>& SPAKE2 v3 E2EE"]
+    B -.- B3["Offline OCR, MCP server<br/>& SPAKE2 v3 E2EE"]
 
     N -.- N1["Shared Rust core<br/>& bundle slimming"]
     N -.- N2["Sub-item extraction<br/>& Save As (RTFD/RTF/HTML/Files)"]
@@ -32,7 +31,6 @@ graph LR
 
 - **Cross-platform desktop parity** — macOS (`.tar.gz`), Windows 11 (`.msi` / `.zip`, DWM rounded chrome, High Contrast & 200%/250% DPI), and Linux Debian/Ubuntu (`.deb` / `.tar.gz`, live GNOME/XDG Portal dark mode, X11 `INCR` >4 MiB lossless PNGs), with byte-exact clipboard fidelity.
 - **Native CLI & headless daemon** — terminal workflow (`nemessixpaste` / `nemessixpaste-cli`) for copy, paste, search, interactive picker, `$EDITOR` editing, live `watch` stream, pairing, and Linux server daemon mode. See the [CLI Guide](CLI.md).
-- **Independent Chrome extension** — syncs clipboard content between Chrome and paired NemessixPaste devices with automatic same-machine desktop handoff.
 - **Offline OCR** — extracts text from images locally with zero network calls.
 - **MCP server** — exposes pasteboard history to AI assistants via the Model Context Protocol.
 - **Serverless SPAKE2 v3 E2EE LAN sync** — independent mDNS discovery (`_nemessixpasteService._tcp.local.`), rotating 6-digit PIN verification over SPAKE2 (RFC 9382) backed by self-hosted OpenSSL 3.6.3, and authenticated encrypted WebSockets.
@@ -46,7 +44,7 @@ graph LR
 
 ## Long-Term Roadmap (Deferred — Not Active Yet)
 
-- **Native Mobile Clients with Zero-App-Switch UX (iOS & Android)** — deferred until desktop `v0.2–v0.3` stabilizes; planned on top of `crates/nemessix-core` via UniFFI with thin native OS extensions (iOS Keyboard Extension `<20 MB` RSS, Share Extension, Control Center `ControlWidget`/`AppIntent`; Android Clipboard Switcher IME with `commitContent`, Quick Settings Tile, `ACTION_PROCESS_TEXT`, opt-in Floating Edge Shelf). See [ArchitectureVNext.md](ArchitectureVNext.md#5-future-roadmap-mobile-clients-deferred--not-active-yet).
+- **Native Mobile Clients & Nexus Droid (iOS & Android)** — deferred until desktop `v0.2–v0.3` stabilizes; Nexus Droid is the Android track, planned on top of `crates/nemessix-core` via UniFFI with thin native OS extensions (iOS Keyboard Extension `<20 MB` RSS, Share Extension, Control Center `ControlWidget`/`AppIntent`; Android Clipboard Switcher IME with `commitContent`, Quick Settings Tile, `ACTION_PROCESS_TEXT`, opt-in Floating Edge Shelf). See [ArchitectureVNext.md](ArchitectureVNext.md#5-future-roadmap-mobile-clients--nexus-droid-deferred--not-active-in-v02).
 - **Additional Linux Packaging & Wayland Polish** — expand beyond Debian/Ubuntu `.deb` (RPM / Flatpak) and broaden Wayland compositor support.
 - **Plugin System & Optional Self-Hosted Relay** — community paste-type plugins and opt-in cross-network relay without centralized cloud lock-in.
 

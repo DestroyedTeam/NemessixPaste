@@ -1,5 +1,4 @@
 import importlib.util
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -35,7 +34,6 @@ def _init_sample_repo(
     _git(repo, "config", "user.email", "test@example.com")
 
     (repo / "app/src/desktopMain/resources/whats-new").mkdir(parents=True)
-    (repo / "web/src/shared/app").mkdir(parents=True)
 
     (repo / rpr.VERSION_PROPERTIES_REL).write_text(
         f"version={version}\nprerelease={prerelease}\nmacosBuild={macos_build}\n",
@@ -54,41 +52,6 @@ def _init_sample_repo(
         f"## [{version}] - 2026-12-03\n\n### Highlights\n- Initial release.\n",
         encoding="utf-8",
     )
-    (repo / rpr.WEB_MANIFEST_REL).write_text(
-        json.dumps({"manifest_version": 3, "name": "NemessixPaste", "version": version}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    (repo / rpr.WEB_PACKAGE_JSON_REL).write_text(
-        json.dumps({"name": "nemessixpaste-extension", "version": version, "private": True}, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    (repo / rpr.WEB_PACKAGE_LOCK_REL).write_text(
-        json.dumps(
-            {
-                "name": "nemessixpaste-extension",
-                "version": version,
-                "lockfileVersion": 3,
-                "packages": {
-                    "": {"name": "nemessixpaste-extension", "version": version},
-                    "../core/build/dist/js/productionLibrary": {
-                        "name": "NemessixPaste-core",
-                        "version": version,
-                    },
-                    "node_modules/example": {"version": "1.2.3"},
-                },
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (repo / rpr.WEB_VERSION_TS_REL).write_text(
-        "// Auto-generated from app/src/desktopMain/resources/nemessixpaste-version.properties\n"
-        "// Do not edit manually — run ./gradlew :web:generateVersion to regenerate\n\n"
-        f'export const APP_VERSION = "{version}";\n',
-        encoding="utf-8",
-    )
-
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", f"chore(release): prepare v{version}")
     if create_tag:
@@ -137,7 +100,7 @@ class ReleasePrTest(unittest.TestCase):
             self.assertEqual("patch", plan.bump_used)
 
             changed = rpr.apply_release_plan(plan, root=repo)
-            self.assertEqual(8, len(changed))
+            self.assertEqual(4, len(changed))
 
             # Verify preview-release.py extracts the ENTIRE generated whats-new section!
             en_extracted = prel._extract_latest_whats_new(repo / rpr.WHATS_NEW_EN_REL)
@@ -155,13 +118,6 @@ class ReleasePrTest(unittest.TestCase):
             resolved_tag = prel.resolve_tag(props["version"], props.get("prerelease", ""), existing)
             self.assertEqual("v0.2.1", resolved_tag)
             self.assertFalse(prel.is_prerelease_tag(resolved_tag))
-
-            # Verify package-lock.json only bumped workspace versions and left third-party untouched.
-            lock_data = json.loads((repo / rpr.WEB_PACKAGE_LOCK_REL).read_text(encoding="utf-8"))
-            self.assertEqual("0.2.1", lock_data["version"])
-            self.assertEqual("0.2.1", lock_data["packages"][""]["version"])
-            self.assertEqual("0.2.1", lock_data["packages"]["../core/build/dist/js/productionLibrary"]["version"])
-            self.assertEqual("1.2.3", lock_data["packages"]["node_modules/example"]["version"])
 
             # Verify PR body includes preview tags and merge instructions.
             body = rpr.render_pr_body(plan)

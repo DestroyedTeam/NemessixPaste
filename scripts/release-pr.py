@@ -24,10 +24,6 @@ VERSION_PROPERTIES_REL = Path("app/src/desktopMain/resources/nemessixpaste-versi
 WHATS_NEW_EN_REL = Path("app/src/desktopMain/resources/whats-new/en.md")
 WHATS_NEW_ZH_REL = Path("app/src/desktopMain/resources/whats-new/zh.md")
 CHANGELOG_REL = Path("CHANGELOG.md")
-WEB_MANIFEST_REL = Path("web/manifest.json")
-WEB_PACKAGE_JSON_REL = Path("web/package.json")
-WEB_PACKAGE_LOCK_REL = Path("web/package-lock.json")
-WEB_VERSION_TS_REL = Path("web/src/shared/app/version.generated.ts")
 
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 CONVENTIONAL_RE = re.compile(
@@ -615,83 +611,6 @@ def _update_version_properties(root: Path, next_version: str, next_macos_build: 
     path.write_text(content, encoding="utf-8")
 
 
-def _update_json_top_level_version(path: Path, next_version: str) -> None:
-    text = path.read_text(encoding="utf-8")
-    updated, count = re.subn(
-        r'("version"\s*:\s*)"[^"]*"',
-        rf'\g<1>"{next_version}"',
-        text,
-        count=1,
-    )
-    if count != 1:
-        raise ValueError(f"Failed to update top-level version in {path}")
-    json.loads(updated)
-    path.write_text(updated, encoding="utf-8")
-
-
-def _update_web_package_lock(path: Path, next_version: str) -> None:
-    """Surgically update the 3 workspace/root version entries in web/package-lock.json
-    without reformatting the rest of the lockfile.
-    """
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    target_keys = {'""', '"../core/build/dist/js/productionLibrary"'}
-    updated_root = False
-    updated_keys: set[str] = set()
-    active_pkg_key: str | None = None
-    in_packages = False
-
-    new_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if not in_packages:
-            if not updated_root and re.match(r'^  "version":\s*"[^"]*",?$', line):
-                line = re.sub(r'("version":\s*)"[^"]*"', rf'\g<1>"{next_version}"', line, count=1)
-                updated_root = True
-            elif stripped == '"packages": {':
-                in_packages = True
-            new_lines.append(line)
-            continue
-
-        pkg_header = re.match(r'^    ("[^"]*"):\s*\{$', line)
-        if pkg_header:
-            key = pkg_header.group(1)
-            active_pkg_key = key if key in target_keys else None
-            new_lines.append(line)
-            continue
-
-        if active_pkg_key is not None:
-            if line.startswith("    }"):
-                active_pkg_key = None
-            elif active_pkg_key not in updated_keys and re.match(r'^      "version":\s*"[^"]*",?$', line):
-                line = re.sub(r'("version":\s*)"[^"]*"', rf'\g<1>"{next_version}"', line, count=1)
-                updated_keys.add(active_pkg_key)
-                active_pkg_key = None
-        new_lines.append(line)
-
-    updated = "".join(new_lines)
-    parsed = json.loads(updated)
-    if not updated_root or parsed.get("version") != next_version:
-        raise ValueError(f"Failed to update root version in {path}")
-    pkgs = parsed.get("packages", {})
-    if pkgs.get("", {}).get("version") != next_version:
-        raise ValueError(f"Failed to update packages[''] version in {path}")
-    core_key = "../core/build/dist/js/productionLibrary"
-    if core_key in pkgs and pkgs[core_key].get("version") != next_version:
-        raise ValueError(f"Failed to update packages[{core_key!r}] version in {path}")
-
-    path.write_text(updated, encoding="utf-8")
-
-
-def _update_web_version_ts(path: Path, next_version: str) -> None:
-    content = (
-        "// Auto-generated from app/src/desktopMain/resources/nemessixpaste-version.properties\n"
-        "// Do not edit manually — run ./gradlew :web:generateVersion to regenerate\n"
-        "\n"
-        f'export const APP_VERSION = "{next_version}";\n'
-    )
-    path.write_text(content, encoding="utf-8")
-
-
 def apply_release_plan(plan: ReleasePlan, root: Path = ROOT) -> list[str]:
     if not plan.should_open:
         return []
@@ -734,29 +653,13 @@ def apply_release_plan(plan: ReleasePlan, root: Path = ROOT) -> list[str]:
     changelog_path.write_text(changelog_updated, encoding="utf-8")
     changed.append(CHANGELOG_REL.as_posix())
 
-    for rel_path in (WEB_MANIFEST_REL, WEB_PACKAGE_JSON_REL):
-        target = root / rel_path
-        if target.is_file():
-            _update_json_top_level_version(target, plan.next_version)
-            changed.append(rel_path.as_posix())
-
-    lock_path = root / WEB_PACKAGE_LOCK_REL
-    if lock_path.is_file():
-        _update_web_package_lock(lock_path, plan.next_version)
-        changed.append(WEB_PACKAGE_LOCK_REL.as_posix())
-
-    ts_path = root / WEB_VERSION_TS_REL
-    if ts_path.is_file():
-        _update_web_version_ts(ts_path, plan.next_version)
-        changed.append(WEB_VERSION_TS_REL.as_posix())
-
     verify_prepared_files(plan, root=root)
     return changed
 
 
 def verify_prepared_files(plan: ReleasePlan, root: Path = ROOT) -> None:
     """Verify all version-locked contracts (Gradle verifyChangelogVersion, ChangelogServiceTest,
-    preview-release.py `_extract_latest_whats_new`, and web extension version parity).
+    and preview-release.py `_extract_latest_whats_new`).
     """
     props = read_version_properties(root)
     if props.get("version") != plan.next_version:
@@ -793,20 +696,6 @@ def verify_prepared_files(plan: ReleasePlan, root: Path = ROOT) -> None:
     first_cl = next((CHANGELOG_HEADER_RE.match(ln.strip()) for ln in changelog_lines if CHANGELOG_HEADER_RE.match(ln.strip())), None)
     if first_cl is None or first_cl.group(1).strip() != plan.next_version:
         raise ValueError(f"{CHANGELOG_REL} newest entry does not match {plan.next_version}")
-
-    for rel_path in (WEB_MANIFEST_REL, WEB_PACKAGE_JSON_REL):
-        target = root / rel_path
-        if target.is_file():
-            data = json.loads(target.read_text(encoding="utf-8"))
-            if data.get("version") != plan.next_version:
-                raise ValueError(f"{rel_path} version mismatch: {data.get('version')!r} != {plan.next_version!r}")
-
-    ts_path = root / WEB_VERSION_TS_REL
-    if ts_path.is_file():
-        expected_line = f'export const APP_VERSION = "{plan.next_version}";'
-        if expected_line not in ts_path.read_text(encoding="utf-8"):
-            raise ValueError(f"{WEB_VERSION_TS_REL} missing {expected_line}")
-
 
 def _write_github_output(plan: ReleasePlan, output_path: Path | None) -> None:
     gh_out = output_path or (Path(os.environ["GITHUB_OUTPUT"]) if os.environ.get("GITHUB_OUTPUT") else None)
