@@ -1,3 +1,12 @@
+# [0.3.1] - 2026-12-09
+
+## NemessixPaste 0.3.1 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.3.1` since `v0.3.0`:
+
+- **Feature:** Nexus Droid clipboard interop v1 (#40)
+- **Maintenance:** Remove obsolete Chrome extension (#38)
+
 # [0.3.0] - 2026-12-09
 
 ## NemessixPaste 0.3.0 Release Notes
