@@ -63,7 +63,7 @@ class SecureStoreCorruptBackupTest {
         )
 
     @Test
-    fun `preserveCorruptSecureFile moves unreadable file to timestamped bak instead of deleting`() {
+    fun `preserveCorruptSecureFile copies unreadable file to timestamped bak while keeping original sentinel`() {
         val original = File(tempDir.toFile(), "secure.data")
         val corruptBytes = byteArrayOf(0x00, 0x01, 0x7F, 0x42, 0x13)
         original.writeBytes(corruptBytes)
@@ -73,7 +73,8 @@ class SecureStoreCorruptBackupTest {
         assertNotNull(backup)
         assertEquals("secure.data.corrupt.1770000123456.bak", backup.name)
         assertTrue(backup.exists(), "Corrupt backup must exist on disk")
-        assertFalse(original.exists(), "Original corrupt file should be moved to backup")
+        assertTrue(original.exists(), "Original corrupt sentinel must stay on disk across restarts until confirmed")
+        assertContentEquals(corruptBytes, original.readBytes())
         assertContentEquals(corruptBytes, backup.readBytes())
     }
 
@@ -197,7 +198,14 @@ class SecureStoreCorruptBackupTest {
         assertNotNull(store)
         assertNotNull(store.secureKeyPair)
         assertEquals(0, secretServiceWrites, "Corrupt storage must never overwrite Secret Service")
-        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+        assertTrue(secureFile.exists(), "Original corrupt sentinel must remain on disk until user confirms")
+        assertContentEquals(corruptBytes, secureFile.readBytes())
+
+        // A second restart before user confirmation must STILL remain in read-only recovery mode (zero writes)
+        val secondRestartStore = factory.createSecureStore()
+        assertNotNull(secondRestartStore.secureKeyPair)
+        assertEquals(0, secretServiceWrites, "Second restart before confirmation must still perform zero writes")
+        assertContentEquals(corruptBytes, secureFile.readBytes())
 
         val notice = SecureStorageStatusRegistry.notice.value
         assertNotNull(notice)
@@ -338,7 +346,14 @@ class SecureStoreCorruptBackupTest {
             }
         assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
         assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
-        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+        assertTrue(secureFile.exists(), "Original corrupt sentinel must remain on disk until user confirms")
+        assertContentEquals(corruptBytes, secureFile.readBytes())
+
+        // Second restart before user confirmation MUST remain in read-only recovery mode (zero writes)
+        val secondRestartStore = factory.createSecureStore()
+        assertNotNull(secondRestartStore.secureKeyPair)
+        assertEquals(0, encryptWrites, "Second restart before confirmation must still perform zero DPAPI writes")
+        assertContentEquals(corruptBytes, secureFile.readBytes())
 
         val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
         assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)
@@ -407,7 +422,8 @@ class SecureStoreCorruptBackupTest {
             }
         assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
         assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
-        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+        assertTrue(secureFile.exists(), "Original corrupt sentinel must remain untouched on disk")
+        assertContentEquals(corruptBytes, secureFile.readBytes())
 
         val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
         assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)
@@ -448,7 +464,8 @@ class SecureStoreCorruptBackupTest {
             }
         assertTrue(ephemeralPublicKey.isNotEmpty(), "Ephemeral recovery store must be usable in memory")
         assertEquals(0, encryptWrites, "Corrupt Windows store must never call DPAPI encrypt")
-        assertFalse(secureFile.exists(), "Corrupt secure.data must not be silently recreated")
+        assertTrue(secureFile.exists(), "Original corrupt sentinel must remain untouched on disk")
+        assertContentEquals(encryptedInvalidKeyPair, secureFile.readBytes())
 
         val notice = assertNotNull(SecureStorageStatusRegistry.notice.value)
         assertEquals(SecureStorageMode.WINDOWS_DPAPI, notice.mode)

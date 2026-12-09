@@ -86,7 +86,9 @@ object LinuxSecretServiceHelper {
 }
 
 /**
- * Preserves an unreadable/corrupt secure file as `<name>.corrupt.<ts>.bak` instead of deleting it.
+ * Copies an unreadable/corrupt secure file to `<name>.corrupt.<ts>.bak` while leaving the original
+ * file in place so subsequent restarts prior to explicit user confirmation remain in read-only
+ * recovery mode (matching [MacosSecureStoreFactory]).
  */
 internal fun preserveCorruptSecureFile(
     file: File,
@@ -96,20 +98,11 @@ internal fun preserveCorruptSecureFile(
     val backupName = SecureStorageStatusRegistry.corruptBackupFileName(file.name, timestampMs)
     val backupFile = File(file.parentFile, backupName)
     return runCatching {
-        Files.move(
+        Files.copy(
             file.toPath(),
             backupFile.toPath(),
             StandardCopyOption.REPLACE_EXISTING,
         )
         backupFile
-    }.getOrElse {
-        runCatching {
-            Files.copy(
-                file.toPath(),
-                backupFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-            backupFile
-        }.getOrNull()
-    }
+    }.getOrNull()
 }

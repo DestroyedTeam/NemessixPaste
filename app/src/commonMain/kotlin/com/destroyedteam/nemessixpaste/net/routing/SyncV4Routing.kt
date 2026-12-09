@@ -37,6 +37,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -1393,7 +1394,9 @@ private suspend fun readBoundedRequestText(
             offset += chunk.size
         }
         BoundedRequestBody.Ok(out.decodeToString())
-    } catch (_: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
         BoundedRequestBody.ReadError
     }
 }

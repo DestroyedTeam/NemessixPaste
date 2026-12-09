@@ -407,14 +407,13 @@ class SyncV4PeerOrchestrator(
                             message = "Legacy v4 upgrade Phase 2 is already in progress for $remoteLegacyId",
                         )
                     }
-                    if (!syncGroupService.isLegacyV2ToV4UpgradeApproved(remoteLegacyId, expectedCode)) {
+                    if (!syncGroupService.consumeApprovedLegacyV2ToV4Upgrade(remoteLegacyId, expectedCode)) {
                         return@withLock LegacyUpgradeHttpResponse(
                             ok = false,
                             errorCode = "LEGACY_UPGRADE_APPROVAL_REQUIRED",
                             message = "Receiver user must explicitly confirm 1-Click Legacy Upgrade before proceeding",
                         )
                     }
-                    syncGroupService.consumeApprovedLegacyV2ToV4Upgrade(remoteLegacyId, expectedCode)
                     inFlightLegacyPhase2.add(remoteLegacyId)
                     null
                 }
