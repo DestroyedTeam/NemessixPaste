@@ -4,6 +4,12 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.3.0] - 2026-12-09
+
+### Features
+- **syncv4**: M1B SyncGroup v4 encrypted sync, 3-in-1 Sync & Devices UX, and minimal Add Device pairing (#37)
+- **sync-core**: M1A pure-Rust SyncGroup v4 crypto/DAG/routing core and multi-arch Rust CI packaging (#35)
+
 ## [0.2.3] - 2026-12-08
 
 ### Bug Fixes

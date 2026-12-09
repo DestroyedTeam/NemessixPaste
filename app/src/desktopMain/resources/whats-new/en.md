@@ -1,3 +1,12 @@
+# [0.3.0] - 2026-12-09
+
+## NemessixPaste 0.3.0 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.3.0` since `v0.2.3`:
+
+- **Feature (syncv4):** M1B SyncGroup v4 encrypted sync, 3-in-1 Sync & Devices UX, and minimal Add Device pairing (#37)
+- **Feature (sync-core):** M1A pure-Rust SyncGroup v4 crypto/DAG/routing core and multi-arch Rust CI packaging (#35)
+
 # [0.2.3] - 2026-12-08
 
 ## NemessixPaste 0.2.3 Release Notes
