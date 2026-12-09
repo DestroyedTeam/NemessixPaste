@@ -20,7 +20,7 @@ internal enum class ManagementChildDestination(
     CHANGE_LOG(ChangeLog, "change_log", ManagementDestination.ABOUT),
     LICENSES(Licenses, "management_child_licenses", ManagementDestination.ABOUT),
     SHARE(Share, "share", ManagementDestination.ABOUT),
-    SERVER_PLAN(ServerPlan, "management_child_server_plan", ManagementDestination.PAIRING),
+    SERVER_PLAN(ServerPlan, "management_child_server_plan", ManagementDestination.DEVICES),
     ;
 
     companion object {

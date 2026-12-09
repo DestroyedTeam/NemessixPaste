@@ -39,6 +39,9 @@ interface AppConfig {
     val pastePrimaryTypeOnly: Boolean
     val useNetworkInterfaces: String
 
+    // Master sync switch
+    val enableSync: Boolean get() = true
+
     // Sync content type controls
     val enableSyncText: Boolean
     val enableSyncUrl: Boolean

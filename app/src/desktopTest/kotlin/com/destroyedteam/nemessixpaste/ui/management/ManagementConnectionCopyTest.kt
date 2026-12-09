@@ -28,17 +28,24 @@ class ManagementConnectionCopyTest {
                 .first { File(it, "app/src/desktopMain").isDirectory }
         val en = DesktopCopywriter("en")
         val zh = DesktopCopywriter("zh")
-        for (name in listOf("ManagementDevicePane", "ManagementPairingPane")) {
+        for (name in listOf(
+            "ManagementDevicePane",
+            "ManagementPairingPane",
+            "ManagementAddDeviceDialog",
+            "ManagementNetworkAdvancedDialog",
+        )) {
             val source =
                 File(root, "app/src/desktopMain/kotlin/com/destroyedteam/nemessixpaste/ui/management/$name.kt")
                     .readText()
             assertFalse(Regex("\\p{IsHan}").containsMatchIn(source), "$name must use the language catalog")
             val keys =
-                Regex("\"((?:management_|sync_status_)[a-z_]+)\"")
+                Regex("\"((?:management_|sync_status_|add_device_|network_advanced_)[a-z0-9_]+)\"")
                     .findAll(source)
                     .map { it.groupValues[1] }
                     .toSet()
-            assertTrue(keys.isNotEmpty())
+            if (name != "ManagementPairingPane") {
+                assertTrue(keys.isNotEmpty(), "$name must reference catalog keys")
+            }
             for (key in keys) {
                 for (writer in listOf(en, zh)) {
                     assertTrue(key in writer.getKeys(), "${writer.language()}: $key")

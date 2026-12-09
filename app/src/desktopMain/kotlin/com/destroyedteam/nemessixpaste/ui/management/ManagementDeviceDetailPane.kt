@@ -1,10 +1,14 @@
 package com.destroyedteam.nemessixpaste.ui.management
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -13,15 +17,20 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.destroyedteam.nemessixpaste.app.AppControl
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfo
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
+import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupStatusSnapshot
+import com.destroyedteam.nemessixpaste.syncv4.routing.ActivePeerChannel
 import com.destroyedteam.nemessixpaste.ui.Devices
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.devices.*
@@ -29,9 +38,12 @@ import com.destroyedteam.nemessixpaste.utils.getJsonUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.koin.compose.currentKoinScope
 import org.koin.compose.koinInject
+import java.util.Locale
 
 @Composable
 internal fun DeviceScope.ManagementDeviceDetailPane() {
@@ -39,7 +51,22 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
     val navigation = koinInject<NavigationManager>()
     val appControl = koinInject<AppControl>()
     val copywriter = koinInject<GlobalCopywriter>()
+    val koinScope = currentKoinScope()
+    val syncGroupService = remember(koinScope) { koinScope.getOrNull<SyncGroupService>() }
+    val emptyGroupFlow = remember { MutableStateFlow<SyncGroupStatusSnapshot?>(null) }
+    val syncGroupStatus by (syncGroupService?.status ?: emptyGroupFlow).collectAsState()
+    val scope = rememberCoroutineScope()
     val visible = LocalManagementPaneVisible.current
+    val member =
+        syncGroupStatus?.members?.firstOrNull {
+            it.deviceId == syncRuntimeInfo.deviceId ||
+                it.deviceId == syncRuntimeInfo.appInstanceId ||
+                it.legacyAppInstanceId == syncRuntimeInfo.appInstanceId
+        }
+    val activeChannel =
+        syncGroupStatus?.activeChannels?.get(member?.deviceId)
+            ?: syncGroupStatus?.activeChannels?.get(syncRuntimeInfo.deviceId)
+            ?: syncGroupStatus?.activeChannels?.get(syncRuntimeInfo.appInstanceId)
     var edit by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
     var remove by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
     var removing by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
@@ -82,6 +109,19 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
             removing = true
             // Dispatch is not success. The provider returns only when the observed device disappears.
             sync.removeSyncHandler(id)
+            if (member != null && syncGroupService != null) {
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            syncGroupService.revokeMember(member.deviceId, "user_removed")
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Sync handler removal has already been dispatched.
+                    }
+                }
+            }
         }
     }
     ManagementDeviceDetailContent(
@@ -114,6 +154,15 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
             IncompatibleSection()
             SyncControlSection()
             DeviceInfoSection()
+            val status = syncGroupStatus
+            if (status != null && (member != null || activeChannel != null)) {
+                DeviceProtocolDiagnosticsCard(
+                    status = status,
+                    member = member,
+                    channel = activeChannel,
+                    text = copywriter::getText,
+                )
+            }
         },
     )
 }
@@ -286,6 +335,92 @@ internal fun ManagementDetailHeading(
         fontSize = 12.sp,
         lineHeight = 20.sp,
     )
+}
+
+@Composable
+private fun DeviceProtocolDiagnosticsCard(
+    status: SyncGroupStatusSnapshot,
+    member: GroupMemberRecord?,
+    channel: ActivePeerChannel?,
+    text: (String) -> String,
+) {
+    val palette = LocalManagementPalette.current
+    val shape = RoundedCornerShape(palette.groupRadius)
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        ManagementDetailHeading("device.diagnostics.title", text("device_detail_diagnostics_title"))
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .testTag("device.diagnostics")
+                    .background(palette.card, shape)
+                    .border(1.dp, palette.border, shape)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            channel?.let { active ->
+                val routeValue =
+                    if (active.endpoint.isNotBlank()) {
+                        "${active.tier.name} · ${active.endpoint}"
+                    } else {
+                        active.tier.name
+                    }
+                DeviceDiagnosticLine(
+                    label = text("network_advanced_diag_route"),
+                    value = routeValue,
+                )
+                active.rttMs?.let { rtt ->
+                    val rttValue =
+                        if (rtt % 1.0 == 0.0) {
+                            "${rtt.toLong()} ms"
+                        } else {
+                            String.format(Locale.US, "%.1f ms", rtt)
+                        }
+                    DeviceDiagnosticLine(
+                        label = text("network_advanced_diag_rtt"),
+                        value = rttValue,
+                    )
+                }
+            }
+            member?.let { activeMember ->
+                DeviceDiagnosticLine(
+                    label = text("network_advanced_diag_role"),
+                    value = activeMember.role,
+                )
+            }
+            DeviceDiagnosticLine(
+                label = text("network_advanced_diag_epoch"),
+                value = "E${status.epoch} / K${status.activeKeyEpoch}",
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceDiagnosticLine(
+    label: String,
+    value: String,
+) {
+    val palette = LocalManagementPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = palette.secondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
+        Text(
+            text = value,
+            color = palette.text,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
 }
 
 @Composable

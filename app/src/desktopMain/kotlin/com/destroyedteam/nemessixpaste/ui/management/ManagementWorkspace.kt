@@ -84,8 +84,9 @@ fun ManagementWorkspace(content: @Composable () -> Unit) {
                         val title = copywriter.getText(destination.titleKey)
                         val aliases =
                             when (destination) {
-                                ManagementDestination.DEVICES -> "device devices 设备 装置"
-                                ManagementDestination.PAIRING -> "pair pairing code qr pin 配对 配对码 扫码 设备"
+                                ManagementDestination.DEVICES ->
+                                    "sync device devices pair pairing code qr pin network proxy port " +
+                                        "同步 设备 装置 配对 配对码 扫码 网络 代理 端口"
                                 else -> destination.id
                             }
                         if (terms.all { "$title $aliases".lowercase().contains(it) }) {

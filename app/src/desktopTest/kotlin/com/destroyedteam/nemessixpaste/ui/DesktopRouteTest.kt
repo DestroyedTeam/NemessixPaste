@@ -21,7 +21,7 @@ class DesktopRouteTest {
         val licenses = NavDestinationBuilder(ComposeNavigator(), Licenses::class, emptyMap()).build()
         val serverPlan = NavDestinationBuilder(ComposeNavigator(), ServerPlan::class, emptyMap()).build()
         assertEquals(About.NAME, getRootRouteName(licenses))
-        assertEquals(PairingCode.NAME, getRootRouteName(serverPlan))
+        assertEquals(Devices.NAME, getRootRouteName(serverPlan))
     }
 
     @Test
@@ -63,7 +63,13 @@ class DesktopRouteTest {
         }
         assertEquals(ManagementDestination.DEVICES, ManagementDestination.forRoute(null))
         assertEquals(ManagementDestination.DEVICES, ManagementDestination.forRoute(DeviceDetail.NAME))
-        assertEquals(ManagementDestination.PAIRING, ManagementDestination.forRoute(PairingCode.NAME))
+        assertEquals(ManagementDestination.DEVICES, ManagementDestination.forRoute(PairingCode.NAME))
+        assertEquals(ManagementDestination.DEVICES, ManagementDestination.forRoute(NetworkSettings.NAME))
+        assertEquals(
+            ManagementDestination.DEVICES,
+            ManagementDestination.forRoute("management_settings", SettingsCategory.SYNC_NETWORK.stableId),
+        )
+        assertEquals(1, ManagementDestination.entries.count { it.group == 0 })
         assertEquals(ManagementDestination.STORAGE, ManagementDestination.forRoute(Import.NAME))
         assertEquals(ManagementDestination.INTEGRATIONS, ManagementDestination.forRoute(OCR.NAME))
         assertEquals(ManagementDestination.ABOUT, ManagementDestination.forRoute(ChangeLog.NAME))

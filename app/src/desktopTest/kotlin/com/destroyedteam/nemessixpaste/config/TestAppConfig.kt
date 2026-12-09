@@ -30,6 +30,7 @@ data class TestAppConfig(
     override val enableUrlPreview: Boolean = true,
     override val pastePrimaryTypeOnly: Boolean = true,
     override val useNetworkInterfaces: String = "[]",
+    override val enableSync: Boolean = true,
     override val enableSyncText: Boolean = true,
     override val enableSyncUrl: Boolean = true,
     override val enableSyncHtml: Boolean = true,
@@ -44,6 +45,7 @@ data class TestAppConfig(
         value: Any,
     ): TestAppConfig =
         when (key) {
+            "enableSync" -> copy(enableSync = toBoolean(value))
             "enableRemoteShowPairingCode" -> copy(enableRemoteShowPairingCode = toBoolean(value))
             else -> this
         }

@@ -59,6 +59,8 @@ data class DesktopAppConfig(
     // CLI symlink; cleared after the user installs or dismisses it once.
     val showInstallCliPrompt: Boolean = true,
     val enableClipboardRelay: Boolean = false,
+    // Master sync switch
+    override val enableSync: Boolean = true,
     // Sync content type controls
     override val enableSyncText: Boolean = true,
     override val enableSyncUrl: Boolean = true,
@@ -170,6 +172,7 @@ data class DesktopAppConfig(
             proxyPort = if (key == "proxyPort") toString(value) else proxyPort,
             showGrantAccessibility = if (key == "showGrantAccessibility") toBoolean(value) else showGrantAccessibility,
             showInstallCliPrompt = if (key == "showInstallCliPrompt") toBoolean(value) else showInstallCliPrompt,
+            enableSync = if (key == "enableSync") toBoolean(value) else enableSync,
             enableSyncText = if (key == "enableSyncText") toBoolean(value) else enableSyncText,
             enableSyncUrl = if (key == "enableSyncUrl") toBoolean(value) else enableSyncUrl,
             enableSyncHtml = if (key == "enableSyncHtml") toBoolean(value) else enableSyncHtml,

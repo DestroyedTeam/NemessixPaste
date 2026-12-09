@@ -15,9 +15,9 @@ class DesktopAppControl(
 
     override fun isSyncControlEnabled(notify: Boolean): Boolean = true
 
-    override suspend fun isSendEnabled(): Boolean = true
+    override suspend fun isSendEnabled(): Boolean = configManager.getCurrentConfig().enableSync
 
-    override suspend fun isReceiveEnabled(): Boolean = true
+    override suspend fun isReceiveEnabled(): Boolean = configManager.getCurrentConfig().enableSync
 
     override suspend fun completeSendOperation() {
         // do nothing

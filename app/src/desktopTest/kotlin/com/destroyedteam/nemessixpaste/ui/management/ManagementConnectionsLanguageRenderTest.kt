@@ -117,11 +117,12 @@ class ManagementConnectionsLanguageRenderTest {
                             val title =
                                 DesktopCopywriter(
                                     language,
-                                ).getText(if (pairing) "management_pairing" else "devices")
+                                ).getText(if (pairing) "management_pairing" else "management_sync_devices")
                             await(scene) { texts(scene).contains(title) }
                             edt {
                                 val rendered = texts(scene)
-                                val primary = if (pairing) "management_pairing_ready" else "management_devices_empty"
+                                val primary =
+                                    if (pairing) "management_pairing_ready" else "management_sync_devices_empty_title"
                                 assertTrue(rendered.contains(fixture.copywriter.getText(primary)), rendered.toString())
                                 if (language == "en") {
                                     assertFalse(
@@ -158,13 +159,13 @@ class ManagementConnectionsLanguageRenderTest {
                 try {
                     for (language in listOf("en", "zh", "en")) {
                         edt { fixture.copywriter.switchLanguage(language) }
-                        val expectedWay1 = DesktopCopywriter(language).getText("pairing_v4_way1_title")
-                        await(scene) { texts(scene).contains(expectedWay1) }
+                        val expectedInviteTab = DesktopCopywriter(language).getText("add_device_tab_invite")
+                        await(scene) { texts(scene).contains(expectedInviteTab) }
                         edt {
                             val rendered = texts(scene)
                             assertTrue("482 917" in rendered, rendered.toString())
                             assertTrue(
-                                rendered.contains(fixture.copywriter.getText("pairing_v4_way2_title")),
+                                rendered.contains(fixture.copywriter.getText("add_device_tab_join")),
                                 rendered.toString(),
                             )
                             if (language == "en") {

@@ -2,7 +2,10 @@ package com.destroyedteam.nemessixpaste.ui.management
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -19,6 +22,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.app.AppControl
 import com.destroyedteam.nemessixpaste.app.AppTokenApi
@@ -33,6 +37,7 @@ import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
 import com.destroyedteam.nemessixpaste.i18n.AbstractGlobalCopywriter
 import com.destroyedteam.nemessixpaste.i18n.DesktopCopywriter
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.net.NetworkInterfaceService
 import com.destroyedteam.nemessixpaste.net.PasteBonjourService
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.presist.OneFilePersist
@@ -59,22 +64,27 @@ import com.destroyedteam.nemessixpaste.syncv4.routing.LocalRouteTier
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelState
 import com.destroyedteam.nemessixpaste.test.IntegrationTest
 import com.destroyedteam.nemessixpaste.ui.LocalMainWindowInfoState
+import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.NavigationManager
 import com.destroyedteam.nemessixpaste.ui.Route
 import com.destroyedteam.nemessixpaste.ui.ScreenProvider
 import com.destroyedteam.nemessixpaste.ui.devices.ManualDeviceTarget
 import com.destroyedteam.nemessixpaste.ui.devices.PairingV3UiController
+import com.destroyedteam.nemessixpaste.ui.devices.SyncScopeFactory
 import com.destroyedteam.nemessixpaste.ui.devices.parseManualDeviceInput
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
+import com.destroyedteam.nemessixpaste.ui.theme.ThemeExt
 import com.destroyedteam.nemessixpaste.utils.DesktopLocaleUtils
 import com.destroyedteam.nemessixpaste.utils.DeviceUtils
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import okio.Path.Companion.toOkioPath
+import org.jetbrains.skia.EncodedImageFormat
 import org.koin.compose.KoinIsolatedContext
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
+import java.io.File
 import java.nio.file.Files
 import javax.swing.SwingUtilities
 import kotlin.test.Test
@@ -102,70 +112,48 @@ class PairingV4WorkbenchRenderTest {
         for (dark in listOf(false, true)) {
             val reducedMotion = dark
             Fixture().use { fixture ->
-                // Wide layout (960x1000 >= 576dp): 2-column side-by-side workbench across all 10 locales
-                val wideScene =
-                    fixture.scene(
-                        pairing = true,
-                        width = 960,
-                        height = 1000,
-                        dark = dark,
-                        reducedMotion = reducedMotion,
-                    )
-                try {
-                    for (locale in locales) {
-                        edt { fixture.copywriter.switchLanguage(locale) }
-                        val expectedTitle = DesktopCopywriter(locale).getText("pairing_v4_way1_title")
-                        await(wideScene) { texts(wideScene).contains(expectedTitle) }
-                        edt {
-                            assertNull(findNode(wideScene, "pairing.v4.tabs"), "Wide layout must not collapse to tabs")
-                            assertNotNull(findNode(wideScene, "pairing.v4.pin"))
-                            assertNotNull(findNode(wideScene, "pairing.v4.pin-input"))
-                            assertNotNull(findNode(wideScene, "pairing.v4.join-btn"))
-                            assertNotNull(findNode(wideScene, "pairing.v4.manual-input"))
-                            assertTrue("482 917" in texts(wideScene))
-                            assertNoMissingCopyPlaceholders(wideScene, "wide/$locale/${themeTag(dark)}")
-                            assertNoClippedText(wideScene, "wide/$locale/${themeTag(dark)}")
+                // Wide (720x900) and narrow (500x900): clean 2-tab minimal Add Device modal across all 10 locales
+                for (width in listOf(720, 500)) {
+                    val scene =
+                        fixture.scene(
+                            pairing = true,
+                            width = width,
+                            height = 900,
+                            dark = dark,
+                            reducedMotion = if (width == 720) reducedMotion else !reducedMotion,
+                        )
+                    try {
+                        for (locale in locales) {
+                            edt { fixture.copywriter.switchLanguage(locale) }
+                            val expectedInviteTab = DesktopCopywriter(locale).getText("add_device_tab_invite")
+                            await(scene) { texts(scene).contains(expectedInviteTab) }
+                            edt {
+                                assertNotNull(findNode(scene, "pairing.v4.tabs"))
+                                assertNotNull(findNode(scene, "pairing.v4.tab.show"))
+                                assertNotNull(findNode(scene, "pairing.v4.tab.enter"))
+                                assertNotNull(findNode(scene, "pairing.v4.pin"))
+                                assertNotNull(findNode(scene, "pairing.v4.more-invite-toggle"))
+                                // Minimal Add Device flow must NEVER expose engineering clutter
+                                assertNull(findNode(scene, "pairing.v4.unattended"))
+                                assertNull(findNode(scene, "pairing.v4.unattended-warning"))
+                                assertTrue("482 917" in texts(scene))
+                                assertNoMissingCopyPlaceholders(scene, "invite-$width/$locale/${themeTag(dark)}")
+                                assertNoClippedText(scene, "invite-$width/$locale/${themeTag(dark)}")
+                                click(scene, "pairing.v4.tab.enter")
+                            }
+                            await(scene) { findNode(scene, "pairing.v4.pin-input") != null }
+                            edt {
+                                assertNotNull(findNode(scene, "pairing.v4.join-btn"))
+                                assertNotNull(findNode(scene, "pairing.v4.manual-toggle"))
+                                assertNoMissingCopyPlaceholders(scene, "join-$width/$locale/${themeTag(dark)}")
+                                assertNoClippedText(scene, "join-$width/$locale/${themeTag(dark)}")
+                                click(scene, "pairing.v4.tab.show")
+                            }
+                            await(scene) { findNode(scene, "pairing.v4.pin") != null }
                         }
+                    } finally {
+                        edt { scene.close() }
                     }
-                } finally {
-                    edt { wideScene.close() }
-                }
-
-                // Narrow layout (500x900 < 576dp): segmented tabs + clean switching across all 10 locales
-                val narrowScene =
-                    fixture.scene(
-                        pairing = true,
-                        width = 500,
-                        height = 900,
-                        dark = dark,
-                        reducedMotion = !reducedMotion,
-                    )
-                try {
-                    for (locale in locales) {
-                        edt { fixture.copywriter.switchLanguage(locale) }
-                        val expectedShowTab = DesktopCopywriter(locale).getText("pairing_v4_tab_show")
-                        await(narrowScene) { texts(narrowScene).contains(expectedShowTab) }
-                        edt {
-                            assertNotNull(findNode(narrowScene, "pairing.v4.tabs"))
-                            assertNotNull(findNode(narrowScene, "pairing.v4.tab.show"))
-                            assertNotNull(findNode(narrowScene, "pairing.v4.tab.enter"))
-                            assertNotNull(findNode(narrowScene, "pairing.v4.pin"))
-                            assertNoMissingCopyPlaceholders(narrowScene, "narrow-show/$locale/${themeTag(dark)}")
-                            assertNoClippedText(narrowScene, "narrow-show/$locale/${themeTag(dark)}")
-                            click(narrowScene, "pairing.v4.tab.enter")
-                        }
-                        await(narrowScene) { findNode(narrowScene, "pairing.v4.pin-input") != null }
-                        edt {
-                            assertNotNull(findNode(narrowScene, "pairing.v4.join-btn"))
-                            assertNotNull(findNode(narrowScene, "pairing.v4.manual-input"))
-                            assertNoMissingCopyPlaceholders(narrowScene, "narrow-enter/$locale/${themeTag(dark)}")
-                            assertNoClippedText(narrowScene, "narrow-enter/$locale/${themeTag(dark)}")
-                            click(narrowScene, "pairing.v4.tab.show")
-                        }
-                        await(narrowScene) { findNode(narrowScene, "pairing.v4.pin") != null }
-                    }
-                } finally {
-                    edt { narrowScene.close() }
                 }
             }
         }
@@ -185,9 +173,9 @@ class PairingV4WorkbenchRenderTest {
             try {
                 await(scene) { findNode(scene, "pairing.v4.pin") != null }
 
-                // Toggle unattended checkbox -> red-line warning banner appears
-                edt { click(scene, "pairing.v4.unattended") }
-                await(scene) { findNode(scene, "pairing.v4.unattended-warning") != null }
+                // Expand progressive-disclosure QR / invite code section on Tab 0
+                edt { click(scene, "pairing.v4.more-invite-toggle") }
+                await(scene) { findNode(scene, "pairing.v4.copy-invite") != null }
 
                 // Window locked + background grace banners
                 edt {
@@ -204,7 +192,6 @@ class PairingV4WorkbenchRenderTest {
                 }
                 edt {
                     assertNotNull(findNode(scene, "pairing.v4.unlock"))
-                    assertNotNull(findNode(scene, "pairing.v4.bypass-invite"))
                     assertNoClippedText(scene, "locked-and-grace")
                 }
 
@@ -279,7 +266,19 @@ class PairingV4WorkbenchRenderTest {
                     assertNoClippedText(scene, "merge-card")
                 }
 
-                // Paste npp4:// invite directly into the 6-digit PIN field -> auto-routes to joinPeer(inviteUri)
+                // Clear merge card, switch to Join tab, expand manual entry, and paste npp4:// invite directly into PIN
+                edt {
+                    fixture.coordinator.state.value =
+                        fixture.coordinator.state.value
+                            .copy(pendingMerge = null)
+                }
+                await(scene) { findNode(scene, "pairing.v4.tab.enter") != null }
+                edt { click(scene, "pairing.v4.tab.enter") }
+                await(scene) { findNode(scene, "pairing.v4.pin-input") != null }
+                edt {
+                    click(scene, "pairing.v4.manual-toggle")
+                }
+                await(scene) { findNode(scene, "pairing.v4.manual-input") != null }
                 edt {
                     val pinField = requireNotNull(findNode(scene, "pairing.v4.pin-input"))
                     pinField.config[SemanticsActions.SetText].action!!.invoke(
@@ -324,43 +323,38 @@ class PairingV4WorkbenchRenderTest {
                         try {
                             for (locale in locales) {
                                 edt { fixture.copywriter.switchLanguage(locale) }
-                                val expectedRename = DesktopCopywriter(locale).getText("syncgroup_rename_action")
-                                await(scene) { texts(scene).contains(expectedRename) }
+                                val expectedTitle = DesktopCopywriter(locale).getText("management_sync_devices")
+                                await(scene) { texts(scene).contains(expectedTitle) }
                                 edt {
                                     val rendered = texts(scene)
+                                    val joined = rendered.joinToString(" ")
                                     assertNotNull(findNode(scene, "management.syncgroup.header"))
+                                    assertNotNull(findNode(scene, "devices.sync-toggle"))
+                                    assertNotNull(findNode(scene, "devices.add"))
+                                    assertNotNull(findNode(scene, "devices.network-advanced"))
                                     assertNotNull(findNode(scene, "management.syncgroup.conflict-banner"))
                                     assertNotNull(findNode(scene, "management.secure-storage.corrupt-banner"))
                                     assertNotNull(findNode(scene, "management.syncgroup.upgrade.legacy-win-01"))
                                     assertNotNull(findNode(scene, "management.nearby.connect.nearby-linux-01"))
 
+                                    // Main rows must NEVER expose raw protocol jargon
+                                    assertFalse("TIER_1A" in joined, "Main list leaked TIER_1A ($locale)")
+                                    assertFalse("TIER_1B" in joined, "Main list leaked TIER_1B ($locale)")
+                                    assertFalse("activeKeyEpoch" in joined, "Main list leaked activeKeyEpoch ($locale)")
+                                    assertNull(findNode(scene, "devices.badge.role.npd_peer_01"))
+                                    assertNull(findNode(scene, "devices.badge.channel.npd_peer_01"))
+
                                     val cw = DesktopCopywriter(locale)
                                     assertTrue(
-                                        cw.getText("syncgroup_channel_lan") in rendered,
-                                        "Missing LAN badge ($locale)",
-                                    )
-                                    assertTrue(
-                                        cw.getText("syncgroup_channel_vpn") in rendered,
-                                        "Missing VPN badge ($locale)",
-                                    )
-                                    assertTrue(
-                                        cw.getText("syncgroup_role_admin") in rendered,
-                                        "Missing ADMIN badge ($locale)",
-                                    )
-                                    assertTrue(
-                                        cw.getText("syncgroup_role_member") in rendered,
-                                        "Missing MEMBER badge ($locale)",
-                                    )
-                                    assertTrue(
                                         cw.getText("syncgroup_quarantined_badge") in rendered,
-                                        "Missing Quarantined badge ($locale)",
+                                        "Missing Quarantined status ($locale)",
                                     )
                                     assertTrue(
-                                        cw.getText("syncgroup_legacy_short_badge") in rendered,
-                                        "Missing Legacy v0.2.x badge ($locale)",
+                                        cw.getText("management_sync_devices_needs_upgrade") in rendered,
+                                        "Missing upgrade status ($locale)",
                                     )
                                     assertTrue(
-                                        "739 204" in rendered.joinToString(" "),
+                                        "739 204" in joined,
                                         "Missing upgrade code ($locale)",
                                     )
 
@@ -543,6 +537,137 @@ class PairingV4WorkbenchRenderTest {
         assertNull(parseManualDeviceInput("[2001:db8::1]:99999", "13129"))
         assertNull(parseManualDeviceInput("192.168.1.10:0", "13129"))
         assertNull(parseManualDeviceInput("bad host:13129", "13129"))
+    }
+
+    @Test
+    fun unifiedConnectionsWorkspaceAndDialogsRenderCleanlyAndOptionallyCaptureUiosPngs() {
+        val captureDir =
+            (System.getenv("NEMESSIX_UIOS_CAPTURE_DIR") ?: System.getProperty("nemessix.uios.captureDir"))
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::File)
+        captureDir?.mkdirs()
+
+        // 1. Unified Sidebar (1 Connections item) + Sync & Devices main pane (Light zh, Dark zh, Light en)
+        val profiles =
+            listOf(
+                Triple("01-sync-devices-wide-light-zh.png", "zh", false),
+                Triple("02-sync-devices-wide-dark-zh.png", "zh", true),
+                Triple("03-sync-devices-wide-light-en.png", "en", false),
+            )
+        for ((filename, locale, dark) in profiles) {
+            Fixture(bindSyncGroup = true).use { fixture ->
+                // Clean normal state (no conflict/legacy/corrupt banners) so screenshot reflects everyday UX
+                fixture.syncGroupService.status.value =
+                    fixture.syncGroupService.status.value?.copy(
+                        compileStatus = "OK",
+                        conflict = null,
+                        legacyPeers = emptyList(),
+                        members =
+                            fixture.syncGroupService.status.value
+                                ?.members
+                                .orEmpty()
+                                .filter { it.state != GroupMemberRecord.STATE_QUARANTINED },
+                    )
+                edt { fixture.copywriter.switchLanguage(locale) }
+                val scene = fixture.workspaceScene(width = 1100, height = 740, dark = dark)
+                try {
+                    val expectedTitle = DesktopCopywriter(locale).getText("management_sync_devices")
+                    await(scene) { texts(scene).contains(expectedTitle) }
+                    edt {
+                        // Left sidebar Connections group must have ONLY ONE item (nav.devices)
+                        assertNotNull(findNode(scene, "nav.devices"))
+                        assertNull(findNode(scene, "nav.pairing"))
+                        assertNull(findNode(scene, "nav.sync-network"))
+                        assertNotNull(findNode(scene, "devices.sync-toggle"))
+                        assertNotNull(findNode(scene, "devices.add"))
+                        assertNotNull(findNode(scene, "devices.network-advanced"))
+                        val joined = texts(scene).joinToString(" ")
+                        assertFalse("TIER_1A" in joined)
+                        assertFalse("TIER_1B" in joined)
+                        assertFalse("activeKeyEpoch" in joined)
+                        assertNoMissingCopyPlaceholders(scene, filename)
+                        assertNoClippedText(scene, filename)
+                        if (captureDir != null) {
+                            writeScenePng(scene, File(captureDir, filename))
+                        }
+                    }
+                } finally {
+                    edt { scene.close() }
+                }
+            }
+        }
+
+        // 2. Minimal + Add Device modal: Tab 0 (Invite) light zh + Tab 1 (Join) dark zh
+        Fixture(bindSyncGroup = true).use { fixture ->
+            edt { fixture.copywriter.switchLanguage("zh") }
+            val inviteScene =
+                fixture.scene(
+                    pairing = true,
+                    width = 520,
+                    height = 560,
+                    dark = false,
+                    reducedMotion = true,
+                )
+            try {
+                await(inviteScene) { findNode(inviteScene, "pairing.v4.pin") != null }
+                edt {
+                    assertTrue("482 917" in texts(inviteScene))
+                    assertNoMissingCopyPlaceholders(inviteScene, "04-add-device-invite-light-zh.png")
+                    assertNoClippedText(inviteScene, "04-add-device-invite-light-zh.png")
+                    if (captureDir != null) {
+                        writeScenePng(inviteScene, File(captureDir, "04-add-device-invite-light-zh.png"))
+                    }
+                }
+            } finally {
+                edt { inviteScene.close() }
+            }
+
+            val joinScene = fixture.scene(pairing = true, width = 520, height = 560, dark = true, reducedMotion = true)
+            try {
+                await(joinScene) { findNode(joinScene, "pairing.v4.tab.enter") != null }
+                edt { click(joinScene, "pairing.v4.tab.enter") }
+                await(joinScene) { findNode(joinScene, "pairing.v4.pin-input") != null }
+                edt {
+                    assertNotNull(findNode(joinScene, "pairing.v4.join-btn"))
+                    assertNotNull(findNode(joinScene, "pairing.v4.manual-toggle"))
+                    assertNoMissingCopyPlaceholders(joinScene, "05-add-device-join-dark-zh.png")
+                    assertNoClippedText(joinScene, "05-add-device-join-dark-zh.png")
+                    if (captureDir != null) {
+                        writeScenePng(joinScene, File(captureDir, "05-add-device-join-dark-zh.png"))
+                    }
+                }
+            } finally {
+                edt { joinScene.close() }
+            }
+        }
+
+        // 3. Network & Advanced dialog (Network & Sync tab + Proxy & Diagnostics tab) light zh
+        Fixture(bindSyncGroup = true).use { fixture ->
+            edt { fixture.copywriter.switchLanguage("zh") }
+            val netScene = fixture.networkAdvancedScene(width = 640, height = 620, dark = false)
+            try {
+                await(netScene) { findNode(netScene, "network-advanced.tab.proxy-diagnostics") != null }
+                edt {
+                    assertNoMissingCopyPlaceholders(netScene, "06-network-advanced-net-light-zh.png")
+                    if (captureDir != null) {
+                        writeScenePng(netScene, File(captureDir, "06-network-advanced-net-light-zh.png"))
+                    }
+                    click(netScene, "network-advanced.tab.proxy-diagnostics")
+                }
+                await(netScene) { findNode(netScene, "network-advanced.diagnostics-toggle") != null }
+                edt { click(netScene, "network-advanced.diagnostics-toggle") }
+                await(netScene) { texts(netScene).any { it.contains("192.168.1.20") } }
+                edt {
+                    assertNoMissingCopyPlaceholders(netScene, "07-network-advanced-diag-light-zh.png")
+                    assertNoClippedText(netScene, "07-network-advanced-diag-light-zh.png")
+                    if (captureDir != null) {
+                        writeScenePng(netScene, File(captureDir, "07-network-advanced-diag-light-zh.png"))
+                    }
+                }
+            } finally {
+                edt { netScene.close() }
+            }
+        }
     }
 
     private class FakePairingV4Coordinator : PairingV4Coordinator {
@@ -905,8 +1030,14 @@ class PairingV4WorkbenchRenderTest {
         ): String {
             val localized = copywriter.getText(id, *args)
             if (localized.isNotEmpty()) return localized
-            // Every new v4/SyncGroup key MUST exist in all 10 locales without English fallback.
-            if (id.startsWith("pairing_v4_") || id.startsWith("syncgroup_")) {
+            // Every new v4/SyncGroup/3-in-1 key MUST exist in all 10 locales without English fallback.
+            if (id.startsWith("pairing_v4_") ||
+                id.startsWith("syncgroup_") ||
+                id.startsWith("management_sync_devices") ||
+                id.startsWith("add_device_") ||
+                id.startsWith("network_advanced_") ||
+                id == "device_detail_diagnostics_title"
+            ) {
                 return "[$id]"
             }
             // Match production DesktopGlobalCopywriter fallback for legacy management_* keys.
@@ -951,10 +1082,18 @@ class PairingV4WorkbenchRenderTest {
             koinApplication {
                 modules(
                     module {
+                        single<DesktopConfigManager> { config }
                         single<CommonConfigManager> {
                             @Suppress("UNCHECKED_CAST")
                             (config as CommonConfigManager)
                         }
+                        single<NetworkInterfaceService> {
+                            mockk(relaxed = true) {
+                                every { getSortedNetworkInterfaceInfo() } returns emptyList()
+                                every { getPreferredNetworkInterface() } returns null
+                            }
+                        }
+                        single<SyncScopeFactory> { mockk(relaxed = true) }
                         single<GlobalCopywriter> { copywriter }
                         single<NavigationManager> { mockk(relaxed = true) }
                         single<ScreenProvider> { screens }
@@ -1024,6 +1163,66 @@ class PairingV4WorkbenchRenderTest {
                 }
             }
 
+        fun workspaceScene(
+            width: Int,
+            height: Int,
+            dark: Boolean,
+        ): ImageComposeScene =
+            edt {
+                ImageComposeScene(width, height, Density(1f)) {
+                    KoinIsolatedContext(application) {
+                        MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                            ManagementTheme("macos") {
+                                CompositionLocalProvider(
+                                    LocalMainWindowInfoState provides
+                                        WindowInfo(true, WindowState(), WindowTrigger.INIT),
+                                    LocalSearchShelfReducedMotion provides true,
+                                ) {
+                                    Row(Modifier.fillMaxSize().background(LocalManagementPalette.current.window)) {
+                                        ManagementSidebar(
+                                            selected = ManagementDestination.DEVICES,
+                                            text = { copywriter.getText(it) },
+                                            onSelect = {},
+                                            modifier = Modifier.width(248.dp).fillMaxHeight(),
+                                            showSearch = false,
+                                        )
+                                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                                            ManagementDevicePane()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+        fun networkAdvancedScene(
+            width: Int,
+            height: Int,
+            dark: Boolean,
+        ): ImageComposeScene =
+            edt {
+                ImageComposeScene(width, height, Density(1f)) {
+                    KoinIsolatedContext(application) {
+                        MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                            ManagementTheme("macos") {
+                                CompositionLocalProvider(
+                                    LocalMainWindowInfoState provides
+                                        WindowInfo(true, WindowState(), WindowTrigger.INIT),
+                                    LocalThemeExtState provides ThemeExt.buildThemeExt(dark),
+                                    LocalSearchShelfReducedMotion provides true,
+                                ) {
+                                    Box(Modifier.fillMaxSize().background(LocalManagementPalette.current.card)) {
+                                        ManagementNetworkAdvancedContent()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
         override fun close() {
             application.close()
             directory.deleteRecursively()
@@ -1035,6 +1234,16 @@ class PairingV4WorkbenchRenderTest {
         private val MISSING_KEY_REGEX = Regex("\\[[a-z0-9_]+]")
 
         private fun themeTag(dark: Boolean): String = if (dark) "dark" else "light"
+
+        private fun writeScenePng(
+            scene: ImageComposeScene,
+            file: File,
+        ) {
+            val bytes = requireNotNull(scene.render().encodeToData(EncodedImageFormat.PNG)).bytes
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(file)
+        }
 
         private fun <T> edt(block: () -> T): T {
             if (SwingUtilities.isEventDispatchThread()) return block()

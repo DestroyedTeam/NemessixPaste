@@ -18,16 +18,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,10 +48,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.materialsymbols.MaterialSymbols
+import com.composables.icons.materialsymbols.rounded.Edit
+import com.composables.icons.materialsymbols.rounded.More_vert
 import com.destroyedteam.nemessixpaste.app.AppControl
+import com.destroyedteam.nemessixpaste.config.AppConfig
+import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfo
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
 import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
@@ -61,13 +77,9 @@ import com.destroyedteam.nemessixpaste.syncv4.group.LegacyBridgePeerView
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupConflictInfo
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupStatusSnapshot
-import com.destroyedteam.nemessixpaste.syncv4.routing.ActivePeerChannel
-import com.destroyedteam.nemessixpaste.syncv4.routing.LocalRouteTier
 import com.destroyedteam.nemessixpaste.ui.DeviceDetail
 import com.destroyedteam.nemessixpaste.ui.NearbyDeviceDetail
-import com.destroyedteam.nemessixpaste.ui.PairingCode
 import com.destroyedteam.nemessixpaste.ui.ScreenProvider
-import com.destroyedteam.nemessixpaste.ui.devices.AddDeviceDialog
 import com.destroyedteam.nemessixpaste.ui.devices.CurrentDeviceDialog
 import com.destroyedteam.nemessixpaste.ui.devices.rememberDeviceGroups
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize
@@ -81,13 +93,41 @@ import org.koin.compose.currentKoinScope
 import org.koin.compose.koinInject
 
 private val DEVICE_PANE_NARROW_BREAKPOINT = 576.dp
+private val SYNC_ONLINE_GREEN = Color(0xFF22C55E)
 private const val COMPILE_STATUS_CONFLICT_USER_RESOLVE = "CONFLICT_USER_RESOLVE"
 private const val LEGACY_UPGRADE_APPROVAL_REQUIRED = "LEGACY_UPGRADE_APPROVAL_REQUIRED"
 
-/** Live device data only. The management host owns the single trust-dialog presenter. */
+enum class ConnectionsModal {
+    NONE,
+    ADD_DEVICE,
+    NETWORK_ADVANCED,
+}
+
+private data class DeviceRenameTarget(
+    val id: String,
+    val currentName: String,
+)
+
+private data class DeviceRemoveTarget(
+    val id: String,
+    val displayName: String,
+    val memberDeviceId: String?,
+)
+
+private enum class DeviceStatusDotTone {
+    ONLINE,
+    WARNING,
+    MUTED,
+}
+
+/** Unified Sync & Devices workspace pane. Hosts Add Device & Network Advanced modals inline. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ManagementDevicePane(modifier: Modifier = Modifier) {
+fun ManagementDevicePane(
+    modifier: Modifier = Modifier,
+    initialModal: ConnectionsModal = ConnectionsModal.NONE,
+    onModalDismissed: (() -> Unit)? = null,
+) {
     val screens = koinInject<ScreenProvider>()
     val copywriter = koinInject<GlobalCopywriter>()
     val syncManager = koinInject<SyncManager>()
@@ -98,21 +138,28 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
     val koinScope = currentKoinScope()
     val syncGroupService = remember(koinScope) { koinScope.getOrNull<SyncGroupService>() }
     val appControl = remember(koinScope) { koinScope.getOrNull<AppControl>() }
+    val configManager = remember(koinScope) { koinScope.getOrNull<CommonConfigManager>() }
     val palette = LocalManagementPalette.current
     val groups = rememberDeviceGroups()
     val nearby by nearbyManager.nearbySyncInfos.collectAsState()
-    val searching by nearbyManager.searching.collectAsState()
     val emptyGroupFlow = remember { MutableStateFlow<SyncGroupStatusSnapshot?>(null) }
     val syncGroupStatus by (syncGroupService?.status ?: emptyGroupFlow).collectAsState()
+    val emptyConfigFlow = remember { MutableStateFlow<AppConfig?>(null) }
+    val configSnapshot by (configManager?.config ?: emptyConfigFlow).collectAsState()
+    val syncEnabled = configSnapshot?.enableSync ?: true
     val secureStorageNotice by SecureStorageStatusRegistry.notice.collectAsState()
     val scope = rememberCoroutineScope()
 
+    var activeModal by remember(initialModal) { mutableStateOf(initialModal) }
+    var addDeviceInitialTab by remember { mutableIntStateOf(0) }
+    var addDeviceTargetEndpoint by remember { mutableStateOf<String?>(null) }
     var offlineExpanded by rememberSaveable { mutableStateOf(false) }
-    var showManual by rememberSaveable { mutableStateOf(false) }
     var showCurrent by rememberSaveable { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var renamingGroup by remember { mutableStateOf(false) }
+    var renameDeviceTarget by remember { mutableStateOf<DeviceRenameTarget?>(null) }
+    var removeDeviceTarget by remember { mutableStateOf<DeviceRemoveTarget?>(null) }
     var resolvingConflict by remember { mutableStateOf(false) }
     var upgradingPeerId by remember { mutableStateOf<String?>(null) }
     var waitingUpgradePeerIds by remember { mutableStateOf(emptySet<String>()) }
@@ -120,6 +167,21 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
     var requestFailed by remember { mutableStateOf(false) }
     // Device name lookup is a platform operation; do not execute it in composition.
     var currentName by remember { mutableStateOf<String?>(null) }
+
+    fun openAddDevice(
+        tab: Int = 0,
+        targetEndpoint: String? = null,
+    ) {
+        addDeviceInitialTab = tab
+        addDeviceTargetEndpoint = targetEndpoint
+        activeModal = ConnectionsModal.ADD_DEVICE
+    }
+
+    fun dismissModal() {
+        activeModal = ConnectionsModal.NONE
+        addDeviceTargetEndpoint = null
+        onModalDismissed?.invoke()
+    }
 
     LaunchedEffect(deviceUtils) {
         try {
@@ -196,8 +258,9 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
         }
     }
 
-    if (showManual) AddDeviceDialog { showManual = false }
-    if (showCurrent) CurrentDeviceDialog { showCurrent = false }
+    if (showCurrent) {
+        CurrentDeviceDialog { showCurrent = false }
+    }
     if (showRenameDialog && syncGroupService != null) {
         SyncGroupRenameDialog(
             value = renameDraft,
@@ -227,6 +290,57 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             },
         )
     }
+    renameDeviceTarget?.let { target ->
+        DeviceNoteRenameDialog(
+            initialName = target.currentName,
+            copywriter = copywriter,
+            onDismiss = { renameDeviceTarget = null },
+            onConfirm = { trimmed ->
+                syncManager.updateNoteName(target.id, trimmed)
+                renameDeviceTarget = null
+            },
+        )
+    }
+    removeDeviceTarget?.let { target ->
+        ManagementRemoveDeviceDialog(
+            name = target.displayName,
+            onCancel = { removeDeviceTarget = null },
+            onRemove = {
+                removeDeviceTarget = null
+                syncManager.removeSyncHandler(target.id)
+                val memberDeviceId = target.memberDeviceId
+                if (memberDeviceId != null && syncGroupService != null) {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                syncGroupService.revokeMember(memberDeviceId, "user_removed")
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            requestFailed = true
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    when (activeModal) {
+        ConnectionsModal.ADD_DEVICE -> {
+            ManagementAddDeviceDialog(
+                initialTab = addDeviceInitialTab,
+                initialTargetEndpoint = addDeviceTargetEndpoint,
+                onDismiss = { dismissModal() },
+            )
+        }
+        ConnectionsModal.NETWORK_ADVANCED -> {
+            ManagementNetworkAdvancedDialog(
+                onDismiss = { dismissModal() },
+            )
+        }
+        ConnectionsModal.NONE -> Unit
+    }
 
     val runtimeDeviceIds =
         remember(groups.online, groups.offline) {
@@ -255,7 +369,9 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                 .orEmpty()
                 .filter { peer -> !peer.migratedToV4 && peer.appInstanceId !in coveredLegacyIds }
         }
-    val hasAnyPairedDevices = groups.hasDevices || extraV4Members.isNotEmpty() || extraLegacyPeers.isNotEmpty()
+    val totalSyncedDevices =
+        groups.online.size + groups.offline.size + extraV4Members.size + extraLegacyPeers.size
+    val hasAnyPairedDevices = totalSyncedDevices > 0
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val isNarrow = maxWidth < DEVICE_PANE_NARROW_BREAKPOINT
@@ -267,15 +383,24 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(AppUISize.small2X),
         ) {
             item("header") {
-                ManagementPageHeader(
-                    copywriter.getText("devices"),
-                    copywriter.getText("management_devices_description"),
-                ) {
-                    ManagementAction("devices.add", copywriter.getText("management_devices_pair"), primary = true) {
-                        screens.navigate(PairingCode)
-                    }
-                }
-                Spacer(Modifier.height(AppUISize.small2X))
+                SyncDevicesStatusHeader(
+                    syncEnabled = syncEnabled,
+                    syncToggleEnabled = configManager != null,
+                    totalSyncedDevices = totalSyncedDevices,
+                    syncGroupStatus = syncGroupStatus,
+                    isNarrow = isNarrow,
+                    copywriter = copywriter,
+                    onToggleSync = { enabled ->
+                        configManager?.updateConfig("enableSync", enabled)
+                    },
+                    onAddDevice = { openAddDevice(tab = 0) },
+                    onOpenNetworkAdvanced = { activeModal = ConnectionsModal.NETWORK_ADVANCED },
+                    onRenameGroup = {
+                        renameDraft = syncGroupStatus?.groupName.orEmpty()
+                        showRenameDialog = true
+                    },
+                )
+                Spacer(Modifier.height(AppUISize.small3X))
             }
 
             secureStorageNotice?.let { notice ->
@@ -287,25 +412,13 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                         SecureStorageNoticeCard(
                             notice = notice,
                             copywriter = copywriter,
-                            onRepair = { screens.navigate(PairingCode) },
+                            onRepair = { openAddDevice(tab = 0) },
                         )
                     }
                 }
             }
 
             syncGroupStatus?.let { status ->
-                item("syncgroup-header") {
-                    SyncGroupHeaderCard(
-                        status = status,
-                        copywriter = copywriter,
-                        compact = isNarrow,
-                        onRenameClick = {
-                            renameDraft = status.groupName
-                            showRenameDialog = true
-                        },
-                    )
-                }
-
                 if (status.compileStatus == COMPILE_STATUS_CONFLICT_USER_RESOLVE && status.conflict != null) {
                     item("syncgroup-conflict") {
                         SyncGroupConflictBanner(
@@ -367,7 +480,7 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                                         if (errMsg.contains(LEGACY_UPGRADE_APPROVAL_REQUIRED)) {
                                             waitingUpgradePeerIds = waitingUpgradePeerIds + legacyPeer.appInstanceId
                                         } else {
-                                            screens.navigate(PairingCode)
+                                            openAddDevice(tab = 0)
                                         }
                                     }
                                 } catch (error: CancellationException) {
@@ -383,107 +496,189 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                 }
             }
 
+            item("my-devices-heading") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = copywriter.getText("management_sync_devices_my_devices"),
+                        color = palette.secondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(AppUISize.small3X),
+                        verticalArrangement = Arrangement.spacedBy(AppUISize.tiny),
+                    ) {
+                        if (groups.offline.isNotEmpty()) {
+                            ManagementAction(
+                                id = "devices.offline-toggle",
+                                label =
+                                    copywriter.getText(
+                                        if (offlineExpanded) {
+                                            "management_devices_hide_offline"
+                                        } else {
+                                            "management_devices_show_offline"
+                                        },
+                                        groups.offline.size.toString(),
+                                    ),
+                            ) {
+                                offlineExpanded = !offlineExpanded
+                            }
+                        }
+                        ManagementAction(
+                            id = "devices.refresh",
+                            label = copywriter.getText("refresh"),
+                        ) {
+                            requestRefresh(discovery = true)
+                        }
+                    }
+                }
+            }
+
             item("current") {
-                ManagementCardRow(
-                    id = "devices.current",
+                CurrentDeviceRow(
                     title = currentName ?: copywriter.getText("current_device"),
-                    subtitle = "${platform.name} · ${copywriter.getText("current_device")}",
-                    trailingText = copywriter.getText("management_devices_local"),
-                    icon = "devices",
+                    platformName = formatDisplayPlatformName(platform.name),
+                    localBadge = copywriter.getText("management_devices_local"),
                     onClick = { showCurrent = true },
                 )
             }
 
-            item("paired-heading") {
-                Spacer(Modifier.height(AppUISize.large))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(copywriter.getText("management_devices_paired"), color = palette.secondary, fontSize = 13.sp)
-                    if (groups.offline.isNotEmpty()) {
-                        ManagementAction(
-                            "devices.offline-toggle",
-                            copywriter.getText(
-                                if (offlineExpanded) {
-                                    "management_devices_hide_offline"
-                                } else {
-                                    "management_devices_show_offline"
-                                },
-                                groups.offline.size.toString(),
-                            ),
-                        ) { offlineExpanded = !offlineExpanded }
-                    }
-                }
-            }
-
             if (!hasAnyPairedDevices) {
                 item("paired-empty") {
-                    ManagementCardRow(
-                        "devices.empty",
-                        copywriter.getText("management_devices_empty"),
-                        copywriter.getText("management_devices_empty_description"),
-                        icon = "devices",
+                    EmptyDevicesCard(
+                        title = copywriter.getText("management_sync_devices_empty_title"),
+                        description = copywriter.getText("management_sync_devices_empty_desc"),
+                        actionLabel = copywriter.getText("management_sync_devices_add"),
+                        onAddDevice = { openAddDevice(tab = 0) },
                     )
-                }
-                item("start-pairing") {
-                    ManagementAction(
-                        "devices.start-pairing",
-                        copywriter.getText("management_pairing_start"),
-                        primary = true,
-                    ) {
-                        screens.navigate(PairingCode)
-                    }
                 }
             }
 
             items(groups.online, key = { "paired-${it.appInstanceId}" }) { device ->
-                ManagementLiveDeviceRow(
+                LiveSyncedDeviceRow(
                     device = device,
+                    syncEnabled = syncEnabled,
                     syncGroupStatus = syncGroupStatus,
-                    onClick = { screens.navigate(DeviceDetail(device.appInstanceId)) },
+                    copywriter = copywriter,
+                    showReconnect = false,
+                    onOpenDetails = { screens.navigate(DeviceDetail(device.appInstanceId)) },
+                    onRename = { id, displayName ->
+                        renameDeviceTarget = DeviceRenameTarget(id = id, currentName = displayName)
+                    },
+                    onReconnect = null,
+                    onRemove = { id, displayName, memberDeviceId ->
+                        removeDeviceTarget =
+                            DeviceRemoveTarget(
+                                id = id,
+                                displayName = displayName,
+                                memberDeviceId = memberDeviceId,
+                            )
+                    },
                 )
             }
 
             items(extraV4Members, key = { "v4member-${it.deviceId}" }) { member ->
-                SyncGroupMemberRow(
-                    member = member,
-                    channel = syncGroupStatus?.activeChannels?.get(member.deviceId),
+                val targetId = member.legacyAppInstanceId ?: member.deviceId
+                val title = member.effectiveDisplayName()
+                val isOnline = syncGroupStatus?.activeChannels?.get(member.deviceId) != null
+                val isQuarantined = member.state == GroupMemberRecord.STATE_QUARANTINED
+                val isLegacy = member.legacyAppInstanceId != null && !member.migratedToV4
+                val (statusLabel, dotTone) =
+                    when {
+                        isQuarantined ->
+                            copywriter.getText("syncgroup_quarantined_badge") to DeviceStatusDotTone.WARNING
+                        isLegacy ->
+                            copywriter.getText("management_sync_devices_needs_upgrade") to DeviceStatusDotTone.WARNING
+                        isOnline && syncEnabled ->
+                            copywriter.getText("management_sync_devices_online") to DeviceStatusDotTone.ONLINE
+                        else ->
+                            copywriter.getText("sync_status_disconnected") to DeviceStatusDotTone.MUTED
+                    }
+                SyncedDeviceRow(
+                    rowId = "devices.v4.${member.deviceId}",
+                    menuOwnerId = member.deviceId,
+                    title = title,
+                    statusLabel = statusLabel,
+                    dotTone = dotTone,
                     copywriter = copywriter,
-                    onClick = { screens.navigate(DeviceDetail(member.legacyAppInstanceId ?: member.deviceId)) },
+                    onOpenDetails = { screens.navigate(DeviceDetail(targetId)) },
+                    onRename = {
+                        renameDeviceTarget = DeviceRenameTarget(id = targetId, currentName = title)
+                    },
+                    onReconnect = if (!isOnline) ({ requestRefresh(listOf(targetId)) }) else null,
+                    onRemove = {
+                        removeDeviceTarget =
+                            DeviceRemoveTarget(
+                                id = targetId,
+                                displayName = title,
+                                memberDeviceId = member.deviceId,
+                            )
+                    },
                 )
             }
 
             items(extraLegacyPeers, key = { "legacy-peer-${it.appInstanceId}" }) { legacyPeer ->
-                LegacyBridgePeerRow(
-                    peer = legacyPeer,
+                SyncedDeviceRow(
+                    rowId = "devices.legacy.${legacyPeer.appInstanceId}",
+                    menuOwnerId = legacyPeer.appInstanceId,
+                    title = legacyPeer.deviceName,
+                    statusLabel = copywriter.getText("management_sync_devices_needs_upgrade"),
+                    dotTone = DeviceStatusDotTone.WARNING,
                     copywriter = copywriter,
-                    onClick = { screens.navigate(DeviceDetail(legacyPeer.appInstanceId)) },
+                    onOpenDetails = { screens.navigate(DeviceDetail(legacyPeer.appInstanceId)) },
+                    onRename = {
+                        renameDeviceTarget =
+                            DeviceRenameTarget(
+                                id = legacyPeer.appInstanceId,
+                                currentName = legacyPeer.deviceName,
+                            )
+                    },
+                    onReconnect = null,
+                    onRemove = {
+                        removeDeviceTarget =
+                            DeviceRemoveTarget(
+                                id = legacyPeer.appInstanceId,
+                                displayName = legacyPeer.deviceName,
+                                memberDeviceId = null,
+                            )
+                    },
                 )
             }
 
             if (offlineExpanded) {
                 items(groups.offline, key = { "offline-${it.appInstanceId}" }) { device ->
-                    ManagementLiveDeviceRow(
+                    LiveSyncedDeviceRow(
                         device = device,
+                        syncEnabled = syncEnabled,
                         syncGroupStatus = syncGroupStatus,
-                        onClick = { screens.navigate(DeviceDetail(device.appInstanceId)) },
+                        copywriter = copywriter,
+                        showReconnect = true,
+                        onOpenDetails = { screens.navigate(DeviceDetail(device.appInstanceId)) },
+                        onRename = { id, displayName ->
+                            renameDeviceTarget = DeviceRenameTarget(id = id, currentName = displayName)
+                        },
+                        onReconnect = { requestRefresh(listOf(device.appInstanceId)) },
+                        onRemove = { id, displayName, memberDeviceId ->
+                            removeDeviceTarget =
+                                DeviceRemoveTarget(
+                                    id = id,
+                                    displayName = displayName,
+                                    memberDeviceId = memberDeviceId,
+                                )
+                        },
                     )
-                    Spacer(Modifier.height(AppUISize.small2X))
-                    ManagementAction(
-                        "devices.retry.${device.appInstanceId}",
-                        copywriter.getText("management_devices_reconnect"),
-                    ) {
-                        requestRefresh(listOf(device.appInstanceId))
-                    }
                 }
             }
 
             if (requestFailed) {
                 item("request-error") {
                     Text(
-                        copywriter.getText("management_devices_refresh_failed"),
+                        text = copywriter.getText("management_devices_refresh_failed"),
                         color = palette.danger,
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("devices.error"),
@@ -491,66 +686,27 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                 }
             }
 
-            item("nearby-heading") {
-                Spacer(Modifier.height(AppUISize.large))
-                Text(copywriter.getText("nearby_devices"), color = palette.secondary, fontSize = 13.sp)
-            }
-
-            if (searching) {
-                item("discovering") {
-                    ManagementCardRow(
-                        "devices.discovering",
-                        copywriter.getText("management_devices_discovering"),
-                        copywriter.getText("management_devices_discovering_description"),
-                        icon = "sync",
+            if (nearby.isNotEmpty()) {
+                item("nearby-heading") {
+                    Spacer(Modifier.height(AppUISize.medium))
+                    Text(
+                        text = copywriter.getText("nearby_devices"),
+                        color = palette.secondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
-            }
 
-            // A background discovery must not hide previously discovered usable rows.
-            items(nearby, key = { "nearby-${it.appInfo.appInstanceId}" }) { device ->
-                NearbyDeviceInlineRow(
-                    device = device,
-                    connecting = connectingNearbyId == device.appInfo.appInstanceId,
-                    copywriter = copywriter,
-                    onOpenDetails = { screens.navigate(NearbyDeviceDetail(device.appInfo.appInstanceId)) },
-                    onConnect = { connectNearbyInline(device) },
-                )
-            }
-
-            if (!searching && nearby.isEmpty()) {
-                item("nearby-empty") {
-                    ManagementCardRow(
-                        "devices.nearby",
-                        copywriter.getText("management_devices_nearby_empty"),
-                        copywriter.getText("management_devices_nearby_description"),
-                        icon = "sync",
+                items(nearby, key = { "nearby-${it.appInfo.appInstanceId}" }) { device ->
+                    NearbyDeviceInlineRow(
+                        device = device,
+                        connecting = connectingNearbyId == device.appInfo.appInstanceId,
+                        copywriter = copywriter,
+                        onOpenDetails = { screens.navigate(NearbyDeviceDetail(device.appInfo.appInstanceId)) },
+                        onConnect = { connectNearbyInline(device) },
                     )
                 }
-            }
-
-            item("nearby-actions") {
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(AppUISize.small3X, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(AppUISize.tiny),
-                ) {
-                    ManagementAction("devices.manual", copywriter.getText("add_device_manually")) { showManual = true }
-                    ManagementAction("devices.refresh", copywriter.getText("refresh")) {
-                        requestRefresh(discovery = true)
-                    }
-                }
-            }
-
-            item("trust-note") {
-                Spacer(Modifier.height(AppUISize.large))
-                Text(
-                    copywriter.getText("management_devices_trust_note"),
-                    color = palette.secondary,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.testTag("devices.trust-note"),
-                )
             }
         }
     }
@@ -558,74 +714,594 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SyncGroupHeaderCard(
-    status: SyncGroupStatusSnapshot,
+private fun SyncDevicesStatusHeader(
+    syncEnabled: Boolean,
+    syncToggleEnabled: Boolean,
+    totalSyncedDevices: Int,
+    syncGroupStatus: SyncGroupStatusSnapshot?,
+    isNarrow: Boolean,
     copywriter: GlobalCopywriter,
-    compact: Boolean,
-    onRenameClick: () -> Unit,
+    onToggleSync: (Boolean) -> Unit,
+    onAddDevice: () -> Unit,
+    onOpenNetworkAdvanced: () -> Unit,
+    onRenameGroup: () -> Unit,
 ) {
     val palette = LocalManagementPalette.current
-    val shape = RoundedCornerShape(palette.groupRadius)
-    val activeMemberCount = status.members.count { it.state != GroupMemberRecord.STATE_REVOKED }.coerceAtLeast(1)
-    val localRoleText =
-        if (status.localRole.equals(GroupMemberRecord.ROLE_MEMBER, ignoreCase = true)) {
-            copywriter.getText("syncgroup_role_member")
-        } else {
-            copywriter.getText("syncgroup_role_admin")
+    val statusDotColor =
+        when {
+            !syncEnabled -> palette.secondary
+            totalSyncedDevices > 0 -> if (palette.isHighContrast) palette.action else SYNC_ONLINE_GREEN
+            else -> palette.link
         }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .testTag("management.syncgroup.header")
-            .background(palette.card, shape)
-            .border(AppUISize.tiny5X, palette.border, shape)
-            .padding(if (compact) AppUISize.medium else AppUISize.large),
-        verticalArrangement = Arrangement.spacedBy(AppUISize.small3X),
-    ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(AppUISize.small2X),
-            verticalArrangement = Arrangement.spacedBy(AppUISize.tiny),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(AppUISize.tiny3X)) {
-                Text(
-                    text = copywriter.getText("syncgroup_title"),
-                    color = palette.secondary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.Medium,
+    val statusText =
+        when {
+            !syncEnabled -> copywriter.getText("management_sync_devices_status_paused")
+            totalSyncedDevices > 0 ->
+                copywriter.getText(
+                    "management_sync_devices_status_synced",
+                    (totalSyncedDevices + 1).toString(),
                 )
-                Text(
-                    text = status.groupName.ifBlank { copywriter.getText("syncgroup_title") },
-                    modifier = Modifier.testTag("management.syncgroup.name"),
-                    color = palette.text,
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            else -> copywriter.getText("management_sync_devices_status_ready")
+        }
+
+    val titleBlock: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(AppUISize.tiny)) {
+            Text(
+                text = copywriter.getText("management_sync_devices"),
+                modifier = Modifier.testTag("management.title").semantics { heading() },
+                color = palette.text,
+                fontSize = 22.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AppUISize.tiny),
+                verticalArrangement = Arrangement.spacedBy(AppUISize.tiny3X),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppUISize.tiny),
+                ) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor),
+                    )
+                    Text(
+                        text = statusText,
+                        modifier = Modifier.testTag("management.syncgroup.member-count"),
+                        color = palette.secondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                syncGroupStatus?.let { status ->
+                    Text(
+                        text = "·",
+                        color = palette.secondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                    Row(
+                        modifier =
+                            Modifier
+                                .testTag("management.syncgroup.rename")
+                                .clip(RoundedCornerShape(palette.controlRadius))
+                                .clickable(role = Role.Button, onClick = onRenameGroup)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = status.groupName.ifBlank { copywriter.getText("syncgroup_rename_action") },
+                            modifier = Modifier.testTag("management.syncgroup.name"),
+                            color = palette.link,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            imageVector = MaterialSymbols.Rounded.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = palette.secondary,
+                        )
+                    }
+                }
             }
-            ManagementAction(
-                id = "management.syncgroup.rename",
-                label = copywriter.getText("syncgroup_rename_action"),
-                onClick = onRenameClick,
-            )
         }
+    }
+
+    val controlsBlock: @Composable () -> Unit = {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(AppUISize.tiny),
+            horizontalArrangement = Arrangement.spacedBy(AppUISize.small3X),
             verticalArrangement = Arrangement.spacedBy(AppUISize.tiny),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            DeviceStatusPill(
-                tag = "management.syncgroup.member-count",
-                label = copywriter.getText("syncgroup_member_count", activeMemberCount.toString()),
-                tone = DeviceBadgeTone.NEUTRAL,
+            Switch(
+                checked = syncEnabled,
+                onCheckedChange = onToggleSync,
+                enabled = syncToggleEnabled,
+                modifier =
+                    Modifier
+                        .testTag("devices.sync-toggle")
+                        .semantics {
+                            contentDescription = copywriter.getText("management_sync_devices_master_switch")
+                        },
             )
-            DeviceStatusPill(
-                tag = "management.syncgroup.local-role",
-                label = localRoleText,
-                tone = DeviceBadgeTone.ACCENT,
+            ManagementAction(
+                id = "devices.add",
+                label = copywriter.getText("management_sync_devices_add"),
+                primary = true,
+                onClick = onAddDevice,
+            )
+            ManagementAction(
+                id = "devices.network-advanced",
+                label = copywriter.getText("management_sync_devices_network_advanced"),
+                primary = false,
+                onClick = onOpenNetworkAdvanced,
             )
         }
     }
+
+    if (isNarrow) {
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag("management.syncgroup.header"),
+            verticalArrangement = Arrangement.spacedBy(AppUISize.small2X),
+        ) {
+            titleBlock()
+            controlsBlock()
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("management.syncgroup.header"),
+            horizontalArrangement = Arrangement.spacedBy(AppUISize.medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                titleBlock()
+            }
+            controlsBlock()
+        }
+    }
+}
+
+@Composable
+private fun CurrentDeviceRow(
+    title: String,
+    platformName: String,
+    localBadge: String,
+    onClick: () -> Unit,
+) {
+    val palette = LocalManagementPalette.current
+    val shape = RoundedCornerShape(palette.groupRadius)
+    val pillShape = RoundedCornerShape(palette.controlRadius)
+    var focused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("devices.current")
+                .onFocusChanged { focused = it.hasFocus }
+                .clip(shape)
+                .background(palette.card, shape)
+                .border(
+                    if (focused) AppUISize.tiny4X else AppUISize.tiny5X,
+                    if (focused) palette.focus else palette.border,
+                    shape,
+                ).clickable(role = Role.Button, onClick = onClick)
+                .heightIn(min = 66.dp)
+                .padding(horizontal = AppUISize.large, vertical = AppUISize.small),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppUISize.medium),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(38.dp)
+                    .background(palette.sidebar, RoundedCornerShape(AppUISize.small3X)),
+            contentAlignment = Alignment.Center,
+        ) {
+            ManagementIcon("devices", Modifier.size(AppUISize.xLarge), palette.action)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(AppUISize.tiny3X),
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.testTag("devices.current.title"),
+                color = palette.text,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = platformName,
+                modifier = Modifier.testTag("devices.current.subtitle"),
+                color = palette.secondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            modifier =
+                Modifier
+                    .background(palette.sidebar, pillShape)
+                    .border(AppUISize.tiny5X, palette.border, pillShape)
+                    .padding(horizontal = AppUISize.small3X, vertical = AppUISize.tiny3X),
+        ) {
+            Text(
+                text = localBadge,
+                color = palette.secondary,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyDevicesCard(
+    title: String,
+    description: String,
+    actionLabel: String,
+    onAddDevice: () -> Unit,
+) {
+    val palette = LocalManagementPalette.current
+    val shape = RoundedCornerShape(palette.groupRadius)
+
+    Column(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag("devices.empty")
+                .background(palette.card, shape)
+                .border(AppUISize.tiny5X, palette.border, shape)
+                .padding(horizontal = AppUISize.large, vertical = AppUISize.xLarge),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(AppUISize.small3X),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(42.dp)
+                    .background(palette.sidebar, RoundedCornerShape(AppUISize.small3X)),
+            contentAlignment = Alignment.Center,
+        ) {
+            ManagementIcon("sync", Modifier.size(AppUISize.xLarge), palette.action)
+        }
+        Text(
+            text = title,
+            modifier = Modifier.testTag("devices.empty.title"),
+            color = palette.text,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = description,
+            modifier = Modifier.testTag("devices.empty.subtitle"),
+            color = palette.secondary,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(AppUISize.tiny2X))
+        ManagementAction(
+            id = "devices.start-pairing",
+            label = actionLabel,
+            primary = true,
+            onClick = onAddDevice,
+        )
+    }
+}
+
+@Composable
+private fun LiveSyncedDeviceRow(
+    device: SyncRuntimeInfo,
+    syncEnabled: Boolean,
+    syncGroupStatus: SyncGroupStatusSnapshot?,
+    copywriter: GlobalCopywriter,
+    showReconnect: Boolean,
+    onOpenDetails: () -> Unit,
+    onRename: (id: String, displayName: String) -> Unit,
+    onReconnect: (() -> Unit)?,
+    onRemove: (id: String, displayName: String, memberDeviceId: String?) -> Unit,
+) {
+    val row = managementDeviceRow(device, copywriter::getText)
+    val member =
+        syncGroupStatus?.members?.firstOrNull {
+            it.deviceId == device.deviceId ||
+                it.deviceId == device.appInstanceId ||
+                it.legacyAppInstanceId == device.appInstanceId
+        }
+    val legacyPeer =
+        syncGroupStatus?.legacyPeers?.firstOrNull {
+            it.appInstanceId == device.appInstanceId && !it.migratedToV4
+        }
+    val isQuarantined = member?.state == GroupMemberRecord.STATE_QUARANTINED
+    val isLegacyUnupgraded =
+        legacyPeer != null || (member != null && member.legacyAppInstanceId != null && !member.migratedToV4)
+
+    val (statusLabel, dotTone) =
+        when {
+            isQuarantined ->
+                copywriter.getText("syncgroup_quarantined_badge") to DeviceStatusDotTone.WARNING
+            isLegacyUnupgraded ->
+                copywriter.getText("management_sync_devices_needs_upgrade") to DeviceStatusDotTone.WARNING
+            else -> {
+                val tone =
+                    when (device.connectState) {
+                        SyncState.CONNECTED ->
+                            if (syncEnabled && (device.allowSend || device.allowReceive)) {
+                                DeviceStatusDotTone.ONLINE
+                            } else {
+                                DeviceStatusDotTone.MUTED
+                            }
+                        SyncState.CONNECTING,
+                        SyncState.UNVERIFIED,
+                        SyncState.UNMATCHED,
+                        SyncState.INCOMPATIBLE,
+                        -> DeviceStatusDotTone.WARNING
+                        else -> DeviceStatusDotTone.MUTED
+                    }
+                row.status to tone
+            }
+        }
+
+    SyncedDeviceRow(
+        rowId = "devices.paired.${row.id}",
+        menuOwnerId = row.id,
+        title = row.title,
+        statusLabel = statusLabel,
+        dotTone = dotTone,
+        copywriter = copywriter,
+        onOpenDetails = onOpenDetails,
+        onRename = { onRename(row.id, row.title) },
+        onReconnect = if (showReconnect) onReconnect else null,
+        onRemove = { onRemove(row.id, row.title, member?.deviceId) },
+    )
+}
+
+@Composable
+private fun SyncedDeviceRow(
+    rowId: String,
+    menuOwnerId: String,
+    title: String,
+    statusLabel: String,
+    dotTone: DeviceStatusDotTone,
+    copywriter: GlobalCopywriter,
+    onOpenDetails: () -> Unit,
+    onRename: () -> Unit,
+    onReconnect: (() -> Unit)?,
+    onRemove: () -> Unit,
+) {
+    val palette = LocalManagementPalette.current
+    val dark = palette.window.luminance() < 0.5f
+    val shape = RoundedCornerShape(palette.groupRadius)
+    var focused by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val dotColor =
+        when (dotTone) {
+            DeviceStatusDotTone.ONLINE -> if (palette.isHighContrast) palette.action else SYNC_ONLINE_GREEN
+            DeviceStatusDotTone.WARNING -> if (palette.isHighContrast) palette.text else amberBorderColor(dark)
+            DeviceStatusDotTone.MUTED -> palette.secondary
+        }
+    val statusTextColor =
+        if (dotTone == DeviceStatusDotTone.WARNING && !palette.isHighContrast) {
+            amberTextColor(dark)
+        } else {
+            palette.secondary
+        }
+
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(rowId)
+                .onFocusChanged { focused = it.hasFocus }
+                .clip(shape)
+                .background(palette.card, shape)
+                .border(
+                    if (focused) AppUISize.tiny4X else AppUISize.tiny5X,
+                    if (focused) palette.focus else palette.border,
+                    shape,
+                ).clickable(role = Role.Button, onClick = onOpenDetails)
+                .heightIn(min = 66.dp)
+                .padding(horizontal = AppUISize.large, vertical = AppUISize.small),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AppUISize.medium),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(38.dp)
+                    .background(palette.sidebar, RoundedCornerShape(AppUISize.small3X)),
+            contentAlignment = Alignment.Center,
+        ) {
+            ManagementIcon("devices", Modifier.size(AppUISize.xLarge), palette.action)
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(AppUISize.tiny3X),
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.testTag("$rowId.title"),
+                color = palette.text,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                )
+                Text(
+                    text = statusLabel,
+                    modifier = Modifier.testTag("$rowId.subtitle"),
+                    color = statusTextColor,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(modifier = Modifier.wrapContentSize(Alignment.TopEnd)) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(32.dp)
+                        .testTag("devices.menu.$menuOwnerId")
+                        .clip(RoundedCornerShape(palette.controlRadius))
+                        .clickable(role = Role.Button, onClick = { menuExpanded = true }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MaterialSymbols.Rounded.More_vert,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = palette.secondary,
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                modifier = Modifier.background(palette.card),
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = copywriter.getText("management_sync_devices_menu_rename"),
+                            color = palette.text,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    modifier = Modifier.testTag("devices.menu.$menuOwnerId.rename"),
+                    onClick = {
+                        menuExpanded = false
+                        onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = copywriter.getText("management_sync_devices_menu_details"),
+                            color = palette.text,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    modifier = Modifier.testTag("devices.menu.$menuOwnerId.details"),
+                    onClick = {
+                        menuExpanded = false
+                        onOpenDetails()
+                    },
+                )
+                if (onReconnect != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = copywriter.getText("management_devices_reconnect"),
+                                color = palette.text,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        modifier = Modifier.testTag("devices.menu.$menuOwnerId.reconnect"),
+                        onClick = {
+                            menuExpanded = false
+                            onReconnect()
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = copywriter.getText("management_sync_devices_menu_remove"),
+                            color = palette.danger,
+                            fontSize = 13.sp,
+                        )
+                    },
+                    modifier = Modifier.testTag("devices.menu.$menuOwnerId.remove"),
+                    onClick = {
+                        menuExpanded = false
+                        onRemove()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceNoteRenameDialog(
+    initialName: String,
+    copywriter: GlobalCopywriter,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var note by remember(initialName) { mutableStateOf(initialName) }
+    val trimmed = note.trim()
+    val palette = LocalManagementPalette.current
+
+    AlertDialog(
+        modifier = Modifier.testTag("management.device.rename-dialog"),
+        onDismissRequest = onDismiss,
+        title = { Text(copywriter.getText("input_note_name")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppUISize.small3X)) {
+                Text(
+                    text = copywriter.getText("edit_note_desc"),
+                    color = palette.secondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text(copywriter.getText("note")) },
+                    modifier = Modifier.fillMaxWidth().testTag("management.device.rename-input"),
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            ManagementAction(
+                id = "management.device.rename-confirm",
+                label = copywriter.getText("confirm"),
+                primary = true,
+                enabled = trimmed.isNotEmpty(),
+                onClick = { onConfirm(trimmed) },
+            )
+        },
+        dismissButton = {
+            ManagementAction(
+                id = "management.device.rename-cancel",
+                label = copywriter.getText("cancel"),
+                onClick = onDismiss,
+            )
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -888,219 +1564,6 @@ private fun SyncGroupRenameDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ManagementLiveDeviceRow(
-    device: SyncRuntimeInfo,
-    syncGroupStatus: SyncGroupStatusSnapshot?,
-    onClick: () -> Unit,
-) {
-    val copywriter = koinInject<GlobalCopywriter>()
-    val row = managementDeviceRow(device, copywriter::getText)
-    val member =
-        syncGroupStatus?.members?.firstOrNull {
-            it.deviceId == device.deviceId ||
-                it.deviceId == device.appInstanceId ||
-                it.legacyAppInstanceId == device.appInstanceId
-        }
-    val channel =
-        syncGroupStatus?.activeChannels?.get(member?.deviceId)
-            ?: syncGroupStatus?.activeChannels?.get(device.deviceId)
-            ?: syncGroupStatus?.activeChannels?.get(device.appInstanceId)
-    val legacyPeer =
-        syncGroupStatus?.legacyPeers?.firstOrNull {
-            it.appInstanceId == device.appInstanceId && !it.migratedToV4
-        }
-    val isLegacyUnupgraded =
-        legacyPeer != null || (member != null && member.legacyAppInstanceId != null && !member.migratedToV4)
-
-    DeviceCardWithBadges(
-        id = "devices.paired.${row.id}",
-        title = row.title,
-        subtitle = row.subtitle,
-        trailingText = "${row.status} ›",
-        badgeOwnerId = row.id,
-        channel = channel,
-        role = member?.role,
-        quarantined = member?.state == GroupMemberRecord.STATE_QUARANTINED,
-        legacyUnupgraded = isLegacyUnupgraded,
-        copywriter = copywriter,
-        onClick = onClick,
-    )
-}
-
-@Composable
-private fun SyncGroupMemberRow(
-    member: GroupMemberRecord,
-    channel: ActivePeerChannel?,
-    copywriter: GlobalCopywriter,
-    onClick: () -> Unit,
-) {
-    val statusText =
-        if (channel != null) {
-            copywriter.getText("sync_status_synced")
-        } else {
-            copywriter.getText("sync_status_disconnected")
-        }
-    val isLegacy = member.legacyAppInstanceId != null && !member.migratedToV4
-    DeviceCardWithBadges(
-        id = "devices.v4.${member.deviceId}",
-        title = member.effectiveDisplayName(),
-        subtitle = "${member.platform} · $statusText",
-        trailingText = "$statusText ›",
-        badgeOwnerId = member.deviceId,
-        channel = channel,
-        role = member.role,
-        quarantined = member.state == GroupMemberRecord.STATE_QUARANTINED,
-        legacyUnupgraded = isLegacy,
-        copywriter = copywriter,
-        onClick = onClick,
-    )
-}
-
-@Composable
-private fun LegacyBridgePeerRow(
-    peer: LegacyBridgePeerView,
-    copywriter: GlobalCopywriter,
-    onClick: () -> Unit,
-) {
-    DeviceCardWithBadges(
-        id = "devices.legacy.${peer.appInstanceId}",
-        title = peer.deviceName,
-        subtitle = "${peer.platform} · ${copywriter.getText("syncgroup_legacy_badge")}",
-        trailingText = "›",
-        badgeOwnerId = peer.appInstanceId,
-        channel = null,
-        role = null,
-        quarantined = false,
-        legacyUnupgraded = !peer.migratedToV4,
-        copywriter = copywriter,
-        onClick = onClick,
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DeviceCardWithBadges(
-    id: String,
-    title: String,
-    subtitle: String,
-    trailingText: String,
-    badgeOwnerId: String,
-    channel: ActivePeerChannel?,
-    role: String?,
-    quarantined: Boolean,
-    legacyUnupgraded: Boolean,
-    copywriter: GlobalCopywriter,
-    onClick: () -> Unit,
-) {
-    val hasBadges = channel != null || role != null || quarantined || legacyUnupgraded
-    if (!hasBadges) {
-        ManagementCardRow(
-            id = id,
-            title = title,
-            subtitle = subtitle,
-            trailingText = trailingText,
-            icon = "devices",
-            onClick = onClick,
-        )
-        return
-    }
-    val palette = LocalManagementPalette.current
-    val shape = RoundedCornerShape(palette.groupRadius)
-    var focused by remember { mutableStateOf(false) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag(id)
-            .onFocusChanged { focused = it.hasFocus }
-            .clip(shape)
-            .background(palette.card, shape)
-            .border(
-                if (focused) AppUISize.tiny4X else AppUISize.tiny5X,
-                if (focused) palette.focus else palette.border,
-                shape,
-            ).clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 76.dp)
-            .padding(horizontal = AppUISize.large, vertical = AppUISize.small),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AppUISize.medium),
-    ) {
-        Box(
-            Modifier
-                .size(38.dp)
-                .background(palette.sidebar, RoundedCornerShape(AppUISize.small3X)),
-            contentAlignment = Alignment.Center,
-        ) {
-            ManagementIcon("devices", Modifier.size(AppUISize.xLarge), palette.action)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppUISize.tiny2X)) {
-            Text(
-                text = title,
-                modifier = Modifier.testTag("$id.title"),
-                color = palette.text,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = subtitle,
-                modifier = Modifier.testTag("$id.subtitle"),
-                color = palette.secondary,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(AppUISize.tiny2X),
-                verticalArrangement = Arrangement.spacedBy(AppUISize.tiny3X),
-            ) {
-                channel?.let { ch ->
-                    channelBadgeLabel(ch.tier, copywriter)?.let { label ->
-                        DeviceStatusPill(
-                            tag = "devices.badge.channel.$badgeOwnerId",
-                            label = label,
-                            tone = DeviceBadgeTone.ACCENT,
-                        )
-                    }
-                }
-                role?.let { r ->
-                    val roleLabel =
-                        if (r.equals(GroupMemberRecord.ROLE_MEMBER, ignoreCase = true)) {
-                            copywriter.getText("syncgroup_role_member")
-                        } else {
-                            copywriter.getText("syncgroup_role_admin")
-                        }
-                    DeviceStatusPill(
-                        tag = "devices.badge.role.$badgeOwnerId",
-                        label = roleLabel,
-                        tone = DeviceBadgeTone.NEUTRAL,
-                    )
-                }
-                if (quarantined) {
-                    DeviceStatusPill(
-                        tag = "devices.badge.quarantined.$badgeOwnerId",
-                        label = copywriter.getText("syncgroup_quarantined_badge"),
-                        tone = DeviceBadgeTone.DANGER,
-                    )
-                }
-                if (legacyUnupgraded) {
-                    DeviceStatusPill(
-                        tag = "devices.badge.legacy.$badgeOwnerId",
-                        label = copywriter.getText("syncgroup_legacy_short_badge"),
-                        tone = DeviceBadgeTone.WARNING,
-                    )
-                }
-            }
-        }
-        Text(
-            text = trailingText,
-            color = palette.link,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-        )
-    }
-}
-
 @Composable
 private fun NearbyDeviceInlineRow(
     device: SyncInfo,
@@ -1125,7 +1588,7 @@ private fun NearbyDeviceInlineRow(
                 if (focused) palette.focus else palette.border,
                 shape,
             ).clickable(role = Role.Button, onClick = onOpenDetails)
-            .heightIn(min = 76.dp)
+            .heightIn(min = 66.dp)
             .padding(horizontal = AppUISize.large, vertical = AppUISize.small),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(AppUISize.small2X),
@@ -1146,6 +1609,8 @@ private fun NearbyDeviceInlineRow(
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${device.endpointInfo.platform.name} · ${copywriter.getText("nearby_devices")}",
@@ -1153,6 +1618,8 @@ private fun NearbyDeviceInlineRow(
                 color = palette.secondary,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         ManagementAction(
@@ -1164,74 +1631,6 @@ private fun NearbyDeviceInlineRow(
         )
     }
 }
-
-private enum class DeviceBadgeTone {
-    NEUTRAL,
-    ACCENT,
-    WARNING,
-    DANGER,
-}
-
-@Composable
-private fun DeviceStatusPill(
-    tag: String,
-    label: String,
-    tone: DeviceBadgeTone,
-) {
-    val palette = LocalManagementPalette.current
-    val dark = palette.window.luminance() < 0.5f
-    val shape = RoundedCornerShape(palette.controlRadius)
-    val bgColor =
-        when {
-            palette.isHighContrast -> palette.card
-            tone == DeviceBadgeTone.ACCENT -> palette.selection
-            tone == DeviceBadgeTone.WARNING -> amberBackgroundColor(dark)
-            tone == DeviceBadgeTone.DANGER -> palette.danger.copy(alpha = 0.12f)
-            else -> palette.sidebar
-        }
-    val borderColor =
-        when {
-            palette.isHighContrast -> palette.controlBoundary
-            tone == DeviceBadgeTone.ACCENT -> palette.action.copy(alpha = 0.45f)
-            tone == DeviceBadgeTone.WARNING -> amberBorderColor(dark)
-            tone == DeviceBadgeTone.DANGER -> palette.danger
-            else -> palette.border
-        }
-    val textColor =
-        when {
-            palette.isHighContrast -> palette.text
-            tone == DeviceBadgeTone.ACCENT -> palette.link
-            tone == DeviceBadgeTone.WARNING -> amberTextColor(dark)
-            tone == DeviceBadgeTone.DANGER -> palette.danger
-            else -> palette.secondary
-        }
-    Box(
-        Modifier
-            .testTag(tag)
-            .background(bgColor, shape)
-            .border(AppUISize.tiny5X, borderColor, shape)
-            .padding(horizontal = AppUISize.tiny, vertical = AppUISize.tiny4X),
-    ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
-            fontWeight = FontWeight.Medium,
-        )
-    }
-}
-
-private fun channelBadgeLabel(
-    tier: LocalRouteTier,
-    copywriter: GlobalCopywriter,
-): String? =
-    when (tier) {
-        LocalRouteTier.TIER_1A, LocalRouteTier.TIER_1B -> copywriter.getText("syncgroup_channel_lan")
-        LocalRouteTier.TIER_2 -> copywriter.getText("syncgroup_channel_vpn")
-        LocalRouteTier.TIER_3 -> copywriter.getText("syncgroup_channel_relay")
-        LocalRouteTier.EXCLUDED -> null
-    }
 
 private fun amberTextColor(dark: Boolean): Color = Color(if (dark) 0xFFFBBF24 else 0xFF92400E)
 
@@ -1274,3 +1673,13 @@ internal fun managementDeviceRow(
         status = status,
     )
 }
+
+private fun formatDisplayPlatformName(raw: String): String =
+    when (raw.trim().uppercase()) {
+        "MACOS", "DARWIN" -> "macOS"
+        "WINDOWS", "WIN32", "WIN64" -> "Windows"
+        "LINUX" -> "Linux"
+        "IOS" -> "iOS"
+        "ANDROID" -> "Android"
+        else -> raw
+    }
