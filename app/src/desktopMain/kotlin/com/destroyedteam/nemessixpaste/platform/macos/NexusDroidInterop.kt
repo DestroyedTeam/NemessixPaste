@@ -13,16 +13,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.StandardProtocolFamily
-import java.net.UnixDomainSocketAddress
-import java.nio.ByteBuffer
-import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermission
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 internal data class NexusDroidInteropPayload(
@@ -97,20 +95,30 @@ internal object NexusDroidInterop {
                 .distinct()
         val filePaths = (imagePaths + regularFilePaths).distinct()
         val filenames = filePaths.map { File(it).name }.toSet()
-        val textValues = rawText.filterNot { it.trim() in filenames }
-        val text = textValues.joinToString("\n").ifEmpty { null }
         val explicitComposite =
             items.any {
                 it.extraInfo?.containsKey(CompositeClipboardService.COMPOSITE_DOCUMENT_V1) ==
                     true
             }
+        val textValues =
+            rawText.filterNot { candidate ->
+                if (explicitComposite) return@filterNot false
+                val lines = candidate.lines().map(String::trim).filter(String::isNotEmpty)
+                lines.isNotEmpty() &&
+                    lines.all { line ->
+                        line in filenames ||
+                            line in filePaths ||
+                            runCatching { Path.of(line).toUri().toString() in filePaths }.getOrDefault(false)
+                    }
+            }
+        val text = textValues.joinToString("\n").ifEmpty { null }
         val hasImages = imagePaths.isNotEmpty()
         val hasRegularFiles = regularFilePaths.isNotEmpty()
         val kind =
             when {
                 text != null && (filePaths.isNotEmpty() || explicitComposite) -> "composite"
                 text != null -> "text"
-                hasImages -> "image"
+                hasImages && !hasRegularFiles -> "image"
                 hasRegularFiles -> "files"
                 else -> return null
             }
@@ -125,11 +133,16 @@ internal object NexusDroidInterop {
         payload: NexusDroidInteropPayload,
     ): NexusDroidInteropResult {
         val requestJson = json.encodeToString(Request.serializer(), requestFor(targetPid, payload))
+        val status =
+            com.sun.jna.ptr
+                .IntByReference(3)
         val nativeResponse =
             runCatching {
-                MacosApi.getString(MacosApi.INSTANCE.deliverNexusDroidInteropV1(socketPath.toString(), requestJson))
+                MacosApi.getString(
+                    MacosApi.INSTANCE.deliverNexusDroidInteropV1(socketPath.toString(), requestJson, status),
+                )
             }.getOrNull()
-        if (nativeResponse != null) {
+        if (status.value == 0 && nativeResponse != null) {
             val nativeStatus = statusFrom(nativeResponse)
             return if (nativeStatus.equals("delivered", ignoreCase = true)) {
                 NexusDroidInteropResult.DELIVERED
@@ -137,59 +150,39 @@ internal object NexusDroidInterop {
                 NexusDroidInteropResult.FALLBACK
             }
         }
-        val outcome = deliverRequest(socketPath, targetPid, payload)
-        if (outcome == SocketOutcome.UNAVAILABLE) {
+        if (status.value == 1) {
             return deliverViaCli(targetPid, payload)
         }
-        return if (outcome == SocketOutcome.DELIVERED) {
-            NexusDroidInteropResult.DELIVERED
-        } else {
-            NexusDroidInteropResult.FALLBACK
-        }
+        return NexusDroidInteropResult.FALLBACK
     }
 
     internal fun deliverAt(
         path: Path,
         targetPid: Long,
         payload: NexusDroidInteropPayload,
-    ): NexusDroidInteropResult =
-        when (deliverRequest(path, targetPid, payload)) {
-            SocketOutcome.DELIVERED -> NexusDroidInteropResult.DELIVERED
-            SocketOutcome.EXPLICIT_FALLBACK, SocketOutcome.UNAVAILABLE -> NexusDroidInteropResult.FALLBACK
-        }
-
-    private enum class SocketOutcome { DELIVERED, EXPLICIT_FALLBACK, UNAVAILABLE }
-
-    private fun deliverRequest(
-        path: Path,
-        targetPid: Long,
-        payload: NexusDroidInteropPayload,
-    ): SocketOutcome {
-        if (!isTrustedSocket(path)) return SocketOutcome.UNAVAILABLE
+    ): NexusDroidInteropResult {
         val request = requestFor(targetPid, payload)
-        val encoded = (json.encodeToString(Request.serializer(), request) + "\n").toByteArray(Charsets.UTF_8)
-        val connectDeadline = System.nanoTime() + CONNECT_TIMEOUT_MILLIS * 1_000_000L
-        return runCatching {
-            SocketChannel.open(StandardProtocolFamily.UNIX).use { channel ->
-                channel.configureBlocking(false)
-                val address = UnixDomainSocketAddress.of(path)
-                if (!channel.connect(address)) {
-                    while (!channel.finishConnect()) {
-                        if (System.nanoTime() >= connectDeadline) return@runCatching SocketOutcome.UNAVAILABLE
-                        Thread.sleep(5)
-                    }
-                }
-                writeFully(channel, encoded, connectDeadline)
-                channel.shutdownOutput()
-                val response = readResponse(channel, System.nanoTime() + READ_TIMEOUT_MILLIS * 1_000_000L)
-                val status = response?.let(::statusFrom)
-                if (status.equals("delivered", ignoreCase = true)) {
-                    SocketOutcome.DELIVERED
-                } else {
-                    SocketOutcome.EXPLICIT_FALLBACK
-                }
-            }
-        }.getOrDefault(SocketOutcome.UNAVAILABLE)
+        val status =
+            com.sun.jna.ptr
+                .IntByReference(3)
+        val response =
+            runCatching {
+                MacosApi.getString(
+                    MacosApi.INSTANCE.deliverNexusDroidInteropV1(
+                        path.toString(),
+                        json.encodeToString(Request.serializer(), request),
+                        status,
+                    ),
+                )
+            }.getOrNull()
+        return if (status.value == 0 &&
+            response != null &&
+            statusFrom(response).equals("delivered", ignoreCase = true)
+        ) {
+            NexusDroidInteropResult.DELIVERED
+        } else {
+            NexusDroidInteropResult.FALLBACK
+        }
     }
 
     private fun requestFor(
@@ -223,77 +216,6 @@ internal object NexusDroidInterop {
                     ?.jsonPrimitive
                     ?.content
             }.getOrNull()
-
-    private fun isTrustedSocket(path: Path): Boolean {
-        val parent = path.parent ?: return false
-        if (Files.isSymbolicLink(parent) || !Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) return false
-        val parentAttrs =
-            runCatching { Files.readAttributes(parent, "unix:uid,mode", LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                ?: return false
-        val currentUid =
-            runCatching {
-                (
-                    Files.getAttribute(
-                        Path.of(System.getProperty("user.home")),
-                        "unix:uid",
-                        LinkOption.NOFOLLOW_LINKS,
-                    ) as Number
-                ).toLong()
-            }.getOrNull()
-                ?: return false
-        val parentMode = (parentAttrs["mode"] as? Number)?.toInt() ?: 0
-        if ((parentAttrs["uid"] as? Number)?.toLong() != currentUid || (parentMode and 18) != 0) return false
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) return false
-        val socketAttrs =
-            runCatching { Files.readAttributes(path, "unix:uid,mode", LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                ?: return false
-        val socketMode = (socketAttrs["mode"] as? Number)?.toInt() ?: return false
-        if ((socketMode and 0xF000) != 0xC000 || (socketMode and 0x1FF) != 384) return false
-        val permissions =
-            runCatching { Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
-                ?: return false
-        val ownerOnly = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)
-        if (permissions != ownerOnly) return false
-        val socketUid = (socketAttrs["uid"] as? Number)?.toLong() ?: return false
-        return socketUid == currentUid
-    }
-
-    private fun writeFully(
-        channel: SocketChannel,
-        bytes: ByteArray,
-        deadline: Long,
-    ) {
-        val buffer = ByteBuffer.wrap(bytes)
-        while (buffer.hasRemaining()) {
-            if (channel.write(buffer) == 0) {
-                if (System.nanoTime() >= deadline) error("Interop v1 socket write timed out")
-                Thread.sleep(5)
-            }
-        }
-    }
-
-    private fun readResponse(
-        channel: SocketChannel,
-        deadline: Long,
-    ): String? {
-        val bytes = ByteArray(MAX_RESPONSE_BYTES)
-        var count = 0
-        val one = ByteBuffer.allocate(1)
-        while (count < bytes.size && System.nanoTime() < deadline) {
-            one.clear()
-            val read = channel.read(one)
-            if (read < 0) break
-            if (read == 0) {
-                Thread.sleep(5)
-                continue
-            }
-            one.flip()
-            val value = one.get()
-            if (value == '\n'.code.toByte()) break
-            bytes[count++] = value
-        }
-        return count.takeIf { it > 0 }?.let { bytes.copyOf(it).toString(Charsets.UTF_8) }
-    }
 
     private fun deliverViaCli(
         targetPid: Long,
@@ -355,42 +277,56 @@ internal object NexusDroidInterop {
                                 ).toInt() and
                                     18
                             ) ==
-                            0
+                            0 &&
+                            candidate.parent?.let { parent ->
+                                runCatching {
+                                    (
+                                        Files.getAttribute(parent, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Number
+                                    ).toInt() and 18
+                                }.getOrDefault(18) == 0
+                            } == true
                     }.getOrDefault(false)
                 } ?: return NexusDroidInteropResult.FALLBACK
         return runCatching {
             val process =
                 ProcessBuilder(binary.toString(), "interop-deliver", "--pid", targetPid.toString(), "--stdin-json")
-                    .redirectErrorStream(false)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
-            process.outputStream.use {
-                it.write(encoded)
-                it.flush()
-            }
-            if (!process.waitFor(5, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
-                return@runCatching NexusDroidInteropResult.FALLBACK
-            }
-            val stdout =
-                process.inputStream
-                    .bufferedReader(Charsets.UTF_8)
-                    .readText()
-                    .take(64 * 1024)
-            val status =
-                runCatching {
-                    json
-                        .parseToJsonElement(
-                            stdout,
-                        ).jsonObject["status"]
-                        ?.jsonPrimitive
-                        ?.content
-                }.getOrNull()
-            if (process.exitValue() == 0 &&
-                status.equals("delivered", ignoreCase = true)
-            ) {
-                NexusDroidInteropResult.DELIVERED
-            } else {
-                NexusDroidInteropResult.FALLBACK
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val stdoutFuture: Future<String> =
+                    executor.submit<String> {
+                        process.inputStream.use { input ->
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            var remaining = MAX_RESPONSE_BYTES
+                            while (remaining > 0) {
+                                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                remaining -= read
+                            }
+                            output.toByteArray().toString(Charsets.UTF_8)
+                        }
+                    }
+                process.outputStream.use {
+                    it.write(encoded)
+                    it.flush()
+                }
+                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    stdoutFuture.cancel(true)
+                    return@runCatching NexusDroidInteropResult.FALLBACK
+                }
+                val stdout = runCatching { stdoutFuture.get(1, TimeUnit.SECONDS) }.getOrDefault("")
+                val status = statusFrom(stdout)
+                if (process.exitValue() == 0 && status.equals("delivered", ignoreCase = true)) {
+                    NexusDroidInteropResult.DELIVERED
+                } else {
+                    NexusDroidInteropResult.FALLBACK
+                }
+            } finally {
+                executor.shutdownNow()
             }
         }.getOrDefault(NexusDroidInteropResult.FALLBACK)
     }

@@ -18,6 +18,7 @@ import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropResult
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
+import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -224,14 +225,87 @@ class MacAppWindowManager(
                     pair.first,
                     pair.second,
                 )
+            } else if (previous != null &&
+                previous.processIdentifier > 0L &&
+                previous.bundleIdentifier.startsWith("unbundled.")
+            ) {
+                MacAppUtils.mainToBackAndPasteForProcess(
+                    previous.processIdentifier,
+                    pair.first,
+                    pair.second,
+                )
             } else {
                 MacAppUtils.mainToBackAndPaste(prevAppId, pair.first, pair.second)
             }
         } else {
-            MacAppUtils.mainToBack(prevAppId)
+            val previous = prevMacAppInfo.value
+            if (previous != null &&
+                previous.processIdentifier > 0L &&
+                (
+                    MacAppUtils.isAndroidEmulatorIdentifier(previous.bundleIdentifier) ||
+                        previous.bundleIdentifier.startsWith("unbundled.")
+                )
+            ) {
+                MacAppUtils.mainToBackForProcess(previous.processIdentifier)
+            } else {
+                MacAppUtils.mainToBack(prevAppId)
+            }
         }
         hideMainWindow()
     }
+
+    internal fun createMainPasteActionWithInterop(
+        pasteData: PasteData,
+        preparePaste: suspend (PasteboardCommit) -> Boolean,
+        onInteropDelivered: suspend () -> Unit = {},
+    ): suspend () -> Unit =
+        action@{
+            val previous = prevMacAppInfo.value
+            val toPaste = previous?.processIdentifier?.let { processIdentifier -> processIdentifier > 0L } == true
+            val isEmulator =
+                previous?.let { MacAppUtils.isAndroidEmulatorIdentifier(it.bundleIdentifier) } == true
+            val isUnbundled = previous?.bundleIdentifier?.startsWith("unbundled.") == true
+            if (toPaste && isEmulator) {
+                hideMainWindow()
+                MacAppUtils.mainToBackForProcess(previous!!.processIdentifier)
+                val payload =
+                    withContext(ioDispatcher) { NexusDroidInterop.payloadFor(pasteData, userDataPathProvider) }
+                val delivered =
+                    payload?.let {
+                        withContext(ioDispatcher) {
+                            NexusDroidInterop.deliver(previous.processIdentifier, it) ==
+                                NexusDroidInteropResult.DELIVERED
+                        }
+                    } == true
+                if (delivered) {
+                    onInteropDelivered()
+                    return@action
+                }
+                if (!preparePaste(PasteboardCommit.IMMEDIATE)) return@action
+                lazyShortcutKeysListener.value.beginPasteSuppression(
+                    ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+                )
+                val ctrlV = Memory((2 * Int.SIZE_BYTES).toLong())
+                ctrlV.setInt(0, 59)
+                ctrlV.setInt(Int.SIZE_BYTES.toLong(), 9)
+                MacAppUtils.mainToBackAndPasteForProcess(previous.processIdentifier, ctrlV, 2)
+            } else {
+                val prepared = preparePaste(PasteboardCommit.IMMEDIATE)
+                if (prepared) {
+                    val pair = macPasteUtils.getPasteMemory()
+                    if (previous != null && previous.processIdentifier > 0L && isUnbundled) {
+                        MacAppUtils.mainToBackAndPasteForProcess(previous.processIdentifier, pair.first, pair.second)
+                    } else {
+                        MacAppUtils.mainToBackAndPaste(previous?.bundleIdentifier ?: "", pair.first, pair.second)
+                    }
+                } else if (previous != null && previous.processIdentifier > 0L && isUnbundled) {
+                    MacAppUtils.mainToBackForProcess(previous.processIdentifier)
+                } else {
+                    MacAppUtils.mainToBack(previous?.bundleIdentifier ?: "")
+                }
+                hideMainWindow()
+            }
+        }
 
     internal suspend fun activateSearchWindowFocusSession(generation: Long): Boolean {
         if (generation <= 0L) return false
@@ -578,7 +652,7 @@ class MacAppWindowManager(
                 size = pasteDataList.size,
                 preparePaste = preparePaste,
                 expectedSession = expectedSession,
-                interopPayloads = pasteDataList.map { NexusDroidInterop.payloadFor(it, userDataPathProvider) },
+                interopPasteData = pasteDataList,
                 onInteropDelivered = { index -> onInteropDelivered(pasteDataList[index]) },
             )
         }
@@ -596,6 +670,7 @@ class MacAppWindowManager(
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
         expectedSession: MacSearchPasteSession,
         interopPayloads: List<com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropPayload?>? = null,
+        interopPasteData: List<PasteData>? = null,
         onInteropDelivered: suspend (Int) -> Unit = {},
     ) {
         withCurrentSearchWindowFocusCancelled(expectedSession = expectedSession) { cancelledGeneration, target ->
@@ -627,61 +702,86 @@ class MacAppWindowManager(
                 ) {
                     return@withCurrentSearchWindowFocusCancelled
                 }
-                val delivered =
-                    interopPayloads != null &&
-                        interopPayloads.size == size &&
-                        interopPayloads.all { it != null } &&
-                        interopPayloads.withIndex().all { (index, payload) ->
-                            withContext(ioDispatcher) {
-                                val restored =
-                                    MacFocusRestoreStatus.restored(
-                                        MacAppUtils.restoreSearchFocusTarget(
-                                            targetToken = target.token,
-                                            generation = cancelledGeneration,
-                                            timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
-                                        ),
-                                    )
-                                if (!restored || !isExplicitSearchActionCurrent(cancelledGeneration)) {
-                                    false
-                                } else {
-                                    val result = NexusDroidInterop.deliver(target.processIdentifier, payload!!)
-                                    if (result == NexusDroidInteropResult.DELIVERED &&
-                                        isExplicitSearchActionCurrent(cancelledGeneration)
-                                    ) {
-                                        onInteropDelivered(index)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
+                var bridgeFailed = false
+                for (index in 0 until size) {
+                    if (!isExplicitSearchActionCurrent(cancelledGeneration)) break
+                    val targetReady =
+                        withContext(ioDispatcher) {
+                            if (index == 0) {
+                                MacFocusRestoreStatus.restored(
+                                    MacAppUtils.restoreSearchFocusTarget(
+                                        targetToken = target.token,
+                                        generation = cancelledGeneration,
+                                        timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                                    ),
+                                )
+                            } else {
+                                MacAppUtils.isSearchPasteTargetCurrent(
+                                    targetToken = target.token,
+                                    generation = cancelledGeneration,
+                                    timeoutMillis = SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS,
+                                )
                             }
                         }
-                if (delivered) return@withCurrentSearchWindowFocusCancelled
+                    if (!targetReady || !isExplicitSearchActionCurrent(cancelledGeneration)) break
 
-                // Socket unavailable or a bridge fallback response: write the rich native
-                // pasteboard, restore the exact PID again, then inject Android's Ctrl+V.
-                if (!preparePaste(0, pasteboardCommit)) return@withCurrentSearchWindowFocusCancelled
-                if (!isExplicitSearchActionCurrent(cancelledGeneration)) return@withCurrentSearchWindowFocusCancelled
-                val restored =
-                    withContext(ioDispatcher) {
-                        MacFocusRestoreStatus.restored(
-                            MacAppUtils.restoreSearchFocusTarget(
+                    val payload =
+                        interopPayloads?.getOrNull(index)
+                            ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
+                                withContext(
+                                    ioDispatcher,
+                                ) { NexusDroidInterop.payloadFor(pasteData, userDataPathProvider) }
+                            }
+                    if (!bridgeFailed && payload != null) {
+                        val result =
+                            withContext(ioDispatcher) { NexusDroidInterop.deliver(target.processIdentifier, payload) }
+                        if (result == NexusDroidInteropResult.DELIVERED &&
+                            isExplicitSearchActionCurrent(cancelledGeneration)
+                        ) {
+                            onInteropDelivered(index)
+                            continue
+                        }
+                        bridgeFailed = true
+                    }
+
+                    if (!preparePaste(index, pasteboardCommit) ||
+                        !isExplicitSearchActionCurrent(cancelledGeneration)
+                    ) {
+                        break
+                    }
+                    if (index > 0) delay(1000.milliseconds)
+                    if (index > 0 &&
+                        withContext(ioDispatcher) {
+                            MacAppUtils.isSearchPasteTargetCurrent(
                                 targetToken = target.token,
                                 generation = cancelledGeneration,
-                                timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
-                            ),
-                        )
+                                timeoutMillis = SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS,
+                            )
+                        }.not()
+                    ) {
+                        break
                     }
-                if (!restored || !isExplicitSearchActionCurrent(cancelledGeneration)) {
-                    return@withCurrentSearchWindowFocusCancelled
-                }
-                runDirectedSearchPaste(cancelledGeneration) { request ->
-                    MacAppUtils.searchToBackAndControlVPaste(
-                        targetToken = target.token,
-                        generation = cancelledGeneration,
-                        request = request,
-                        timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
-                    )
+                    val pasted =
+                        if (index == 0) {
+                            runDirectedSearchPaste(cancelledGeneration) { request ->
+                                MacAppUtils.searchToBackAndControlVPaste(
+                                    targetToken = target.token,
+                                    generation = cancelledGeneration,
+                                    request = request,
+                                    timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
+                                )
+                            }
+                        } else {
+                            runDirectedSearchPaste(cancelledGeneration) { request ->
+                                MacAppUtils.simulateControlVPasteForGeneration(
+                                    targetToken = target.token,
+                                    generation = cancelledGeneration,
+                                    request = request,
+                                    timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
+                                )
+                            }
+                        }
+                    if (!pasted) break
                 }
                 return@withCurrentSearchWindowFocusCancelled
             }

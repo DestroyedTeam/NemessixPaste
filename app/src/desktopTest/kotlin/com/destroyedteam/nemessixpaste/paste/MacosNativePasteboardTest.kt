@@ -182,6 +182,31 @@ class MacosNativePasteboardTest {
     }
 
     @Test
+    fun `origin marker helper stamps both types without replacing text`() {
+        try {
+            systemClipboard.setContents(StringSelection("marker-preserved"), null)
+            val before =
+                MacosApi.INSTANCE.getPasteboardChangeCount(
+                    -1,
+                    IntByReference(),
+                    IntByReference(),
+                    IntByReference(),
+                    IntByReference(),
+                )
+            assertEquals(1, MacosApi.INSTANCE.markPasteboardOriginMarkers(before))
+            val contents = systemClipboard.getContents(null)
+            assertNotNull(contents)
+            assertEquals("marker-preserved", contents.getTransferData(DataFlavor.stringFlavor))
+            val remote = IntByReference()
+            val nemessix = IntByReference()
+            MacosApi.INSTANCE.getPasteboardChangeCount(before - 1, remote, nemessix)
+            assertTrue(nemessix.value != 0)
+        } finally {
+            cleanupClipboard()
+        }
+    }
+
+    @Test
     fun `data provider is NOT called during write - only on read`() {
         val tempFile = File.createTempFile("native-pb-lazy", ".txt")
         try {

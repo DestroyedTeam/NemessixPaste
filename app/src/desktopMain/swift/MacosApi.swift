@@ -46,9 +46,14 @@ private func withUnixSocketAddress<T>(_ path: String, _ body: (UnsafePointer<soc
     }
 }
 
-private func waitForNexusSocket(_ fd: Int32, events: Int16, timeoutMillis: Int32) -> Bool {
+private func waitForNexusSocket(_ fd: Int32, events: Int16, timeoutMillis: Int32) -> Int16? {
     var descriptor = pollfd(fd: fd, events: events, revents: 0)
-    return poll(&descriptor, 1, timeoutMillis) > 0 && (descriptor.revents & events) != 0
+    while true {
+        let result = poll(&descriptor, 1, timeoutMillis)
+        if result > 0 { return descriptor.revents }
+        if result == 0 { return nil }
+        if errno != EINTR { return nil }
+    }
 }
 
 /// Native, fail-closed UDS transport used by the production macOS client. The JVM test seam keeps
@@ -56,41 +61,73 @@ private func waitForNexusSocket(_ fd: Int32, events: Int16, timeoutMillis: Int32
 @_cdecl("deliverNexusDroidInteropV1")
 public func deliverNexusDroidInteropV1(
     socketPath: UnsafePointer<CChar>,
-    requestJson: UnsafePointer<CChar>
+    requestJson: UnsafePointer<CChar>,
+    statusOut: UnsafeMutablePointer<Int32>
 ) -> UnsafePointer<CChar>? {
+    statusOut.pointee = 3
     let path = String(cString: socketPath)
-    guard trustedNexusInteropSocket(path) else { return nil }
+    guard trustedNexusInteropSocket(path) else {
+        var socket = stat()
+        statusOut.pointee = lstat(path, &socket) != 0 && errno == ENOENT ? 1 : 2
+        return nil
+    }
     let request = Array(String(cString: requestJson).utf8) + [10]
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return nil }
     defer { close(fd) }
+    var noSigPipe: Int32 = 1
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return nil }
 
     let flags = fcntl(fd, F_GETFL, 0)
     guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return nil }
+    var connectError: Int32 = 0
     let connected: Bool? = withUnixSocketAddress(path) { address, length in
         let result = connect(fd, address, length)
         if result == 0 { return true }
-        guard errno == EINPROGRESS, waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500) else { return false }
+        let initialError = errno
+        guard initialError == EINPROGRESS,
+              let revents = waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500),
+              (revents & (Int16(POLLOUT) | Int16(POLLERR) | Int16(POLLHUP))) != 0 else {
+            connectError = ETIMEDOUT
+            return false
+        }
         var errorCode: Int32 = 0
         var errorLength = socklen_t(MemoryLayout<Int32>.size)
-        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &errorCode, &errorLength) == 0 else { return false }
-        return errorCode == 0
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &errorCode, &errorLength) == 0 else {
+            connectError = errno
+            return false
+        }
+        if errorCode != 0 {
+            connectError = errorCode
+            return false
+        }
+        return true
     }
-    guard connected == true else { return nil }
+    guard connected == true else {
+        statusOut.pointee = (connectError == ENOENT || connectError == ECONNREFUSED) ? 1 : 3
+        return nil
+    }
 
     var peerUid: uid_t = 0
     var peerGid: gid_t = 0
-    guard getpeereid(fd, &peerUid, &peerGid) == 0, peerUid == geteuid() else { return nil }
+    guard getpeereid(fd, &peerUid, &peerGid) == 0, peerUid == geteuid() else {
+        statusOut.pointee = 2
+        return nil
+    }
 
     var offset = 0
+    let writeDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
     while offset < request.count {
         let sent: Int = request.withUnsafeBytes { raw in
             send(fd, raw.baseAddress!.advanced(by: offset), request.count - offset, 0)
         }
         if sent > 0 {
             offset += sent
+        } else if sent < 0 && errno == EINTR {
+            continue
         } else if sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-            guard waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500) else { return nil }
+            guard DispatchTime.now().uptimeNanoseconds < writeDeadline,
+                  waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 50) != nil else { return nil }
         } else {
             return nil
         }
@@ -101,18 +138,31 @@ public func deliverNexusDroidInteropV1(
     let deadline = DispatchTime.now().uptimeNanoseconds + 8_000_000_000
     var buffer = [UInt8](repeating: 0, count: 4096)
     while response.count < nexusInteropMaxResponseBytes && DispatchTime.now().uptimeNanoseconds < deadline {
-        guard waitForNexusSocket(fd, events: Int16(POLLIN), timeoutMillis: 250) else { continue }
-        let count = recv(fd, &buffer, buffer.count, 0)
+        guard let revents = waitForNexusSocket(
+            fd,
+            events: Int16(POLLIN) | Int16(POLLHUP) | Int16(POLLERR),
+            timeoutMillis: 250
+        ) else { continue }
+        let count = recv(fd, &buffer, min(buffer.count, nexusInteropMaxResponseBytes - response.count), 0)
         if count > 0 {
             response.append(contentsOf: buffer[0..<count])
-            if buffer[0..<count].contains(10) { break }
+            if let newline = response.firstIndex(of: 10) {
+                response = response.prefix(upTo: newline)
+                break
+            }
+            if (revents & (Int16(POLLHUP) | Int16(POLLERR))) != 0 { break }
         } else if count == 0 {
             break
+        } else if (revents & (Int16(POLLHUP) | Int16(POLLERR))) != 0 {
+            break
+        } else if errno == EINTR {
+            continue
         } else if errno != EAGAIN && errno != EWOULDBLOCK {
             return nil
         }
     }
     guard !response.isEmpty else { return nil }
+    statusOut.pointee = 0
     response.append(0)
     return response.withUnsafeBytes { raw in
         UnsafePointer<CChar>(strdup(raw.baseAddress!.assumingMemoryBound(to: CChar.self)))
@@ -314,11 +364,11 @@ public func markPasteboardOriginMarkers(expectedChangeCount: Int32) -> Int32 {
     let pasteboard = NSPasteboard.general
     let expected = expectedChangeCount < 0 ? pasteboard.changeCount : Int(expectedChangeCount)
     guard pasteboard.changeCount == expected else { return 0 }
-    guard let items = pasteboard.pasteboardItems else { return 0 }
-    for item in items {
-        guard item.setData(Data(), forType: nemessixPasteOriginType),
-              item.setData(Data(), forType: nexusPasteOriginType) else { return 0 }
-    }
+    guard !(pasteboard.pasteboardItems?.isEmpty ?? true),
+          pasteboard.changeCount == expected,
+          pasteboard.addTypes([nemessixPasteOriginType, nexusPasteOriginType], owner: nil) != 0,
+          pasteboard.setData(Data(), forType: nemessixPasteOriginType),
+          pasteboard.setData(Data(), forType: nexusPasteOriginType) else { return 0 }
     return pasteboard.changeCount == expected ? 1 : 0
 }
 
@@ -571,8 +621,10 @@ public func mainToBackAndPasteForProcess(
 ) {
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     DispatchQueue.main.async {
-        _ = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier))
+        guard let targetPid = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier)),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else { return }
             keyCodes.withUnsafeBufferPointer { buffer in
                 guard let baseAddress = buffer.baseAddress else { return }
                 simulatePasteCommand(keyCodesPointer: baseAddress, count: buffer.count)

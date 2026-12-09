@@ -44,9 +44,6 @@ abstract class AbstractPasteboardService :
 
     abstract val sourceExclusionService: DesktopSourceExclusionService
 
-    @Volatile
-    protected var currentWriteLocalOnly: Boolean = false
-
     override val remotePasteboardChannel: Channel<suspend () -> Result<Unit?>> = Channel(Channel.CONFLATED)
 
     override val serviceScope = namedScope(ioDispatcher, "AbstractPasteboardService")
@@ -98,12 +95,7 @@ abstract class AbstractPasteboardService :
                     lastPublishedTransferable = it
                     owner = true
                     try {
-                        currentWriteLocalOnly = localOnly
-                        try {
-                            writePasteboard(pasteItem, it)
-                        } finally {
-                            currentWriteLocalOnly = false
-                        }
+                        writePasteboard(pasteItem, it, localOnly)
                     } catch (error: Throwable) {
                         if (ownerTransferable === it) {
                             ownerTransferable = previousOwner
@@ -173,12 +165,7 @@ abstract class AbstractPasteboardService :
                     0L
                 }
             try {
-                currentWriteLocalOnly = localOnly
-                try {
-                    writePasteboard(pasteData, produced)
-                } finally {
-                    currentWriteLocalOnly = false
-                }
+                writePasteboard(pasteData, produced, localOnly)
             } catch (error: Throwable) {
                 pasteReleaseService.removeLocalOnlySelfWrite(selfWriteToken)
                 if (ownerTransferable === produced || ownerTransferable === lastPublishedTransferable) {
@@ -236,6 +223,22 @@ abstract class AbstractPasteboardService :
         transferable: DesktopWriteTransferable,
     ) {
         systemClipboard.setContents(transferable, this)
+    }
+
+    protected open fun writePasteboard(
+        pasteItem: PasteItem,
+        transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
+    ) {
+        writePasteboard(pasteItem, transferable)
+    }
+
+    protected open fun writePasteboard(
+        pasteData: PasteData,
+        transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
+    ) {
+        writePasteboard(pasteData, transferable)
     }
 
     override suspend fun tryWriteRemotePasteboard(pasteData: PasteData): Result<Unit?> =

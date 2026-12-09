@@ -544,12 +544,11 @@ internal fun createMacShelfPasteDecisionController(
                 session: MacSearchPasteSession,
             ) = manager.ownsSearchPasteDecision(requestId, session)
 
-            override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit =
-                manager.createSearchPasteAction(1) { _, commit ->
-                    val plain = payload()
-                    if (plain == null) {
-                        false
-                    } else {
+            override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit {
+                val plain = payload()?.asPlainTextPaste() ?: return suspend { }
+                return manager.createSearchPasteActionWithInterop(
+                    plain,
+                    preparePaste = { _, commit ->
                         pasteboard
                             .tryWritePasteboard(
                                 pasteData = plain,
@@ -558,8 +557,10 @@ internal fun createMacShelfPasteDecisionController(
                                 updateCreateTime = true,
                                 commit = commit,
                             ).getOrNull() != null
-                    }
-                }
+                    },
+                    onInteropDelivered = { pasteboard.updatePasteRecency(plain) },
+                )
+            }
         }
     return MacShelfPasteDecisionController("macos", host, receiverProvider)
 }

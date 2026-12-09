@@ -160,7 +160,7 @@ class MacosPasteboardService(
                                                     changeCount,
                                                 )
                                             val targetAppInstanceIds =
-                                                if (remote.value != 0 && droidOrigin == null) {
+                                                if (remote.value != 0) {
                                                     syncManager
                                                         .getSyncHandlers()
                                                         .filterValues { handler ->
@@ -218,7 +218,9 @@ class MacosPasteboardService(
         return try {
             if (size.value <= 0 || size.value > 4096) return null
             val json = pointer.getByteArray(0, size.value).toString(StandardCharsets.UTF_8)
-            val wire = nexusDroidOriginJson.decodeFromString<NexusDroidOriginWire>(json)
+            val wire =
+                runCatching { nexusDroidOriginJson.decodeFromString<NexusDroidOriginWire>(json) }.getOrNull()
+                    ?: return null
             val avdName = sanitizeAvdName(wire.avdName) ?: return null
             NexusDroidOrigin(avdName = avdName, kind = wire.kind)
         } finally {
@@ -229,30 +231,43 @@ class MacosPasteboardService(
     override fun writePasteboard(
         pasteItem: com.destroyedteam.nemessixpaste.paste.item.PasteItem,
         transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
     ) {
-        super.writePasteboard(pasteItem, transferable)
-        if (currentWriteLocalOnly) markCurrentPasteboardOrigin()
+        val preWriteChangeCount = currentPasteboardChangeCount()
+        super.writePasteboard(pasteItem, transferable, localOnly)
+        val postWriteChangeCount = currentPasteboardChangeCount()
+        if (localOnly &&
+            postWriteChangeCount != preWriteChangeCount &&
+            MacosApi.INSTANCE.markPasteboardOriginMarkers(postWriteChangeCount) == 0
+        ) {
+            logger.warn { "Failed to stamp pasteboard origin markers" }
+        }
     }
 
     override fun writePasteboard(
         pasteData: PasteData,
         transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
     ) {
-        super.writePasteboard(pasteData, transferable)
-        if (currentWriteLocalOnly) markCurrentPasteboardOrigin()
+        val preWriteChangeCount = currentPasteboardChangeCount()
+        super.writePasteboard(pasteData, transferable, localOnly)
+        val postWriteChangeCount = currentPasteboardChangeCount()
+        if (localOnly &&
+            postWriteChangeCount != preWriteChangeCount &&
+            MacosApi.INSTANCE.markPasteboardOriginMarkers(postWriteChangeCount) == 0
+        ) {
+            logger.warn { "Failed to stamp pasteboard origin markers" }
+        }
     }
 
-    private fun markCurrentPasteboardOrigin() {
-        val expected =
-            MacosApi.INSTANCE.getPasteboardChangeCount(
-                -1,
-                IntByReference(),
-                IntByReference(),
-                IntByReference(),
-                IntByReference(),
-            )
-        MacosApi.INSTANCE.markPasteboardOriginMarkers(expected)
-    }
+    private fun currentPasteboardChangeCount(): Int =
+        MacosApi.INSTANCE.getPasteboardChangeCount(
+            -1,
+            IntByReference(),
+            IntByReference(),
+            IntByReference(),
+            IntByReference(),
+        )
 
     override suspend fun shutdown() {
         stop()

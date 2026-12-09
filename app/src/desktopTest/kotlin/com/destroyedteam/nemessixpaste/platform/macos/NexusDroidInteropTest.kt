@@ -1,11 +1,26 @@
 package com.destroyedteam.nemessixpaste.platform.macos
 
+import com.destroyedteam.nemessixpaste.paste.PasteCollection
+import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.PasteState
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createFilesPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createImagesPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.PasteItem
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
+import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
+import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
+import com.sun.jna.ptr.IntByReference
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
+import java.io.File
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.ByteBuffer
@@ -16,9 +31,12 @@ import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
+import kotlin.system.measureTimeMillis
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @EnabledOnOs(OS.MAC)
@@ -82,11 +100,144 @@ class NexusDroidInteropTest {
     }
 
     @Test
+    fun `native pollhup without newline completes promptly and trims trailing bytes`() {
+        val elapsed =
+            measureTimeMillis {
+                withMockSocket(response = "{\"status\":\"delivered\"}") { socketPath, _ ->
+                    assertEquals(
+                        NexusDroidInteropResult.DELIVERED,
+                        NexusDroidInterop.deliverAt(
+                            socketPath,
+                            7L,
+                            NexusDroidInteropPayload("text", "hup", emptyList()),
+                        ),
+                    )
+                }
+            }
+        assertTrue(elapsed < 500, "POLLHUP response took ${elapsed}ms")
+
+        withMockSocket(response = "{\"status\":\"delivered\"}\nextra garbage") { socketPath, _ ->
+            assertEquals(
+                NexusDroidInteropResult.DELIVERED,
+                NexusDroidInterop.deliverAt(
+                    socketPath,
+                    7L,
+                    NexusDroidInteropPayload("text", "trim", emptyList()),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `permissive and symlink sockets are security rejected before connect`() {
+        withMockSocket { socketPath, received ->
+            Files.setPosixFilePermissions(
+                socketPath,
+                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.GROUP_READ),
+            )
+            val status = IntByReference()
+            assertNull(MacosApi.INSTANCE.deliverNexusDroidInteropV1(socketPath.toString(), "{}", status))
+            assertEquals(2, status.value)
+            assertFalse(received.isDone)
+        }
+
+        withMockSocket { socketPath, received ->
+            val link = socketPath.resolveSibling("interop-link.sock")
+            Files.createSymbolicLink(link, socketPath)
+            try {
+                val status = IntByReference()
+                assertNull(MacosApi.INSTANCE.deliverNexusDroidInteropV1(link.toString(), "{}", status))
+                assertEquals(2, status.value)
+                assertFalse(received.isDone)
+            } finally {
+                Files.deleteIfExists(link)
+            }
+        }
+    }
+
+    @Test
+    fun `payload classification deduplicates finder echoes and preserves composite kinds`() {
+        val root = createTempDirectory("nexus-droid-payload").toFile()
+        val image = root.resolve("photo.png").apply { writeBytes(byteArrayOf(1)) }
+        val apk = root.resolve("app.apk").apply { writeBytes(byteArrayOf(2)) }
+        val pdf = root.resolve("report.pdf").apply { writeBytes(byteArrayOf(3)) }
+        val provider = mockk<UserDataPathProvider>(relaxed = true)
+        every { provider.resolve(any(), any(), any(), any()) } answers {
+            firstArg<okio.Path>().resolve(secondArg<String>())
+        }
+
+        fun data(vararg items: PasteItem) =
+            PasteData(
+                id = 42L,
+                appInstanceId = "interop-test",
+                pasteAppearItem = items.firstOrNull(),
+                pasteCollection = PasteCollection(items.drop(1)),
+                pasteType = 0,
+                size = 1L,
+                hash = "hash",
+                pasteState = PasteState.LOADED,
+            )
+
+        fun files(vararg file: File) =
+            createFilesPasteItem(
+                basePath = root.absolutePath,
+                relativePathList = file.map { it.name },
+                fileInfoTreeMap = file.associate { it.name to SingleFileInfoTree(1L, it.name) },
+            )
+
+        fun images(vararg file: File) =
+            createImagesPasteItem(
+                basePath = root.absolutePath,
+                relativePathList = file.map { it.name },
+                fileInfoTreeMap = file.associate { it.name to SingleFileInfoTree(1L, it.name) },
+            )
+        try {
+            val url = "https://example.invalid/a"
+            assertEquals(
+                url,
+                NexusDroidInterop
+                    .payloadFor(
+                        data(createTextPasteItem(text = url), createUrlPasteItem(url = url)),
+                        provider,
+                    )?.text,
+            )
+            assertEquals(
+                "files",
+                NexusDroidInterop
+                    .payloadFor(
+                        data(createTextPasteItem(text = "app.apk\nreport.pdf"), files(apk, pdf)),
+                        provider,
+                    )?.kind,
+            )
+            assertEquals("files", NexusDroidInterop.payloadFor(data(images(image), files(apk)), provider)?.kind)
+            assertEquals(
+                "composite",
+                NexusDroidInterop
+                    .payloadFor(
+                        data(createTextPasteItem(text = "caption"), images(image)),
+                        provider,
+                    )?.kind,
+            )
+            assertEquals(null, NexusDroidInterop.payloadFor(data(files(root.resolve("missing.pdf"))), provider))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `unbundled emulator identities classify as android emulator`() {
         assertTrue(MacAppUtils.isAndroidEmulatorIdentifier("unbundled.qemu-system-aarch64"))
         assertTrue(MacAppUtils.isAndroidEmulatorIdentifier("unbundled.qemu-system-x86_64"))
         assertTrue(MacAppUtils.isAndroidEmulatorIdentifier("com.android.emulator"))
         assertTrue(MacAppUtils.isAndroidEmulatorIdentifier("unbundled.emulator"))
+        assertTrue(MacAppUtils.isAndroidEmulatorIdentifier("qemu-system-aarch64"))
+        assertFalse(MacAppUtils.isAndroidEmulatorIdentifier("com.apple.Safari"))
+        assertFalse(MacAppUtils.isAndroidEmulatorIdentifier("unbundled.python3"))
+        assertTrue(MacFocusRestoreStatus.restored(1))
+        assertTrue(MacFocusRestoreStatus.restored(2))
+        assertFalse(MacFocusRestoreStatus.restored(0))
+        assertFalse(MacFocusRestoreStatus.restored(3))
+        assertFalse(MacFocusRestoreStatus.restored(4))
     }
 
     private fun withMockSocket(

@@ -32,6 +32,7 @@ interface MacosApi : Library {
     fun deliverNexusDroidInteropV1(
         socketPath: String,
         requestJson: String,
+        statusOut: IntByReference,
     ): Pointer?
 
     fun writeFilesToPasteboard(
