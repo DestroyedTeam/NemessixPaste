@@ -16,6 +16,11 @@ interface NemessixCoreApi : Library {
 
     fun nemessix_core_free_string(ptr: Pointer?)
 
+    fun nemessix_core_c_str_len_bounded(
+        ptr: Pointer?,
+        maxBytes: Long,
+    ): Long
+
     fun nemessix_core_version(): Pointer?
 
     fun nemessix_core_tokenize_big_bang(reqJson: String): Pointer?

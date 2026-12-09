@@ -1,8 +1,6 @@
 package com.destroyedteam.nemessixpaste.core.nativecore
 
 import com.destroyedteam.nemessixpaste.syncv4.crypto.SyncV4CryptoGateway
-import com.sun.jna.NativeLibrary
-import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -26,15 +24,6 @@ class DesktopSyncV4CryptoGateway(
         const val MAX_FFI_RESPONSE_BYTES = 16 * 1024 * 1024
     }
 
-    private fun NemessixCoreApi.nemessix_core_c_str_len_bounded(
-        ptr: Pointer?,
-        maxBytes: NativeLong,
-    ): NativeLong =
-        NativeLibrary
-            .getInstance("nemessix_core")
-            .getFunction("nemessix_core_c_str_len_bounded")
-            .invoke(NativeLong::class.java, arrayOf<Any?>(ptr, maxBytes)) as NativeLong
-
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -52,7 +41,7 @@ class DesktopSyncV4CryptoGateway(
     ): String {
         if (ptr == null) error("nemessix_core FFI returned null pointer")
         return try {
-            val len = api.nemessix_core_c_str_len_bounded(ptr, NativeLong(MAX_FFI_RESPONSE_BYTES.toLong())).toLong()
+            val len = api.nemessix_core_c_str_len_bounded(ptr, MAX_FFI_RESPONSE_BYTES.toLong())
             if (len < 0 || len > MAX_FFI_RESPONSE_BYTES) {
                 throw IllegalStateException(
                     "Native FFI response exceeded bounded C-string limit ($MAX_FFI_RESPONSE_BYTES bytes)",

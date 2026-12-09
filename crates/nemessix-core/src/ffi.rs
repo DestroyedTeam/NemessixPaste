@@ -189,15 +189,15 @@ pub unsafe extern "C" fn nemessix_core_free_string(ptr: *mut c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn nemessix_core_c_str_len_bounded(
     ptr: *const c_char,
-    max_bytes: usize,
-) -> isize {
-    if ptr.is_null() || max_bytes >= isize::MAX as usize {
+    max_bytes: u64,
+) -> i64 {
+    if ptr.is_null() || max_bytes > i64::MAX as u64 || max_bytes > usize::MAX as u64 {
         return -1;
     }
     let bytes = ptr.cast::<u8>();
-    for offset in 0..=max_bytes {
+    for offset in 0..=max_bytes as usize {
         if *bytes.add(offset) == 0 {
-            return offset as isize;
+            return offset as i64;
         }
     }
     -1
