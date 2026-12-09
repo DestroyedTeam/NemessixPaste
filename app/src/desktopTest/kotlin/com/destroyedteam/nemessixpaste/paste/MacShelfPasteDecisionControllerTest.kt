@@ -32,6 +32,24 @@ class MacShelfPasteDecisionControllerTest {
     private val bootstrap = getJsonUtils()
 
     @Test
+    fun `createPlainAction resolves a payload that was null at factory time lazily`() =
+        runBlocking {
+            val host = MacDecisionTestHost(mixed())
+            var payload: PasteData? = null
+            var reads = 0
+            val action =
+                host.createPlainAction {
+                    reads++
+                    payload
+                }
+            assertEquals(0, reads)
+            payload = host.data
+            action()
+            assertEquals(1, reads)
+            assertEquals(host.data, host.writes.single())
+        }
+
+    @Test
     fun `unknown stale receiver and non Mac paths return frozen original without any preparation`() =
         runBlocking {
             for (target in listOf("macos", "windows", "linux-generic")) {

@@ -85,9 +85,15 @@ public func deliverNexusDroidInteropV1(
         let result = connect(fd, address, length)
         if result == 0 { return true }
         let initialError = errno
-        guard initialError == EINPROGRESS,
-              let revents = waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500),
-              (revents & (Int16(POLLOUT) | Int16(POLLERR) | Int16(POLLHUP))) != 0 else {
+        guard initialError == EINPROGRESS else {
+            connectError = initialError
+            return false
+        }
+        guard let revents = waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500) else {
+            connectError = ETIMEDOUT
+            return false
+        }
+        guard (revents & (Int16(POLLOUT) | Int16(POLLERR) | Int16(POLLHUP))) != 0 else {
             connectError = ETIMEDOUT
             return false
         }
@@ -150,7 +156,6 @@ public func deliverNexusDroidInteropV1(
                 response = response.prefix(upTo: newline)
                 break
             }
-            if (revents & (Int16(POLLHUP) | Int16(POLLERR))) != 0 { break }
         } else if count == 0 {
             break
         } else if (revents & (Int16(POLLHUP) | Int16(POLLERR))) != 0 {
@@ -257,7 +262,7 @@ func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount:
                                nativeType: String, size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
     size.pointee = 0
     let fileListType = "com.destroyedteam.nemessixpaste.file-urls-v1"
-    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType, "dev.nexus.droid.origin"]
+    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType, "dev.nexus.droid.origin", "com.destroyedteam.nemessixpaste", "dev.nexus.paste.origin"]
     guard allowed.contains(nativeType) else { size.pointee = -1; return nil }
     guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
     guard let items = pasteboard.pasteboardItems else { return nil }
@@ -370,6 +375,27 @@ public func markPasteboardOriginMarkers(expectedChangeCount: Int32) -> Int32 {
           pasteboard.setData(Data(), forType: nemessixPasteOriginType),
           pasteboard.setData(Data(), forType: nexusPasteOriginType) else { return 0 }
     return pasteboard.changeCount == expected ? 1 : 0
+}
+
+/// Test seam for exercising generation-pinned native pasteboard reads with arbitrary UTIs.
+@_cdecl("writePasteboardTestData")
+public func writePasteboardTestData(
+    nativeType: UnsafePointer<CChar>,
+    data: UnsafePointer<CChar>,
+    itemCount: Int32
+) -> Int32 {
+    guard itemCount > 0 else { return -1 }
+    let type = NSPasteboard.PasteboardType(String(cString: nativeType))
+    let value = Data(String(cString: data).utf8)
+    let items = (0..<Int(itemCount)).map { _ in
+        let item = NSPasteboardItem()
+        item.setData(value, forType: type)
+        return item
+    }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.writeObjects(items) else { return -1 }
+    return Int32(pasteboard.changeCount)
 }
 
 @_cdecl("writeFilesToPasteboard")
@@ -621,8 +647,7 @@ public func mainToBackAndPasteForProcess(
 ) {
     let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
     DispatchQueue.main.async {
-        guard let targetPid = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier)),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else { return }
+        guard let targetPid = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier)) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else { return }
             keyCodes.withUnsafeBufferPointer { buffer in

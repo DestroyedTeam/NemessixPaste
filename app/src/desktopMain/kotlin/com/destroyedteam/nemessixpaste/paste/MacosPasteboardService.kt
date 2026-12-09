@@ -218,11 +218,7 @@ class MacosPasteboardService(
         return try {
             if (size.value <= 0 || size.value > 4096) return null
             val json = pointer.getByteArray(0, size.value).toString(StandardCharsets.UTF_8)
-            val wire =
-                runCatching { nexusDroidOriginJson.decodeFromString<NexusDroidOriginWire>(json) }.getOrNull()
-                    ?: return null
-            val avdName = sanitizeAvdName(wire.avdName) ?: return null
-            NexusDroidOrigin(avdName = avdName, kind = wire.kind)
+            parseNexusDroidOrigin(json)
         } finally {
             Native.free(Pointer.nativeValue(pointer))
         }
@@ -275,7 +271,7 @@ class MacosPasteboardService(
     }
 }
 
-private data class NexusDroidOrigin(
+internal data class NexusDroidOrigin(
     val avdName: String,
     val kind: String?,
 ) {
@@ -295,7 +291,15 @@ private val nexusDroidOriginJson =
         explicitNulls = false
     }
 
-private fun sanitizeAvdName(value: String): String? {
+internal fun parseNexusDroidOrigin(rawJson: String): NexusDroidOrigin? {
+    val wire =
+        runCatching { nexusDroidOriginJson.decodeFromString<NexusDroidOriginWire>(rawJson) }
+            .getOrNull() ?: return null
+    val avdName = sanitizeAvdName(wire.avdName) ?: return null
+    return NexusDroidOrigin(avdName = avdName, kind = wire.kind)
+}
+
+internal fun sanitizeAvdName(value: String): String? {
     val sanitized =
         value
             .filter { character ->

@@ -545,20 +545,24 @@ internal fun createMacShelfPasteDecisionController(
             ) = manager.ownsSearchPasteDecision(requestId, session)
 
             override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit {
-                val plain = payload()?.asPlainTextPaste() ?: return suspend { }
+                val resolvedPlain = AtomicReference<PasteData?>(null)
                 return manager.createSearchPasteActionWithInterop(
-                    plain,
-                    preparePaste = { _, commit ->
-                        pasteboard
-                            .tryWritePasteboard(
-                                pasteData = plain,
-                                localOnly = true,
-                                primary = true,
-                                updateCreateTime = true,
-                                commit = commit,
-                            ).getOrNull() != null
+                    pasteDataProvider = {
+                        payload()?.asPlainTextPaste()?.also(resolvedPlain::set)
                     },
-                    onInteropDelivered = { pasteboard.updatePasteRecency(plain) },
+                    preparePaste = { _, commit ->
+                        resolvedPlain.get()?.let { plain ->
+                            pasteboard
+                                .tryWritePasteboard(
+                                    pasteData = plain,
+                                    localOnly = true,
+                                    primary = true,
+                                    updateCreateTime = true,
+                                    commit = commit,
+                                ).getOrNull() != null
+                        } == true
+                    },
+                    onInteropDelivered = { plain -> pasteboard.updatePasteRecency(plain) },
                 )
             }
         }

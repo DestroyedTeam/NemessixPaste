@@ -8,6 +8,8 @@ import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createIm
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
+import com.destroyedteam.nemessixpaste.paste.parseNexusDroidOrigin
+import com.destroyedteam.nemessixpaste.paste.sanitizeAvdName
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
@@ -70,7 +72,9 @@ class NexusDroidInteropTest {
                 assertEquals("ask", json["apkInstallPolicy"]?.jsonPrimitive?.content)
                 assertEquals(0, json["clearGuestClipboardAfterSec"]?.jsonPrimitive?.int)
                 assertNotNull(json["filePaths"])
-                text?.let { assertTrue(request.contains(it)) }
+                text?.let {
+                    assertTrue(request.contains(it))
+                } ?: assertFalse(json.containsKey("text"))
                 paths.forEach { assertTrue(request.contains(it)) }
             }
         }
@@ -88,15 +92,21 @@ class NexusDroidInteropTest {
                 ),
             )
         }
-        val missing = createTempDirectory("nexus-droid-missing").resolve("interop.sock")
-        assertEquals(
-            NexusDroidInteropResult.FALLBACK,
-            NexusDroidInterop.deliverAt(
-                missing,
-                7L,
-                NexusDroidInteropPayload("text", "missing", emptyList()),
-            ),
-        )
+        val missingDirectory = createTempDirectory("nexus-droid-missing")
+        try {
+            val missing = missingDirectory.resolve("interop.sock")
+            assertEquals(
+                NexusDroidInteropResult.FALLBACK,
+                NexusDroidInterop.deliverAt(
+                    missing,
+                    7L,
+                    NexusDroidInteropPayload("text", "missing", emptyList()),
+                ),
+            )
+        } finally {
+            Files.deleteIfExists(missingDirectory.resolve("interop.sock"))
+            Files.deleteIfExists(missingDirectory)
+        }
     }
 
     @Test
@@ -209,6 +219,14 @@ class NexusDroidInteropTest {
                         provider,
                     )?.kind,
             )
+            assertEquals(
+                "files",
+                NexusDroidInterop
+                    .payloadFor(
+                        data(createTextPasteItem(text = Path.of(apk.absolutePath).toUri().toString()), files(apk)),
+                        provider,
+                    )?.kind,
+            )
             assertEquals("files", NexusDroidInterop.payloadFor(data(images(image), files(apk)), provider)?.kind)
             assertEquals(
                 "composite",
@@ -222,6 +240,50 @@ class NexusDroidInteropTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `stale owner-only socket reports unavailable instead of timeout`() {
+        val directory = createTempDirectory("nexus-droid-stale")
+        val socketPath = directory.resolve("interop.sock")
+        val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+        try {
+            server.bind(UnixDomainSocketAddress.of(socketPath))
+            Files.setPosixFilePermissions(
+                socketPath,
+                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+            )
+        } finally {
+            server.close()
+        }
+        try {
+            val status = IntByReference()
+            assertNull(MacosApi.INSTANCE.deliverNexusDroidInteropV1(socketPath.toString(), "{}", status))
+            assertEquals(1, status.value)
+        } finally {
+            Files.deleteIfExists(socketPath)
+            Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test
+    fun `nexus droid origin parsing is strict and icon-safe`() {
+        val parsed = parseNexusDroidOrigin("{\"avdName\":\"Pixel \\\"API\\\"\",\"kind\":\"text\",\"ts\":7}")
+        assertNotNull(parsed)
+        assertEquals("Pixel \"API\"", parsed.avdName)
+        assertEquals("text", parsed.kind)
+        assertNotNull(parseNexusDroidOrigin("""{"avdName":"Pixel"}"""))
+        assertNull(parseNexusDroidOrigin("not-json"))
+
+        val sanitized = sanitizeAvdName("../../etc/passwd\u0000\u202Ebad\u2066name")
+        assertNotNull(sanitized)
+        assertTrue(sanitized.length <= 64)
+        assertFalse(sanitized.contains('/'))
+        assertFalse(sanitized.contains('\\'))
+        assertFalse(sanitized.contains(".."))
+        assertFalse("Nexus Droid · $sanitized".contains('/'))
+        assertFalse("Nexus Droid · $sanitized".contains('\\'))
+        assertFalse("Nexus Droid · $sanitized".contains(".."))
     }
 
     @Test

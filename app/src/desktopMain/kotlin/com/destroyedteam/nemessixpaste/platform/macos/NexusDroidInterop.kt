@@ -94,6 +94,7 @@ internal object NexusDroidInterop {
                 .filter(::isRegularFile)
                 .distinct()
         val filePaths = (imagePaths + regularFilePaths).distinct()
+        val fileUris = filePaths.map { Path.of(it).toUri().toString() }.toSet()
         val filenames = filePaths.map { File(it).name }.toSet()
         val explicitComposite =
             items.any {
@@ -108,7 +109,7 @@ internal object NexusDroidInterop {
                     lines.all { line ->
                         line in filenames ||
                             line in filePaths ||
-                            runCatching { Path.of(line).toUri().toString() in filePaths }.getOrDefault(false)
+                            line in fileUris
                     }
             }
         val text = textValues.joinToString("\n").ifEmpty { null }

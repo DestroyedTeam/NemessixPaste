@@ -441,7 +441,7 @@ class DesktopPasteMenuService(
                         ?.createMainPasteActionWithInterop(
                             transient,
                             preparePaste,
-                            onInteropDelivered = { pasteboardService.updatePasteRecency(transient) },
+                            onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
                         )
                         ?: desktopAppWindowManager.createMainPasteAction(preparePaste)
                 }
@@ -840,22 +840,11 @@ class DesktopPasteMenuService(
     ): ContextMenuItem =
         ContextMenuItem(copywriter.getText("paste_plain_text")) {
             // Freeze ownership when the menu action is submitted, not after an IO queue delay.
-            val plainPasteData = pasteData.asPlainTextPaste()
             val action =
-                if (plainPasteData == null) {
-                    if (fromSearchWindow) {
-                        desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
-                            writePlainText(pasteData, commit)
-                        }
-                    } else {
-                        desktopAppWindowManager.createMainPasteAction { commit ->
-                            writePlainText(pasteData, commit)
-                        }
-                    }
-                } else if (fromSearchWindow) {
+                if (fromSearchWindow) {
                     (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
                         ?.createSearchPasteActionWithInterop(
-                            plainPasteData,
+                            pasteDataProvider = { pasteData.asPlainTextPaste() },
                             preparePaste = { _, commit -> writePlainText(pasteData, commit) },
                             onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
                         )
@@ -865,7 +854,7 @@ class DesktopPasteMenuService(
                 } else {
                     (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
                         ?.createMainPasteActionWithInterop(
-                            plainPasteData,
+                            pasteDataProvider = { pasteData.asPlainTextPaste() },
                             preparePaste = { commit -> writePlainText(pasteData, commit) },
                             onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
                         )

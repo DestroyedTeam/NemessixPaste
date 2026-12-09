@@ -220,10 +220,13 @@ class MacAppWindowManager(
                 previous.processIdentifier > 0L &&
                 MacAppUtils.isAndroidEmulatorIdentifier(previous.bundleIdentifier)
             ) {
+                val ctrlV = Memory((2 * Int.SIZE_BYTES).toLong())
+                ctrlV.setInt(0, 59)
+                ctrlV.setInt(Int.SIZE_BYTES.toLong(), 9)
                 MacAppUtils.mainToBackAndPasteForProcess(
                     previous.processIdentifier,
-                    pair.first,
-                    pair.second,
+                    ctrlV,
+                    2,
                 )
             } else if (previous != null &&
                 previous.processIdentifier > 0L &&
@@ -258,6 +261,12 @@ class MacAppWindowManager(
         pasteData: PasteData,
         preparePaste: suspend (PasteboardCommit) -> Boolean,
         onInteropDelivered: suspend () -> Unit = {},
+    ): suspend () -> Unit = createMainPasteActionWithInterop({ pasteData }, preparePaste, onInteropDelivered)
+
+    internal fun createMainPasteActionWithInterop(
+        pasteDataProvider: () -> PasteData?,
+        preparePaste: suspend (PasteboardCommit) -> Boolean,
+        onInteropDelivered: suspend () -> Unit = {},
     ): suspend () -> Unit =
         action@{
             val previous = prevMacAppInfo.value
@@ -269,7 +278,9 @@ class MacAppWindowManager(
                 hideMainWindow()
                 MacAppUtils.mainToBackForProcess(previous!!.processIdentifier)
                 val payload =
-                    withContext(ioDispatcher) { NexusDroidInterop.payloadFor(pasteData, userDataPathProvider) }
+                    withContext(ioDispatcher) {
+                        pasteDataProvider()?.let { NexusDroidInterop.payloadFor(it, userDataPathProvider) }
+                    }
                 val delivered =
                     payload?.let {
                         withContext(ioDispatcher) {
@@ -292,6 +303,9 @@ class MacAppWindowManager(
             } else {
                 val prepared = preparePaste(PasteboardCommit.IMMEDIATE)
                 if (prepared) {
+                    lazyShortcutKeysListener.value.beginPasteSuppression(
+                        ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+                    )
                     val pair = macPasteUtils.getPasteMemory()
                     if (previous != null && previous.processIdentifier > 0L && isUnbundled) {
                         MacAppUtils.mainToBackAndPasteForProcess(previous.processIdentifier, pair.first, pair.second)
@@ -643,6 +657,21 @@ class MacAppWindowManager(
     ): suspend () -> Unit = createSearchPasteActionWithInterop(listOf(pasteData), preparePaste, onInteropDelivered)
 
     internal fun createSearchPasteActionWithInterop(
+        pasteDataProvider: () -> PasteData?,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+        onInteropDelivered: suspend (PasteData) -> Unit = {},
+    ): suspend () -> Unit =
+        frozenMacSearchPasteAction(currentSearchPasteSession()) { expectedSession ->
+            pasteFromSearchSession(
+                size = 1,
+                preparePaste = preparePaste,
+                expectedSession = expectedSession,
+                interopPasteDataProviders = listOf(pasteDataProvider),
+                onInteropDelivered = { _, data -> if (data != null) onInteropDelivered(data) },
+            )
+        }
+
+    internal fun createSearchPasteActionWithInterop(
         pasteDataList: List<PasteData>,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
         onInteropDelivered: suspend (PasteData) -> Unit = {},
@@ -653,7 +682,7 @@ class MacAppWindowManager(
                 preparePaste = preparePaste,
                 expectedSession = expectedSession,
                 interopPasteData = pasteDataList,
-                onInteropDelivered = { index -> onInteropDelivered(pasteDataList[index]) },
+                onInteropDelivered = { index, _ -> onInteropDelivered(pasteDataList[index]) },
             )
         }
 
@@ -671,7 +700,8 @@ class MacAppWindowManager(
         expectedSession: MacSearchPasteSession,
         interopPayloads: List<com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropPayload?>? = null,
         interopPasteData: List<PasteData>? = null,
-        onInteropDelivered: suspend (Int) -> Unit = {},
+        interopPasteDataProviders: List<() -> PasteData?>? = null,
+        onInteropDelivered: suspend (Int, PasteData?) -> Unit = { _, _ -> },
     ) {
         withCurrentSearchWindowFocusCancelled(expectedSession = expectedSession) { cancelledGeneration, target ->
             logger.info { "unActive search window" }
@@ -725,30 +755,31 @@ class MacAppWindowManager(
                         }
                     if (!targetReady || !isExplicitSearchActionCurrent(cancelledGeneration)) break
 
+                    var resolvedPasteData: PasteData? = null
                     val payload =
-                        interopPayloads?.getOrNull(index)
-                            ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
-                                withContext(
-                                    ioDispatcher,
-                                ) { NexusDroidInterop.payloadFor(pasteData, userDataPathProvider) }
-                            }
+                        withContext(ioDispatcher) {
+                            interopPayloads?.getOrNull(index)
+                                ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
+                                    resolvedPasteData = pasteData
+                                    NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                }
+                                ?: interopPasteDataProviders?.getOrNull(index)?.invoke()?.let { pasteData ->
+                                    resolvedPasteData = pasteData
+                                    NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                }
+                        }
                     if (!bridgeFailed && payload != null) {
                         val result =
                             withContext(ioDispatcher) { NexusDroidInterop.deliver(target.processIdentifier, payload) }
                         if (result == NexusDroidInteropResult.DELIVERED &&
                             isExplicitSearchActionCurrent(cancelledGeneration)
                         ) {
-                            onInteropDelivered(index)
+                            onInteropDelivered(index, resolvedPasteData)
                             continue
                         }
                         bridgeFailed = true
                     }
 
-                    if (!preparePaste(index, pasteboardCommit) ||
-                        !isExplicitSearchActionCurrent(cancelledGeneration)
-                    ) {
-                        break
-                    }
                     if (index > 0) delay(1000.milliseconds)
                     if (index > 0 &&
                         withContext(ioDispatcher) {
@@ -758,6 +789,11 @@ class MacAppWindowManager(
                                 timeoutMillis = SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS,
                             )
                         }.not()
+                    ) {
+                        break
+                    }
+                    if (!preparePaste(index, pasteboardCommit) ||
+                        !isExplicitSearchActionCurrent(cancelledGeneration)
                     ) {
                         break
                     }

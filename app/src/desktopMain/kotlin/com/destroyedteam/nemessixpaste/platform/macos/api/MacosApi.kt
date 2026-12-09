@@ -29,6 +29,12 @@ interface MacosApi : Library {
 
     fun markPasteboardOriginMarkers(expectedChangeCount: Int = -1): Int
 
+    fun writePasteboardTestData(
+        nativeType: String,
+        data: String,
+        itemCount: Int,
+    ): Int
+
     fun deliverNexusDroidInteropV1(
         socketPath: String,
         requestJson: String,
