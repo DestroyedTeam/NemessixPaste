@@ -82,6 +82,7 @@ import org.koin.compose.koinInject
 
 private val DEVICE_PANE_NARROW_BREAKPOINT = 576.dp
 private const val COMPILE_STATUS_CONFLICT_USER_RESOLVE = "CONFLICT_USER_RESOLVE"
+private const val LEGACY_UPGRADE_APPROVAL_REQUIRED = "LEGACY_UPGRADE_APPROVAL_REQUIRED"
 
 /** Live device data only. The management host owns the single trust-dialog presenter. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -114,6 +115,7 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
     var renamingGroup by remember { mutableStateOf(false) }
     var resolvingConflict by remember { mutableStateOf(false) }
     var upgradingPeerId by remember { mutableStateOf<String?>(null) }
+    var waitingUpgradePeerIds by remember { mutableStateOf(emptySet<String>()) }
     var connectingNearbyId by remember { mutableStateOf<String?>(null) }
     var requestFailed by remember { mutableStateOf(false) }
     // Device name lookup is a platform operation; do not execute it in composition.
@@ -335,18 +337,38 @@ fun ManagementDevicePane(modifier: Modifier = Modifier) {
                     LegacyV2UpgradeCard(
                         peer = legacyPeer,
                         busy = upgradingPeerId != null,
+                        waitingForPeer = legacyPeer.appInstanceId in waitingUpgradePeerIds,
                         copywriter = copywriter,
                         onConfirmUpgrade = {
                             if (upgradingPeerId != null || syncGroupService == null) return@LegacyV2UpgradeCard
                             upgradingPeerId = legacyPeer.appInstanceId
                             scope.launch {
                                 try {
+                                    if (legacyPeer.awaitingLocalConfirmation) {
+                                        legacyPeer.upgradeVerificationCode
+                                            ?.replace(" ", "")
+                                            ?.trim()
+                                            ?.takeIf { it.length == 6 && it.all(Char::isDigit) }
+                                            ?.let { code ->
+                                                syncGroupService.approveLegacyV2ToV4Upgrade(
+                                                    legacyAppInstanceId = legacyPeer.appInstanceId,
+                                                    verificationCode = code,
+                                                )
+                                            }
+                                    }
                                     val result =
                                         syncGroupService.initiateLegacyV2ToV4Upgrade(
                                             legacyAppInstanceId = legacyPeer.appInstanceId,
                                         )
-                                    if (result.isFailure) {
-                                        screens.navigate(PairingCode)
+                                    if (result.isSuccess) {
+                                        waitingUpgradePeerIds = waitingUpgradePeerIds - legacyPeer.appInstanceId
+                                    } else {
+                                        val errMsg = result.exceptionOrNull()?.message.orEmpty()
+                                        if (errMsg.contains(LEGACY_UPGRADE_APPROVAL_REQUIRED)) {
+                                            waitingUpgradePeerIds = waitingUpgradePeerIds + legacyPeer.appInstanceId
+                                        } else {
+                                            screens.navigate(PairingCode)
+                                        }
                                     }
                                 } catch (error: CancellationException) {
                                     throw error
@@ -674,14 +696,27 @@ private fun SyncGroupConflictBanner(
 private fun LegacyV2UpgradeCard(
     peer: LegacyBridgePeerView,
     busy: Boolean,
+    waitingForPeer: Boolean = false,
     copywriter: GlobalCopywriter,
     onConfirmUpgrade: () -> Unit,
 ) {
     val palette = LocalManagementPalette.current
     val shape = RoundedCornerShape(palette.groupRadius)
     val dark = palette.window.luminance() < 0.5f
-    val borderColor = if (palette.isHighContrast) palette.controlBoundary else amberBorderColor(dark)
-    val bgColor = if (palette.isHighContrast) palette.card else amberBackgroundColor(dark)
+    val incoming = peer.awaitingLocalConfirmation
+    val borderColor =
+        when {
+            palette.isHighContrast -> palette.controlBoundary
+            incoming -> palette.action
+            else -> amberBorderColor(dark)
+        }
+    val bgColor =
+        when {
+            palette.isHighContrast -> palette.card
+            incoming -> palette.selection
+            else -> amberBackgroundColor(dark)
+        }
+    val displayCode = peer.upgradeVerificationCode?.takeIf { it.isNotBlank() } ?: "------"
     Column(
         Modifier
             .fillMaxWidth()
@@ -692,25 +727,51 @@ private fun LegacyV2UpgradeCard(
         verticalArrangement = Arrangement.spacedBy(AppUISize.small3X),
     ) {
         Text(
-            text = copywriter.getText("syncgroup_upgrade_v2_title", peer.deviceName),
-            color = palette.text,
+            text =
+                if (incoming) {
+                    copywriter.getText("syncgroup_upgrade_v2_incoming_title", peer.deviceName)
+                } else {
+                    copywriter.getText("syncgroup_upgrade_v2_title", peer.deviceName)
+                },
+            modifier =
+                if (incoming) {
+                    Modifier.fillMaxWidth().testTag("management.syncgroup.upgrade.incoming.${peer.appInstanceId}")
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            color = if (incoming && !palette.isHighContrast) palette.link else palette.text,
             fontSize = 14.sp,
             lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text =
-                copywriter.getText(
-                    "syncgroup_upgrade_v2_body",
-                    peer.upgradeVerificationCode?.takeIf { it.isNotBlank() } ?: "------",
-                ),
+            text = copywriter.getText("syncgroup_upgrade_v2_body", displayCode),
+            modifier = Modifier.fillMaxWidth(),
             color = palette.secondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
         )
+        if (waitingForPeer && !incoming) {
+            Text(
+                text = copywriter.getText("syncgroup_upgrade_v2_waiting_peer", peer.deviceName, displayCode),
+                modifier =
+                    Modifier.fillMaxWidth().testTag("management.syncgroup.upgrade.waiting.${peer.appInstanceId}"),
+                color = if (palette.isHighContrast) palette.text else amberTextColor(dark),
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
         ManagementAction(
             id = "management.syncgroup.upgrade.action.${peer.appInstanceId}",
-            label = copywriter.getText("syncgroup_upgrade_v2_action"),
+            label =
+                copywriter.getText(
+                    if (incoming) {
+                        "syncgroup_upgrade_v2_incoming_action"
+                    } else {
+                        "syncgroup_upgrade_v2_action"
+                    },
+                ),
             primary = true,
             enabled = !busy,
             onClick = onConfirmUpgrade,

@@ -36,6 +36,7 @@ import io.ktor.server.plugins.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -247,7 +248,26 @@ fun Routing.syncV4Routing(
     }
 
     post("/sync/v4/pairing/merge") {
-        val raw = runCatching { call.receiveText() }.getOrNull()
+        val raw =
+            when (val body = readBoundedRequestText(call, MAX_CONTROL_PLANE_BODY_BYTES)) {
+                is BoundedRequestBody.Ok -> body.text
+                BoundedRequestBody.TooLarge -> {
+                    call.respondText(
+                        text =
+                            json.encodeToString(
+                                PairingMergeExchangeResponse(
+                                    ok = false,
+                                    errorCode = "PAIRING_MERGE_PAYLOAD_TOO_LARGE",
+                                    message = "Pairing merge request exceeds $MAX_CONTROL_PLANE_BODY_BYTES bytes",
+                                ),
+                            ),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.PayloadTooLarge,
+                    )
+                    return@post
+                }
+                BoundedRequestBody.ReadError -> null
+            }
         val req = raw?.let { runCatching { json.decodeFromString<PairingMergeExchangeRequest>(it) }.getOrNull() }
         if (req == null || req.sessionId.isBlank() || req.senderDeviceId.isBlank() || req.ciphertextB64.isBlank()) {
             call.respondText(
@@ -297,6 +317,7 @@ fun Routing.syncV4Routing(
                 resp.errorCode == "PAIRING_MERGE_FORBIDDEN" ||
                     resp.errorCode == DefaultPairingV4Coordinator.CODE_MERGE_AWAITING_PEER_APPROVAL ->
                     HttpStatusCode.Forbidden
+                resp.errorCode == "PAIRING_MERGE_CONFLICT" -> HttpStatusCode.Conflict
                 resp.errorCode == "PAIRING_MERGE_INTERNAL_ERROR" -> HttpStatusCode.InternalServerError
                 else -> HttpStatusCode.BadRequest
             }
@@ -312,7 +333,26 @@ fun Routing.syncV4Routing(
     // -------------------------------------------------------------------------
 
     post("/sync/v4/legacy/upgrade") {
-        val raw = runCatching { call.receiveText() }.getOrNull()
+        val raw =
+            when (val body = readBoundedRequestText(call, MAX_CONTROL_PLANE_BODY_BYTES)) {
+                is BoundedRequestBody.Ok -> body.text
+                BoundedRequestBody.TooLarge -> {
+                    call.respondText(
+                        text =
+                            json.encodeToString(
+                                LegacyUpgradeHttpResponse(
+                                    ok = false,
+                                    errorCode = "LEGACY_UPGRADE_PAYLOAD_TOO_LARGE",
+                                    message = "Legacy upgrade request exceeds $MAX_CONTROL_PLANE_BODY_BYTES bytes",
+                                ),
+                            ),
+                        contentType = ContentType.Application.Json,
+                        status = HttpStatusCode.PayloadTooLarge,
+                    )
+                    return@post
+                }
+                BoundedRequestBody.ReadError -> null
+            }
         val req = raw?.let { runCatching { json.decodeFromString<LegacyUpgradeHttpRequest>(it) }.getOrNull() }
         if (req == null || req.legacyAppInstanceId.isBlank() || req.ciphertextB64.isBlank() || req.phase !in 1..2) {
             call.respondText(
@@ -1304,5 +1344,56 @@ private suspend fun handleDefaultRosterSync(
                 errorCode = "UNKNOWN_ROSTER_ACTION",
                 message = "Unsupported roster sync action=${req.action}",
             )
+    }
+}
+
+private const val MAX_CONTROL_PLANE_BODY_BYTES = 4 * 1024 * 1024
+
+private sealed interface BoundedRequestBody {
+    data class Ok(
+        val text: String,
+    ) : BoundedRequestBody
+
+    data object TooLarge : BoundedRequestBody
+
+    data object ReadError : BoundedRequestBody
+}
+
+private suspend fun readBoundedRequestText(
+    call: ApplicationCall,
+    maxBytes: Int = MAX_CONTROL_PLANE_BODY_BYTES,
+): BoundedRequestBody {
+    val declaredLength = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+    if (declaredLength != null && declaredLength > maxBytes.toLong()) {
+        return BoundedRequestBody.TooLarge
+    }
+    return try {
+        val channel = call.receiveChannel()
+        val chunks = ArrayList<ByteArray>()
+        val scratch = ByteArray(16 * 1024)
+        var totalRead = 0
+        try {
+            while (true) {
+                val read = channel.readAvailable(scratch, 0, scratch.size)
+                if (read < 0) break
+                if (read == 0) continue
+                totalRead += read
+                if (totalRead > maxBytes) {
+                    return BoundedRequestBody.TooLarge
+                }
+                chunks.add(scratch.copyOf(read))
+            }
+        } finally {
+            runCatching { channel.cancel(null) }
+        }
+        val out = ByteArray(totalRead)
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, offset)
+            offset += chunk.size
+        }
+        BoundedRequestBody.Ok(out.decodeToString())
+    } catch (_: Throwable) {
+        BoundedRequestBody.ReadError
     }
 }

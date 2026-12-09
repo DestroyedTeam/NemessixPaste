@@ -234,6 +234,7 @@ class DefaultPairingV4Coordinator(
         val bDeviceId: String,
         val authMethod: String,
         val createdAtMs: Long,
+        var verifyInFlight: Boolean = false,
         var verified: Boolean = false,
         var peerEndpoints: List<String> = emptyList(),
     )
@@ -246,6 +247,7 @@ class DefaultPairingV4Coordinator(
     private var activeWindow: ActiveWindowSecrets? = null
     private val acceptorAttempts = LinkedHashMap<String, AcceptorAttempt>()
     private val authenticatedMergeSessions = LinkedHashMap<String, AuthenticatedPairingMergeSession>()
+    private val claimedMergeSessions = HashSet<String>()
     private var pendingApprovalDeferred: CompletableDeferred<ApprovalResolution>? = null
     private var pendingApprovalSessionId: String? = null
     private var windowExpiryJob: Job? = null
@@ -379,11 +381,24 @@ class DefaultPairingV4Coordinator(
         mutex.withLock {
             cancelTimersLocked()
             closeActiveSecretsLocked()
+            pruneExpiredMergeSessionsLocked(nowMs())
+            val mergeIter = authenticatedMergeSessions.entries.iterator()
+            while (mergeIter.hasNext()) {
+                val entry = mergeIter.next()
+                if (entry.value.approvedWinnerGroupId == null && entry.key !in claimedMergeSessions) {
+                    entry.value.zeroize()
+                    mergeIter.remove()
+                }
+            }
             bonjourService?.setPairingV4Beacon(null)
             pendingApprovalDeferred?.complete(ApprovalResolution(approve = false))
             pendingApprovalDeferred = null
             pendingApprovalSessionId = null
             _state.update {
+                val retainedPendingMerge =
+                    it.pendingMerge?.takeIf { pending ->
+                        authenticatedMergeSessions.containsKey(pending.sessionId)
+                    }
                 it.copy(
                     windowOpen = false,
                     inBackgroundGrace = false,
@@ -394,6 +409,7 @@ class DefaultPairingV4Coordinator(
                     expiresAtMs = 0L,
                     graceEndsAtMs = null,
                     pendingApproval = null,
+                    pendingMerge = retainedPendingMerge,
                 )
             }
         }
@@ -443,6 +459,7 @@ class DefaultPairingV4Coordinator(
                             "winnerGroupId=$trimmedWinner does not match either merging group"
                         }
                         authenticatedMergeSessions[sessionId] = existing.copyWithApproval(trimmedWinner)
+                        existing.zeroize()
                         true
                     } else {
                         false
@@ -478,8 +495,25 @@ class DefaultPairingV4Coordinator(
             }
         }
 
+    suspend fun tryClaimMergeSessionForCommit(sessionId: String): AuthenticatedPairingMergeSession? =
+        mutex.withLock {
+            pruneExpiredMergeSessionsLocked(nowMs())
+            if (sessionId in claimedMergeSessions) return@withLock null
+            val existing = authenticatedMergeSessions[sessionId] ?: return@withLock null
+            if (existing.approvedWinnerGroupId == null) return@withLock null
+            claimedMergeSessions.add(sessionId)
+            existing.copy(aeadKeyBytes = existing.aeadKeyBytes.copyOf())
+        }
+
+    suspend fun releaseMergeSessionCommitClaim(sessionId: String) {
+        mutex.withLock {
+            claimedMergeSessions.remove(sessionId)
+        }
+    }
+
     suspend fun consumeAuthenticatedMergeSession(sessionId: String) {
         mutex.withLock {
+            claimedMergeSessions.remove(sessionId)
             authenticatedMergeSessions.remove(sessionId)?.zeroize()
             if (_state.value.pendingMerge?.sessionId == sessionId) {
                 _state.update { it.copy(pendingMerge = null) }
@@ -702,18 +736,34 @@ class DefaultPairingV4Coordinator(
         val identity = syncGroupService.getLocalIdentity()
         val now = nowMs()
 
-        val (attempt, winSnapshot) =
+        val claimOutcome =
             mutex.withLock {
                 val win = activeWindow
+                if (win == null) {
+                    return@withLock errorResponse(404, "PAIRING_WINDOW_CLOSED", "Pairing window is not open")
+                }
                 val att = acceptorAttempts[request.attemptId]
+                if (att == null ||
+                    att.sessionIdB64 != request.sessionIdB64 ||
+                    att.bDeviceId != request.bDeviceId
+                ) {
+                    return@withLock errorResponse(404, "PAIRING_SESSION_NOT_FOUND", "Unknown pairing attempt")
+                }
+                if (att.verifyInFlight || att.verified) {
+                    return@withLock errorResponse(
+                        409,
+                        "PAIRING_VERIFY_ALREADY_CLAIMED",
+                        "Pairing attempt is already being verified or completed",
+                    )
+                }
+                att.verifyInFlight = true
                 Pair(att, win)
             }
-        if (winSnapshot == null) {
-            return errorResponse(404, "PAIRING_WINDOW_CLOSED", "Pairing window is not open")
+        if (claimOutcome is PairingV4ServerResponse) {
+            return claimOutcome
         }
-        if (attempt == null || attempt.sessionIdB64 != request.sessionIdB64 || attempt.bDeviceId != request.bDeviceId) {
-            return errorResponse(404, "PAIRING_SESSION_NOT_FOUND", "Unknown pairing attempt")
-        }
+        @Suppress("UNCHECKED_CAST")
+            val (attempt, winSnapshot) = claimOutcome as Pair<AcceptorAttempt, ActiveWindowSecrets>
 
         var keepAttemptForAck = false
         try {
@@ -1062,8 +1112,11 @@ class DefaultPairingV4Coordinator(
                         )
                     }
 
-            attempt.verified = true
-            attempt.peerEndpoints = deviceCtx.endpoints
+            mutex.withLock {
+                attempt.verified = true
+                attempt.verifyInFlight = false
+                attempt.peerEndpoints = deviceCtx.endpoints
+            }
             keepAttemptForAck = true
             _state.update {
                 it.copy(
@@ -1844,11 +1897,13 @@ class DefaultPairingV4Coordinator(
             val entry = iter.next()
             if (now > entry.value.expiresAtMs) {
                 entry.value.zeroize()
+                claimedMergeSessions.remove(entry.key)
                 iter.remove()
             }
         }
         while (authenticatedMergeSessions.size > MAX_AUTHENTICATED_MERGE_SESSIONS) {
             val oldestKey = authenticatedMergeSessions.keys.firstOrNull() ?: break
+            claimedMergeSessions.remove(oldestKey)
             authenticatedMergeSessions.remove(oldestKey)?.zeroize()
         }
     }
@@ -1937,6 +1992,7 @@ class DefaultPairingV4Coordinator(
         acceptorAttempts.clear()
         authenticatedMergeSessions.values.forEach { it.zeroize() }
         authenticatedMergeSessions.clear()
+        claimedMergeSessions.clear()
         bonjourService?.setPairingV4Beacon(null)
         if (ownsHttpClient) {
             client.close()

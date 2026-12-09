@@ -28,6 +28,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -116,10 +118,16 @@ class SyncV4PeerOrchestrator(
     private val onPeerPaired: suspend (peerDeviceId: String, peerEndpoints: List<String>) -> Unit,
     httpClient: HttpClient? = null,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    private val legacyRateLimitMaxPerWindow: Int = DEFAULT_LEGACY_RATE_LIMIT_MAX,
+    private val legacyRateLimitWindowMs: Long = DEFAULT_LEGACY_RATE_LIMIT_WINDOW_MS,
 ) {
     private val logger = KotlinLogging.logger {}
     private val codecs = getCodecsUtils()
     private val aesGcm = CryptographyProvider.Default.get(AES.GCM)
+    private val rateLimitMutex = Mutex()
+    private val legacyRateLimitBuckets = LinkedHashMap<String, ArrayDeque<Long>>()
+    private val legacyPhase2Mutex = Mutex()
+    private val inFlightLegacyPhase2 = HashSet<String>()
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -142,12 +150,64 @@ class SyncV4PeerOrchestrator(
     // 1. Authenticated AEAD Legacy v2/v3 -> SyncGroup v4 Upgrade (R2-P0-02)
     // =========================================================================
 
+    private suspend fun allowLegacyUpgradeRequest(
+        sourceIp: String,
+        remoteLegacyId: String,
+    ): Boolean {
+        val now = nowMs()
+        val windowStart = now - legacyRateLimitWindowMs
+        val keys =
+            listOf(
+                "ip:${sourceIp.trim().ifEmpty { "unknown" }}",
+                "peer:${remoteLegacyId.trim().ifEmpty { "unknown" }}",
+            )
+        return rateLimitMutex.withLock {
+            val iter = legacyRateLimitBuckets.entries.iterator()
+            while (iter.hasNext()) {
+                val deque = iter.next().value
+                while (deque.isNotEmpty() && deque.first() <= windowStart) {
+                    deque.removeFirst()
+                }
+                if (deque.isEmpty()) {
+                    iter.remove()
+                }
+            }
+            for (key in keys) {
+                val deque = legacyRateLimitBuckets[key]
+                if (deque != null && deque.size >= legacyRateLimitMaxPerWindow) {
+                    return@withLock false
+                }
+            }
+            for (key in keys) {
+                while (legacyRateLimitBuckets.size >= MAX_RATE_LIMIT_KEYS &&
+                    !legacyRateLimitBuckets.containsKey(key)
+                ) {
+                    val oldestKey = legacyRateLimitBuckets.keys.firstOrNull() ?: break
+                    legacyRateLimitBuckets.remove(oldestKey)
+                }
+                val deque = legacyRateLimitBuckets.getOrPut(key) { ArrayDeque() }
+                deque.addLast(now)
+            }
+            true
+        }
+    }
+
     suspend fun handleIncomingLegacyUpgradeRequest(
         sourceIp: String,
         request: LegacyUpgradeHttpRequest,
     ): LegacyUpgradeHttpResponse {
-        syncGroupService.ensureInitialized()
         val remoteLegacyId = request.legacyAppInstanceId.trim()
+        if (!allowLegacyUpgradeRequest(sourceIp, remoteLegacyId)) {
+            logger.warn {
+                "Rate-limited /sync/v4/legacy/upgrade for legacyAppInstanceId=$remoteLegacyId ip=$sourceIp"
+            }
+            return LegacyUpgradeHttpResponse(
+                ok = false,
+                errorCode = "LEGACY_UPGRADE_RATE_LIMITED",
+                message = "Too many legacy upgrade requests; please retry later",
+            )
+        }
+        syncGroupService.ensureInitialized()
         if (remoteLegacyId.isBlank() || request.ciphertextB64.isBlank() || request.phase !in 1..2) {
             return LegacyUpgradeHttpResponse(
                 ok = false,
@@ -156,16 +216,11 @@ class SyncV4PeerOrchestrator(
             )
         }
 
-        // Already-migrated legacy peers MUST always receive 426 UPGRADE_REQUIRED (no downgrade/replay).
-        if (syncGroupService.isLegacyMigratedToV4(remoteLegacyId)) {
-            return LegacyUpgradeHttpResponse(
-                ok = false,
-                errorCode = "UPGRADE_REQUIRED",
-                message = "Peer $remoteLegacyId is already migrated to SyncGroup v4",
-            )
-        }
-
-        if (!syncGroupService.isLegacyBridgePeer(remoteLegacyId)) {
+        // Do NOT expose migration state (426) before authenticating legacy ECDH + AEAD!
+        val isKnownLegacyPeer =
+            syncGroupService.isLegacyBridgePeer(remoteLegacyId) ||
+                syncGroupService.isLegacyMigratedToV4(remoteLegacyId)
+        if (!isKnownLegacyPeer) {
             logger.warn {
                 "Rejected /sync/v4/legacy/upgrade from unknown legacyAppInstanceId=$remoteLegacyId ip=$sourceIp"
             }
@@ -259,6 +314,15 @@ class SyncV4PeerOrchestrator(
                 )
             }
 
+            // Authenticated already-migrated peer MUST receive 426 UPGRADE_REQUIRED (post-AEAD, zero oracle).
+            if (syncGroupService.isLegacyMigratedToV4(remoteLegacyId)) {
+                return LegacyUpgradeHttpResponse(
+                    ok = false,
+                    errorCode = "UPGRADE_REQUIRED",
+                    message = "Peer $remoteLegacyId is already migrated to SyncGroup v4",
+                )
+            }
+
             // Mandatory explicit 1-click user confirmation on receiver before signing JoinIntent or adopting group!
             if (!syncGroupService.isLegacyV2ToV4UpgradeApproved(remoteLegacyId, expectedCode)) {
                 syncGroupService.recordIncomingLegacyUpgradePrompt(remoteLegacyId, plainReq.peerDeviceId)
@@ -326,36 +390,79 @@ class SyncV4PeerOrchestrator(
                 )
             }
 
-            val adopted =
-                syncGroupService
-                    .adoptProvisionEnvelope(
-                        groupName = plainReq.groupName.orEmpty(),
-                        eventsJson = plainReq.eventsJson,
-                        wrappedGskJson = plainReq.wrappedGskJson,
-                        groupHintKeyB64 = groupHintKeyB64,
-                        inviterEndpoints = plainReq.inviterEndpoints,
-                        allowReplaceMultiMemberGroup = false,
-                    ).getOrElse { err ->
-                        val code =
-                            if (err.message?.contains("MERGE_REQUIRED") == true) {
-                                "LEGACY_UPGRADE_CONFLICT"
-                            } else {
-                                "LEGACY_UPGRADE_ADOPT_FAILED"
-                            }
-                        return LegacyUpgradeHttpResponse(
+            // Phase 2: Atomically claim single-use approval & in-flight slot BEFORE mutating SyncGroup (R3-P1-03).
+            val phase2Reject: LegacyUpgradeHttpResponse? =
+                legacyPhase2Mutex.withLock {
+                    if (syncGroupService.isLegacyMigratedToV4(remoteLegacyId)) {
+                        return@withLock LegacyUpgradeHttpResponse(
                             ok = false,
-                            errorCode = code,
-                            message = err.message ?: "Failed to adopt upgraded SyncGroup v4 provision",
+                            errorCode = "UPGRADE_REQUIRED",
+                            message = "Peer $remoteLegacyId is already migrated to SyncGroup v4",
                         )
                     }
+                    if (remoteLegacyId in inFlightLegacyPhase2) {
+                        return@withLock LegacyUpgradeHttpResponse(
+                            ok = false,
+                            errorCode = "LEGACY_UPGRADE_CONFLICT",
+                            message = "Legacy v4 upgrade Phase 2 is already in progress for $remoteLegacyId",
+                        )
+                    }
+                    if (!syncGroupService.isLegacyV2ToV4UpgradeApproved(remoteLegacyId, expectedCode)) {
+                        return@withLock LegacyUpgradeHttpResponse(
+                            ok = false,
+                            errorCode = "LEGACY_UPGRADE_APPROVAL_REQUIRED",
+                            message = "Receiver user must explicitly confirm 1-Click Legacy Upgrade before proceeding",
+                        )
+                    }
+                    syncGroupService.consumeApprovedLegacyV2ToV4Upgrade(remoteLegacyId, expectedCode)
+                    inFlightLegacyPhase2.add(remoteLegacyId)
+                    null
+                }
+            if (phase2Reject != null) {
+                return phase2Reject
+            }
 
-            syncGroupDao.markMigratedToV4(
-                groupId = adopted.groupId,
-                deviceId = plainReq.peerDeviceId,
-                legacyAppInstanceId = remoteLegacyId,
-                updatedAt = nowMs(),
-            )
-            syncGroupService.consumeApprovedLegacyV2ToV4Upgrade(remoteLegacyId, expectedCode)
+            val adopted =
+                try {
+                    val adoptedGroup =
+                        syncGroupService
+                            .adoptProvisionEnvelope(
+                                groupName = plainReq.groupName.orEmpty(),
+                                eventsJson = plainReq.eventsJson,
+                                wrappedGskJson = plainReq.wrappedGskJson,
+                                groupHintKeyB64 = groupHintKeyB64,
+                                inviterEndpoints = plainReq.inviterEndpoints,
+                                allowReplaceMultiMemberGroup = false,
+                            ).getOrElse { err ->
+                                // Restore approval only on recoverable adopt failure so user isn't deadlocked.
+                                runCatching {
+                                    syncGroupService.approveLegacyV2ToV4Upgrade(remoteLegacyId, expectedCode)
+                                }
+                                val code =
+                                    if (err.message?.contains("MERGE_REQUIRED") == true) {
+                                        "LEGACY_UPGRADE_CONFLICT"
+                                    } else {
+                                        "LEGACY_UPGRADE_ADOPT_FAILED"
+                                    }
+                                return LegacyUpgradeHttpResponse(
+                                    ok = false,
+                                    errorCode = code,
+                                    message = err.message ?: "Failed to adopt upgraded SyncGroup v4 provision",
+                                )
+                            }
+
+                    syncGroupDao.markMigratedToV4(
+                        groupId = adoptedGroup.groupId,
+                        deviceId = plainReq.peerDeviceId,
+                        legacyAppInstanceId = remoteLegacyId,
+                        updatedAt = nowMs(),
+                    )
+                    adoptedGroup
+                } finally {
+                    legacyPhase2Mutex.withLock {
+                        inFlightLegacyPhase2.remove(remoteLegacyId)
+                    }
+                }
             syncGroupService.refreshStatusSnapshot()
             if (plainReq.inviterEndpoints.isNotEmpty()) {
                 runCatching { onPeerPaired(plainReq.peerDeviceId, plainReq.inviterEndpoints) }
@@ -697,46 +804,59 @@ class SyncV4PeerOrchestrator(
                             message = "Co-signature identity does not match SPAKE2-verified peer",
                         )
                     }
-                    syncGroupService
-                        .executeGroupMerge(
-                            remoteGroupId = plainReq.remoteGroupId,
-                            remoteEventsJson = plainReq.remoteEventsJson,
-                            remoteCoSignerDeviceId = coSignerDeviceId,
-                            remoteCoSignerSignPubB64 = coSignerSignPub,
-                            remoteCoSignatureB64 = coSig,
-                            winnerGroupId = approvedWinner,
-                        ).fold(
-                            onSuccess = { merged ->
-                                val plainResp =
-                                    PairingMergePlainResponse(
-                                        mergedGroupId = merged.groupId,
-                                        mergedEventsJson = syncGroupService.getAllRosterEventsJson(),
-                                        groupHintKeyB64 = syncGroupService.getGroupHintKeyB64(),
-                                        activeKeyEpoch = merged.activeKeyEpoch,
+                    // R3-P1-03: Atomically claim single-use merge session BEFORE mutating SyncGroup!
+                    val claimedSession =
+                        coordinator.tryClaimMergeSessionForCommit(mergeSession.sessionId)
+                            ?: return PairingMergeExchangeResponse(
+                                ok = false,
+                                errorCode = "PAIRING_MERGE_CONFLICT",
+                                message = "GROUP_MERGE commit is already in progress or completed",
+                            )
+                    try {
+                        syncGroupService
+                            .executeGroupMerge(
+                                remoteGroupId = plainReq.remoteGroupId,
+                                remoteEventsJson = plainReq.remoteEventsJson,
+                                remoteCoSignerDeviceId = coSignerDeviceId,
+                                remoteCoSignerSignPubB64 = coSignerSignPub,
+                                remoteCoSignatureB64 = coSig,
+                                winnerGroupId = approvedWinner,
+                            ).fold(
+                                onSuccess = { merged ->
+                                    val plainResp =
+                                        PairingMergePlainResponse(
+                                            mergedGroupId = merged.groupId,
+                                            mergedEventsJson = syncGroupService.getAllRosterEventsJson(),
+                                            groupHintKeyB64 = syncGroupService.getGroupHintKeyB64(),
+                                            activeKeyEpoch = merged.activeKeyEpoch,
+                                        )
+                                    val sealed =
+                                        encryptAead(
+                                            claimedSession.aeadKeyBytes,
+                                            json.encodeToString(plainResp).encodeToByteArray(),
+                                            respAad,
+                                        )
+                                    coordinator.consumeAuthenticatedMergeSession(mergeSession.sessionId)
+                                    if (plainReq.remoteEndpoints.isNotEmpty()) {
+                                        runCatching { onPeerPaired(coSignerDeviceId, plainReq.remoteEndpoints) }
+                                    }
+                                    PairingMergeExchangeResponse(
+                                        ok = true,
+                                        ciphertextB64 = codecs.base64Encode(sealed),
                                     )
-                                val sealed =
-                                    encryptAead(
-                                        mergeSession.aeadKeyBytes,
-                                        json.encodeToString(plainResp).encodeToByteArray(),
-                                        respAad,
+                                },
+                                onFailure = { err ->
+                                    coordinator.releaseMergeSessionCommitClaim(mergeSession.sessionId)
+                                    PairingMergeExchangeResponse(
+                                        ok = false,
+                                        errorCode = "PAIRING_MERGE_COMMIT_FAILED",
+                                        message = err.message ?: "Failed to commit GROUP_MERGE",
                                     )
-                                coordinator.consumeAuthenticatedMergeSession(mergeSession.sessionId)
-                                if (plainReq.remoteEndpoints.isNotEmpty()) {
-                                    runCatching { onPeerPaired(coSignerDeviceId, plainReq.remoteEndpoints) }
-                                }
-                                PairingMergeExchangeResponse(
-                                    ok = true,
-                                    ciphertextB64 = codecs.base64Encode(sealed),
-                                )
-                            },
-                            onFailure = { err ->
-                                PairingMergeExchangeResponse(
-                                    ok = false,
-                                    errorCode = "PAIRING_MERGE_COMMIT_FAILED",
-                                    message = err.message ?: "Failed to commit GROUP_MERGE",
-                                )
-                            },
-                        )
+                                },
+                            )
+                    } finally {
+                        claimedSession.zeroize()
+                    }
                 }
 
                 else ->
@@ -1019,5 +1139,8 @@ class SyncV4PeerOrchestrator(
     companion object {
         const val ACTION_PROPOSE = "PROPOSE"
         const val ACTION_COMMIT = "COMMIT"
+        const val DEFAULT_LEGACY_RATE_LIMIT_MAX = 12
+        const val DEFAULT_LEGACY_RATE_LIMIT_WINDOW_MS = 60_000L
+        private const val MAX_RATE_LIMIT_KEYS = 256
     }
 }

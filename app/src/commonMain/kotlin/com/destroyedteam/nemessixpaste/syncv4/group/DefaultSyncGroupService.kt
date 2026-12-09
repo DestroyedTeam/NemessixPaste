@@ -1911,6 +1911,9 @@ class DefaultSyncGroupService(
             require(!syncGroupDao.isLegacyAppInstanceMigratedToV4(trimmedId)) {
                 "Legacy peer $trimmedId is already migrated to SyncGroup v4"
             }
+            require(!isLegacyMigratedToV4(trimmedId)) {
+                "Legacy peer $trimmedId is already migrated to SyncGroup v4"
+            }
             val expected =
                 expectedLegacyUpgradeVerificationCode(trimmedId)
                     ?: error("Legacy peer $trimmedId is not a paired legacy bridge peer")
@@ -1960,7 +1963,7 @@ class DefaultSyncGroupService(
     override suspend fun expectedLegacyUpgradeVerificationCode(legacyAppInstanceId: String): String? {
         val trimmed = legacyAppInstanceId.trim()
         if (trimmed.isBlank()) return null
-        if (!isLegacyBridgePeer(trimmed)) return null
+        if (!isLegacyBridgePeer(trimmed) && !isLegacyMigratedToV4(trimmed)) return null
         val group = syncGroupDao.getActiveSyncGroup() ?: ensureInitialized()
         val localLegacyId = localLegacyAppInstanceIdProvider().ifBlank { group.localDeviceId }
         return computeUpgradeVerificationCode(localLegacyId, trimmed)

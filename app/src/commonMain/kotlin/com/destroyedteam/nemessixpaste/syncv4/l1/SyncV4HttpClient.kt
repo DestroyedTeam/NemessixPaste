@@ -505,7 +505,7 @@ class SyncV4HttpClient(
                             "L1_RESPONSE_BINDING_MISMATCH",
                             "Missing ${L1HttpHeaders.HEADER_SHA256} header",
                         )
-                val respFramedBody = response.readRawBytes()
+                val respFramedBody = readBoundedResponseBytes(response, MAX_L1_RESPONSE_BODY_BYTES)
 
                 val opened =
                     crypto
@@ -744,6 +744,50 @@ class SyncV4HttpClient(
             postRosterSync(peerDeviceId, target.first, target.second, requestJson)
         }
 
+    private suspend fun readBoundedResponseBytes(
+        response: HttpResponse,
+        maxBytes: Int = MAX_L1_RESPONSE_BODY_BYTES,
+    ): ByteArray {
+        val declared = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (declared != null && declared > maxBytes.toLong()) {
+            runCatching { response.bodyAsChannel().cancel(null) }
+            throw L1HttpTransportException(
+                413,
+                "L1_RESPONSE_TOO_LARGE",
+                "L1 HTTP response Content-Length ($declared) exceeds $maxBytes bytes",
+            )
+        }
+        val channel = response.bodyAsChannel()
+        val chunks = ArrayList<ByteArray>()
+        var totalRead = 0
+        val scratch = ByteArray(16 * 1024)
+        try {
+            while (true) {
+                val read = channel.readAvailable(scratch, 0, scratch.size)
+                if (read < 0) break
+                if (read == 0) continue
+                totalRead += read
+                if (totalRead > maxBytes) {
+                    throw L1HttpTransportException(
+                        413,
+                        "L1_RESPONSE_TOO_LARGE",
+                        "L1 HTTP response exceeded bounded limit ($maxBytes bytes)",
+                    )
+                }
+                chunks.add(scratch.copyOf(read))
+            }
+        } finally {
+            runCatching { channel.cancel(null) }
+        }
+        val out = ByteArray(totalRead)
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, offset)
+            offset += chunk.size
+        }
+        return out
+    }
+
     private suspend fun readBoundedErrorBody(
         response: HttpResponse,
         maxBytes: Int = MAX_UNTRUSTED_ERROR_READ_BYTES,
@@ -788,5 +832,6 @@ class SyncV4HttpClient(
     companion object {
         private const val MAX_UNTRUSTED_ERROR_BODY_CHARS = 256
         private const val MAX_UNTRUSTED_ERROR_READ_BYTES = 4096
+        private const val MAX_L1_RESPONSE_BODY_BYTES = 32 * 1024 * 1024
     }
 }
