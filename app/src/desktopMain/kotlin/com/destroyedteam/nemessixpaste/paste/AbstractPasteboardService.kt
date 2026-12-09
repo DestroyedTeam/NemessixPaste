@@ -95,7 +95,7 @@ abstract class AbstractPasteboardService :
                     lastPublishedTransferable = it
                     owner = true
                     try {
-                        writePasteboard(pasteItem, it)
+                        writePasteboard(pasteItem, it, localOnly)
                     } catch (error: Throwable) {
                         if (ownerTransferable === it) {
                             ownerTransferable = previousOwner
@@ -165,7 +165,7 @@ abstract class AbstractPasteboardService :
                     0L
                 }
             try {
-                writePasteboard(pasteData, produced)
+                writePasteboard(pasteData, produced, localOnly)
             } catch (error: Throwable) {
                 pasteReleaseService.removeLocalOnlySelfWrite(selfWriteToken)
                 if (ownerTransferable === produced || ownerTransferable === lastPublishedTransferable) {
@@ -198,6 +198,10 @@ abstract class AbstractPasteboardService :
         }
     }
 
+    override suspend fun updatePasteRecency(pasteData: PasteData) {
+        if (pasteData.id > 0L) currentPaste.pasteDao.updateCreateTime(pasteData.id)
+    }
+
     protected open fun publishClipboard(
         commit: PasteboardCommit?,
         publish: () -> Unit,
@@ -219,6 +223,22 @@ abstract class AbstractPasteboardService :
         transferable: DesktopWriteTransferable,
     ) {
         systemClipboard.setContents(transferable, this)
+    }
+
+    protected open fun writePasteboard(
+        pasteItem: PasteItem,
+        transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
+    ) {
+        writePasteboard(pasteItem, transferable)
+    }
+
+    protected open fun writePasteboard(
+        pasteData: PasteData,
+        transferable: DesktopWriteTransferable,
+        localOnly: Boolean,
+    ) {
+        writePasteboard(pasteData, transferable)
     }
 
     override suspend fun tryWriteRemotePasteboard(pasteData: PasteData): Result<Unit?> =

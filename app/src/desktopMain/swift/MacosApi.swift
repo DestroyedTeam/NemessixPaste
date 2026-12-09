@@ -8,6 +8,171 @@ import QuickLookThumbnailing
 import QuartzCore
 import Security
 import Vision
+import Darwin
+
+private let nexusInteropMaxResponseBytes = 64 * 1024
+
+private func trustedNexusInteropSocket(_ path: String) -> Bool {
+    let url = URL(fileURLWithPath: path)
+    let parentPath = url.deletingLastPathComponent().path
+    var parent = stat()
+    var socket = stat()
+    guard lstat(parentPath, &parent) == 0,
+          (parent.st_mode & S_IFMT) == S_IFDIR,
+          parent.st_uid == geteuid(),
+          (parent.st_mode & 0o022) == 0,
+          lstat(path, &socket) == 0,
+          (socket.st_mode & S_IFMT) == S_IFSOCK,
+          socket.st_uid == geteuid(),
+          (socket.st_mode & 0o777) == 0o600 else { return false }
+    return true
+}
+
+private func withUnixSocketAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T?) -> T? {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let bytes = Array(path.utf8) + [0]
+    let capacity = MemoryLayout.size(ofValue: address.sun_path)
+    guard bytes.count <= capacity else { return nil }
+    _ = withUnsafeMutableBytes(of: &address.sun_path) { destination in
+        bytes.withUnsafeBytes { source in
+            memcpy(destination.baseAddress, source.baseAddress, bytes.count)
+        }
+    }
+    return withUnsafePointer(to: &address) { addressPointer in
+        addressPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            body($0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+}
+
+private func waitForNexusSocket(_ fd: Int32, events: Int16, timeoutMillis: Int32) -> Int16? {
+    var descriptor = pollfd(fd: fd, events: events, revents: 0)
+    while true {
+        let result = poll(&descriptor, 1, timeoutMillis)
+        if result > 0 { return descriptor.revents }
+        if result == 0 { return nil }
+        if errno != EINTR { return nil }
+    }
+}
+
+/// Native, fail-closed UDS transport used by the production macOS client. The JVM test seam keeps
+/// the socket path injectable, while this helper enforces peer UID and native atomic I/O in the app.
+@_cdecl("deliverNexusDroidInteropV1")
+public func deliverNexusDroidInteropV1(
+    socketPath: UnsafePointer<CChar>,
+    requestJson: UnsafePointer<CChar>,
+    statusOut: UnsafeMutablePointer<Int32>
+) -> UnsafePointer<CChar>? {
+    statusOut.pointee = 3
+    let path = String(cString: socketPath)
+    guard trustedNexusInteropSocket(path) else {
+        var socket = stat()
+        statusOut.pointee = lstat(path, &socket) != 0 && errno == ENOENT ? 1 : 2
+        return nil
+    }
+    let request = Array(String(cString: requestJson).utf8) + [10]
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var noSigPipe: Int32 = 1
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return nil }
+
+    let flags = fcntl(fd, F_GETFL, 0)
+    guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return nil }
+    var connectError: Int32 = 0
+    let connected: Bool? = withUnixSocketAddress(path) { address, length in
+        let result = connect(fd, address, length)
+        if result == 0 { return true }
+        let initialError = errno
+        guard initialError == EINPROGRESS else {
+            connectError = initialError
+            return false
+        }
+        guard let revents = waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 500) else {
+            connectError = ETIMEDOUT
+            return false
+        }
+        guard (revents & (Int16(POLLOUT) | Int16(POLLERR) | Int16(POLLHUP))) != 0 else {
+            connectError = ETIMEDOUT
+            return false
+        }
+        var errorCode: Int32 = 0
+        var errorLength = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &errorCode, &errorLength) == 0 else {
+            connectError = errno
+            return false
+        }
+        if errorCode != 0 {
+            connectError = errorCode
+            return false
+        }
+        return true
+    }
+    guard connected == true else {
+        statusOut.pointee = (connectError == ENOENT || connectError == ECONNREFUSED) ? 1 : 3
+        return nil
+    }
+
+    var peerUid: uid_t = 0
+    var peerGid: gid_t = 0
+    guard getpeereid(fd, &peerUid, &peerGid) == 0, peerUid == geteuid() else {
+        statusOut.pointee = 2
+        return nil
+    }
+
+    var offset = 0
+    let writeDeadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+    while offset < request.count {
+        let sent: Int = request.withUnsafeBytes { raw in
+            send(fd, raw.baseAddress!.advanced(by: offset), request.count - offset, 0)
+        }
+        if sent > 0 {
+            offset += sent
+        } else if sent < 0 && errno == EINTR {
+            continue
+        } else if sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+            guard DispatchTime.now().uptimeNanoseconds < writeDeadline,
+                  waitForNexusSocket(fd, events: Int16(POLLOUT), timeoutMillis: 50) != nil else { return nil }
+        } else {
+            return nil
+        }
+    }
+    guard shutdown(fd, SHUT_WR) == 0 else { return nil }
+
+    var response = Data()
+    let deadline = DispatchTime.now().uptimeNanoseconds + 8_000_000_000
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while response.count < nexusInteropMaxResponseBytes && DispatchTime.now().uptimeNanoseconds < deadline {
+        guard let revents = waitForNexusSocket(
+            fd,
+            events: Int16(POLLIN) | Int16(POLLHUP) | Int16(POLLERR),
+            timeoutMillis: 250
+        ) else { continue }
+        let count = recv(fd, &buffer, min(buffer.count, nexusInteropMaxResponseBytes - response.count), 0)
+        if count > 0 {
+            response.append(contentsOf: buffer[0..<count])
+            if let newline = response.firstIndex(of: 10) {
+                response = response.prefix(upTo: newline)
+                break
+            }
+        } else if count == 0 {
+            break
+        } else if (revents & (Int16(POLLHUP) | Int16(POLLERR))) != 0 {
+            break
+        } else if errno == EINTR {
+            continue
+        } else if errno != EAGAIN && errno != EWOULDBLOCK {
+            return nil
+        }
+    }
+    guard !response.isEmpty else { return nil }
+    statusOut.pointee = 0
+    response.append(0)
+    return response.withUnsafeBytes { raw in
+        UnsafePointer<CChar>(strdup(raw.baseAddress!.assumingMemoryBound(to: CChar.self)))
+    }
+}
 
 @_cdecl("isReduceMotionEnabled")
 public func isReduceMotionEnabled() -> Bool {
@@ -23,20 +188,37 @@ public func isReduceMotionEnabled() -> Bool {
 @_cdecl("getPasteboardChangeCount")
 public func getPasteboardChangeCount(currentChangeCount: Int,
                                      isRemote: UnsafeMutablePointer<Bool>,
-                                     isNemessixPaste: UnsafeMutablePointer<Bool>) -> Int {
+                                     isNemessixPaste: UnsafeMutablePointer<Bool>,
+                                     isNexusDroidOrigin: UnsafeMutablePointer<Bool>,
+                                     isConcealed: UnsafeMutablePointer<Bool>) -> Int {
     let pasteboard = NSPasteboard.general
     let newChangeCount = pasteboard.changeCount
 
     isRemote.pointee = false
     isNemessixPaste.pointee = false
+    isNexusDroidOrigin.pointee = false
+    isConcealed.pointee = false
 
     if newChangeCount != currentChangeCount, let items = pasteboard.pasteboardItems {
         for item in items {
             for type in item.types {
-                if type.rawValue == "com.apple.is-remote-clipboard" {
+                if [
+                    "org.nspasteboard.ConcealedType",
+                    "org.nspasteboard.TransientType",
+                    "org.nspasteboard.AutoGeneratedType",
+                    "com.agilebits.onepassword",
+                    "com.typeit4me.clipping",
+                    "de.petermaurer.TransientPasteboardType",
+                ].contains(type.rawValue) {
+                    isConcealed.pointee = true
+                } else if type.rawValue == "com.apple.is-remote-clipboard" {
                     isRemote.pointee = true
                 } else if type.rawValue == "com.destroyedteam.nemessixpaste" {
                     isNemessixPaste.pointee = true
+                } else if type.rawValue == "dev.nexus.paste.origin" {
+                    isNemessixPaste.pointee = true
+                } else if type.rawValue == "dev.nexus.droid.origin" {
+                    isNexusDroidOrigin.pointee = true
                 }
             }
         }
@@ -80,7 +262,7 @@ func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount:
                                nativeType: String, size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
     size.pointee = 0
     let fileListType = "com.destroyedteam.nemessixpaste.file-urls-v1"
-    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType]
+    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType, "dev.nexus.droid.origin", "com.destroyedteam.nemessixpaste", "dev.nexus.paste.origin"]
     guard allowed.contains(nativeType) else { size.pointee = -1; return nil }
     guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
     guard let items = pasteboard.pasteboardItems else { return nil }
@@ -90,7 +272,9 @@ func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount:
     }
     let type = NSPasteboard.PasteboardType(nativeType)
     let matches = items.filter { $0.types.contains(type) }
-    guard matches.count <= 1 else { size.pointee = -3; return nil }
+    if nativeType != "dev.nexus.droid.origin" {
+        guard matches.count <= 1 else { size.pointee = -3; return nil }
+    }
     // Co-located image bytes can be an icon, body image, or another representation.
     // Keep the raw, generation-pinned bytes: a file URL does not make them expendable.
     // Presentation must not infer an extra attachment merely from this co-location.
@@ -110,7 +294,8 @@ func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount:
     } else {
         return nil
     }
-    guard data.count <= 64 * 1024 * 1024 else { size.pointee = -5; return nil }
+    let maxData = nativeType == "dev.nexus.droid.origin" ? 4096 : 64 * 1024 * 1024
+    guard data.count <= maxData else { size.pointee = -5; return nil }
     guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
     guard let result = malloc(max(data.count, 1)) else { size.pointee = -6; return nil }
     data.copyBytes(to: result.assumingMemoryBound(to: UInt8.self), count: data.count)
@@ -172,6 +357,47 @@ class LazyFilePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
     }
 }
 
+private let nemessixPasteOriginType = NSPasteboard.PasteboardType("com.destroyedteam.nemessixpaste")
+private let nexusPasteOriginType = NSPasteboard.PasteboardType("dev.nexus.paste.origin")
+private let nexusDroidOriginType = NSPasteboard.PasteboardType("dev.nexus.droid.origin")
+
+/// Adds stable family markers without replacing the producer's native representations. This is
+/// intentionally a separate operation from AWT publication so text, images, files, and lazy file
+/// providers all receive the same rename-compatible markers.
+@_cdecl("markPasteboardOriginMarkers")
+public func markPasteboardOriginMarkers(expectedChangeCount: Int32) -> Int32 {
+    let pasteboard = NSPasteboard.general
+    let expected = expectedChangeCount < 0 ? pasteboard.changeCount : Int(expectedChangeCount)
+    guard pasteboard.changeCount == expected else { return 0 }
+    guard !(pasteboard.pasteboardItems?.isEmpty ?? true),
+          pasteboard.changeCount == expected,
+          pasteboard.addTypes([nemessixPasteOriginType, nexusPasteOriginType], owner: nil) != 0,
+          pasteboard.setData(Data(), forType: nemessixPasteOriginType),
+          pasteboard.setData(Data(), forType: nexusPasteOriginType) else { return 0 }
+    return pasteboard.changeCount == expected ? 1 : 0
+}
+
+/// Test seam for exercising generation-pinned native pasteboard reads with arbitrary UTIs.
+@_cdecl("writePasteboardTestData")
+public func writePasteboardTestData(
+    nativeType: UnsafePointer<CChar>,
+    data: UnsafePointer<CChar>,
+    itemCount: Int32
+) -> Int32 {
+    guard itemCount > 0 else { return -1 }
+    let type = NSPasteboard.PasteboardType(String(cString: nativeType))
+    let value = Data(String(cString: data).utf8)
+    let items = (0..<Int(itemCount)).map { _ in
+        let item = NSPasteboardItem()
+        item.setData(value, forType: type)
+        return item
+    }
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.writeObjects(items) else { return -1 }
+    return Int32(pasteboard.changeCount)
+}
+
 @_cdecl("writeFilesToPasteboard")
 public func writeFilesToPasteboard(
     count: Int32,
@@ -202,12 +428,37 @@ public func writeFilesToPasteboard(
         // Lazy: data is provided via callback only when the pasteboard consumer reads it
         item.setDataProvider(provider, forTypes: [.fileURL])
         // Eager: mark as NemessixPaste to prevent self-consumption in the polling loop
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("com.destroyedteam.nemessixpaste"))
+        item.setData(Data(), forType: nemessixPasteOriginType)
+        item.setData(Data(), forType: nexusPasteOriginType)
         items.append(item)
     }
 
     let success = pasteboard.writeObjects(items)
     return success ? pasteboard.changeCount : -1
+}
+
+private func synthesizedBundleIdentifier(for application: NSRunningApplication) -> String {
+    let executable = application.executableURL?.lastPathComponent
+        ?? application.localizedName
+        ?? "process"
+    let sanitized = executable
+        .lowercased()
+        .unicodeScalars
+        .map { scalar in
+            (scalar.value >= 0x61 && scalar.value <= 0x7A) ||
+                (scalar.value >= 0x30 && scalar.value <= 0x39) ||
+                scalar.value == 0x2E || scalar.value == 0x2D || scalar.value == 0x5F
+                ? String(scalar)
+                : "_"
+        }
+        .joined()
+        .trimmingCharacters(in: CharacterSet(charactersIn: "._-"))
+    return "unbundled.\(sanitized.isEmpty ? "process" : sanitized)"
+}
+
+private func stableBundleIdentifier(for application: NSRunningApplication) -> String {
+    let bundleIdentifier = application.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return bundleIdentifier.isEmpty ? synthesizedBundleIdentifier(for: application) : bundleIdentifier
 }
 
 @_cdecl("getProvideDataCallCount")
@@ -381,6 +632,32 @@ public func mainToBack(
     }
 }
 
+@_cdecl("mainToBackForProcess")
+public func mainToBackForProcess(processIdentifier: Int64) {
+    DispatchQueue.main.async {
+        _ = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier))
+    }
+}
+
+@_cdecl("mainToBackAndPasteForProcess")
+public func mainToBackAndPasteForProcess(
+    processIdentifier: Int64,
+    keyCodesPointer: UnsafePointer<Int32>,
+    count: Int
+) {
+    let keyCodes = Array(UnsafeBufferPointer(start: keyCodesPointer, count: count))
+    DispatchQueue.main.async {
+        guard let targetPid = hideWindowAndActivateApp(hideTitle: "NemessixPaste", processIdentifier: pid_t(processIdentifier)) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid else { return }
+            keyCodes.withUnsafeBufferPointer { buffer in
+                guard let baseAddress = buffer.baseAddress else { return }
+                simulatePasteCommand(keyCodesPointer: baseAddress, count: buffer.count)
+            }
+        }
+    }
+}
+
 @_cdecl("mainToBackAndPaste")
 public func mainToBack(
     appName: UnsafePointer<CChar>,
@@ -515,7 +792,7 @@ private final class CapturedSearchFocusTarget: @unchecked Sendable {
     init(token: Int64, application: NSRunningApplication) {
         self.token = token
         self.application = application
-        self.bundleIdentifier = application.bundleIdentifier ?? ""
+        self.bundleIdentifier = stableBundleIdentifier(for: application)
         self.localizedName = application.localizedName ?? self.bundleIdentifier
         self.processIdentifier = application.processIdentifier
         // This is the stable public registry identity for the retained AXUIElement. It is never
@@ -546,8 +823,7 @@ private final class CapturedSearchFocusRegistry: @unchecked Sendable {
 
     func capture(_ application: NSRunningApplication) -> CapturedSearchFocusTarget? {
         guard !application.isTerminated,
-              application.processIdentifier > 0,
-              !(application.bundleIdentifier ?? "").isEmpty
+              application.processIdentifier > 0
         else { return nil }
 
         lock.lock()
@@ -1332,6 +1608,27 @@ public func searchToBackAndPaste(
     return status
 }
 
+@_cdecl("searchToBackAndControlVPaste")
+public func searchToBackAndControlVPaste(
+    targetToken: Int64,
+    generation: Int64,
+    request: Int64,
+    timeoutMillis: Int32
+) -> Int32 {
+    let keyCodes: [Int32] = [59, 9]
+    return keyCodes.withUnsafeBufferPointer { buffer in
+        guard let baseAddress = buffer.baseAddress else { return searchPasteFailed }
+        return searchToBackAndPaste(
+            targetToken: targetToken,
+            keyCodesPointer: baseAddress,
+            count: buffer.count,
+            generation: generation,
+            request: request,
+            timeoutMillis: timeoutMillis
+        )
+    }
+}
+
 private func hideWindowAndActivateApp(hideTitle: String, appName: String) -> pid_t? {
     let windows = NSApplication.shared.windows
     for window in windows {
@@ -1347,6 +1644,18 @@ private func hideWindowAndActivateApp(hideTitle: String, appName: String) -> pid
     return activateApp(appName: appName)
 }
 
+private func hideWindowAndActivateApp(hideTitle: String, processIdentifier: pid_t) -> pid_t? {
+    let windows = NSApplication.shared.windows
+    for window in windows where window.title == hideTitle {
+        if NSApp.isActive {
+            window.orderBack(nil)
+            NSApp.hide(nil)
+        }
+        break
+    }
+    return activateApp(processIdentifier: processIdentifier)
+}
+
 private func activateApp(appName: String) -> pid_t? {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: appName)
     if let app = apps.first {
@@ -1354,6 +1663,13 @@ private func activateApp(appName: String) -> pid_t? {
         return accepted ? app.processIdentifier : nil
     }
     return nil
+}
+
+private func activateApp(processIdentifier: pid_t) -> pid_t? {
+    guard processIdentifier > 0,
+          let app = NSRunningApplication(processIdentifier: processIdentifier) else { return nil }
+    let accepted = app.isActive || app.activate(options: [.activateIgnoringOtherApps])
+    return accepted ? app.processIdentifier : nil
 }
 
 @_cdecl("isSearchPasteTargetCurrent")
@@ -1530,9 +1846,9 @@ public func applyNativeShelfMaterial(_ rawPtr: UnsafeRawPointer?, _ isDarkValue:
 @_cdecl("getCurrentActiveAppInfo")
 public func getCurrentActiveAppInfo() -> UnsafePointer<CChar>? {
     if let currentApp = NSWorkspace.shared.frontmostApplication {
-        if let bundleIdentifier = currentApp.bundleIdentifier, let localizedName = currentApp.localizedName {
-            return UnsafePointer<CChar>(strdup("\(bundleIdentifier)\n\(localizedName)"))
-        }
+        let bundleIdentifier = stableBundleIdentifier(for: currentApp)
+        let localizedName = currentApp.localizedName ?? bundleIdentifier
+        return UnsafePointer<CChar>(strdup("\(bundleIdentifier)\n\(localizedName)"))
     }
     return nil
 }
@@ -1542,9 +1858,9 @@ public func getRunningApplications() -> UnsafePointer<CChar>? {
     let apps = NSWorkspace.shared.runningApplications
     var result = [String]()
     for app in apps {
-        guard app.activationPolicy == .regular,
-              let bundleId = app.bundleIdentifier,
-              let name = app.localizedName else { continue }
+        guard app.activationPolicy == .regular else { continue }
+        let bundleId = stableBundleIdentifier(for: app)
+        let name = app.localizedName ?? bundleId
         result.append("\(bundleId)\n\(name)")
     }
     if result.isEmpty { return nil }
@@ -2059,6 +2375,30 @@ public func simulatePasteCommandForGeneration(
     let pasted = completion.wait(timeoutMillis: timeoutMillis)
     searchPasteRequestGate.finish(request: request)
     return pasted
+}
+
+/// Android Emulator windows interpret the host paste chord as Ctrl+V, not macOS Cmd+V. Keep this
+/// fixed and independent of the user's macOS paste shortcut so the fallback cannot accidentally
+/// inject a Command event into QEMU.
+@_cdecl("simulateControlVPasteForGeneration")
+public func simulateControlVPasteForGeneration(
+    targetToken: Int64,
+    generation: Int64,
+    request: Int64,
+    timeoutMillis: Int32
+) -> Int32 {
+    let keyCodes: [Int32] = [59, 9] // Control, V
+    return keyCodes.withUnsafeBufferPointer { buffer in
+        guard let baseAddress = buffer.baseAddress else { return searchPasteFailed }
+        return simulatePasteCommandForGeneration(
+            targetToken: targetToken,
+            keyCodesPointer: baseAddress,
+            count: buffer.count,
+            generation: generation,
+            request: request,
+            timeoutMillis: timeoutMillis,
+        )
+    }
 }
 
 @_cdecl("checkAccessibilityPermissions")

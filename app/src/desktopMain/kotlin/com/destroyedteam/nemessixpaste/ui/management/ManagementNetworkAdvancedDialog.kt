@@ -253,7 +253,10 @@ private fun DiagnosticsSection(
         )
         if (expanded.value) {
             DiagnosticRow(copywriter.getText("network_advanced_diag_group"), status?.groupName.orEmpty())
-            DiagnosticRow(copywriter.getText("network_advanced_diag_epoch"), status?.epoch?.toString().orEmpty())
+            DiagnosticRow(
+                copywriter.getText("network_advanced_diag_epoch"),
+                status?.let { "${it.epoch} / ${it.activeKeyEpoch}" }.orEmpty(),
+            )
             DiagnosticRow(copywriter.getText("network_advanced_diag_role"), status?.localRole.orEmpty())
             DiagnosticRow(copywriter.getText("network_advanced_diag_storage"), storageMode)
             DiagnosticRow(

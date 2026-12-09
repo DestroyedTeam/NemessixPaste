@@ -100,6 +100,35 @@ internal data class MacShelfPreparedChoice(
     val preparationFailed: Boolean = false,
 )
 
+internal fun createPlainSearchPasteAction(
+    payload: () -> PasteData?,
+    registerSearchAction: (
+        pasteDataProvider: () -> PasteData?,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+        onInteropDelivered: suspend (PasteData) -> Unit,
+    ) -> (suspend () -> Unit),
+    writePlain: suspend (PasteData, PasteboardCommit) -> Boolean,
+    updateRecency: suspend (PasteData) -> Unit,
+): suspend () -> Unit {
+    val resolved = AtomicBoolean(false)
+    val resolvedPlain = AtomicReference<PasteData?>(null)
+    val resolveLock = Any()
+
+    fun resolvePlain(): PasteData? =
+        synchronized(resolveLock) {
+            if (resolved.compareAndSet(false, true)) {
+                resolvedPlain.set(payload()?.asPlainTextPaste())
+            }
+            resolvedPlain.get()
+        }
+
+    return registerSearchAction(
+        { resolvePlain() },
+        { _, commit -> resolvePlain()?.let { writePlain(it, commit) } == true },
+        updateRecency,
+    )
+}
+
 /** One request owns one bounded result, never a second global metadata or payload cache. */
 internal suspend fun prepareMacShelfChoice(
     data: PasteData,
@@ -545,11 +574,16 @@ internal fun createMacShelfPasteDecisionController(
             ) = manager.ownsSearchPasteDecision(requestId, session)
 
             override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit =
-                manager.createSearchPasteAction(1) { _, commit ->
-                    val plain = payload()
-                    if (plain == null) {
-                        false
-                    } else {
+                createPlainSearchPasteAction(
+                    payload = payload,
+                    registerSearchAction = { pasteDataProvider, preparePaste, onInteropDelivered ->
+                        manager.createSearchPasteActionWithInterop(
+                            pasteDataProvider = pasteDataProvider,
+                            preparePaste = preparePaste,
+                            onInteropDelivered = onInteropDelivered,
+                        )
+                    },
+                    writePlain = { plain, commit ->
                         pasteboard
                             .tryWritePasteboard(
                                 pasteData = plain,
@@ -558,8 +592,9 @@ internal fun createMacShelfPasteDecisionController(
                                 updateCreateTime = true,
                                 commit = commit,
                             ).getOrNull() != null
-                    }
-                }
+                    },
+                    updateRecency = { plain -> pasteboard.updatePasteRecency(plain) },
+                )
         }
     return MacShelfPasteDecisionController("macos", host, receiverProvider)
 }

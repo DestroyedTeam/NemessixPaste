@@ -224,60 +224,90 @@ class DesktopPasteMenuService(
     }
 
     override fun quickPasteFromMainWindow(pasteData: PasteData) {
+        val preparePaste: suspend (PasteboardCommit) -> Boolean = { commit ->
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteData = pasteData,
+                    localOnly = true,
+                    updateCreateTime = true,
+                    commit = commit,
+                ).getOrNull() != null
+        }
         val action =
-            desktopAppWindowManager.createMainPasteAction { commit ->
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteData,
-                        localOnly = true,
-                        updateCreateTime = true,
-                        commit = commit,
-                    ).getOrNull() != null
-            }
+            (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                ?.createMainPasteActionWithInterop(
+                    pasteData,
+                    preparePaste,
+                    onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                )
+                ?: desktopAppWindowManager.createMainPasteAction(preparePaste)
         menuScope.launch { action() }
     }
 
     override fun quickPasteFromSearchWindow(pasteData: PasteData) {
         val sequentialSteps = resolveSequentialP6StepsIfNeeded(pasteData)
         if (sequentialSteps != null && sequentialSteps.size > 1) {
-            val action =
-                desktopAppWindowManager.createSearchPasteAction(sequentialSteps.size) { index, commit ->
-                    val stepItem = sequentialSteps[index]
-                    val transient =
-                        PasteData(
-                            id = -1L,
-                            appInstanceId = appInfo.appInstanceId,
-                            pasteAppearItem = stepItem,
-                            pasteCollection = PasteCollection(emptyList()),
-                            pasteType = stepItem.getPasteType().type,
-                            size = stepItem.size,
-                            hash = stepItem.hash,
-                            pasteState = PasteState.LOADED,
-                        )
-                    pasteboardService
-                        .tryWritePasteboard(
-                            pasteData = transient,
-                            localOnly = true,
-                            primary = true,
-                            commit = commit,
-                        ).getOrNull() != null
+            val sequentialPasteData =
+                sequentialSteps.map { stepItem ->
+                    PasteData(
+                        id = -1L,
+                        appInstanceId = appInfo.appInstanceId,
+                        pasteAppearItem = stepItem,
+                        pasteCollection = PasteCollection(emptyList()),
+                        pasteType = stepItem.getPasteType().type,
+                        size = stepItem.size,
+                        hash = stepItem.hash,
+                        pasteState = PasteState.LOADED,
+                    )
                 }
+            val action =
+                (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                    ?.createSearchPasteActionWithInterop(
+                        pasteDataList = sequentialPasteData,
+                        preparePaste = { index, commit ->
+                            pasteboardService
+                                .tryWritePasteboard(
+                                    pasteData = sequentialPasteData[index],
+                                    localOnly = true,
+                                    primary = true,
+                                    commit = commit,
+                                ).getOrNull() != null
+                        },
+                        onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                    )
+                    ?: desktopAppWindowManager.createSearchPasteAction(sequentialSteps.size) { index, commit ->
+                        val transient = sequentialPasteData[index]
+                        pasteboardService
+                            .tryWritePasteboard(
+                                pasteData = transient,
+                                localOnly = true,
+                                primary = true,
+                                commit = commit,
+                            ).getOrNull() != null
+                    }
             menuScope.launch { action() }
             return
         }
 
+        val preparePaste: suspend (Int, PasteboardCommit) -> Boolean = { _, commit ->
+            // Record the frozen item identity/type, never clipboard contents.
+            logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteData = pasteData,
+                    localOnly = true,
+                    updateCreateTime = true,
+                    commit = commit,
+                ).getOrNull() != null
+        }
         val originalAction =
-            desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
-                // Record the frozen item identity/type, never clipboard contents.
-                logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteData,
-                        localOnly = true,
-                        updateCreateTime = true,
-                        commit = commit,
-                    ).getOrNull() != null
-            }
+            (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                ?.createSearchPasteActionWithInterop(
+                    pasteData,
+                    preparePaste,
+                    onInteropDelivered = { pasteboardService.updatePasteRecency(it) },
+                )
+                ?: desktopAppWindowManager.createSearchPasteAction(1, preparePaste)
         val action =
             macPasteDecisionController?.createPasteAction(pasteData, originalAction = originalAction) ?: originalAction
         menuScope.launch { action() }
@@ -374,17 +404,31 @@ class DesktopPasteMenuService(
                 )
             val action =
                 if (fromSearchWindow) {
-                    desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
-                        pasteboardService
-                            .tryWritePasteboard(
-                                pasteData = transient,
-                                localOnly = true,
-                                primary = true,
-                                commit = commit,
-                            ).getOrNull() != null
-                    }
+                    (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                        ?.createSearchPasteActionWithInterop(
+                            transient,
+                            preparePaste = { _, commit ->
+                                pasteboardService
+                                    .tryWritePasteboard(
+                                        pasteData = transient,
+                                        localOnly = true,
+                                        primary = true,
+                                        commit = commit,
+                                    ).getOrNull() != null
+                            },
+                            onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                        )
+                        ?: desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                            pasteboardService
+                                .tryWritePasteboard(
+                                    pasteData = transient,
+                                    localOnly = true,
+                                    primary = true,
+                                    commit = commit,
+                                ).getOrNull() != null
+                        }
                 } else {
-                    desktopAppWindowManager.createMainPasteAction { commit ->
+                    val preparePaste: suspend (PasteboardCommit) -> Boolean = { commit ->
                         pasteboardService
                             .tryWritePasteboard(
                                 pasteData = transient,
@@ -393,6 +437,13 @@ class DesktopPasteMenuService(
                                 commit = commit,
                             ).getOrNull() != null
                     }
+                    (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                        ?.createMainPasteActionWithInterop(
+                            transient,
+                            preparePaste,
+                            onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                        )
+                        ?: desktopAppWindowManager.createMainPasteAction(preparePaste)
                 }
             action()
         }
@@ -550,17 +601,31 @@ class DesktopPasteMenuService(
             )
         val action =
             if (fromSearchWindow) {
-                desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
-                    pasteboardService
-                        .tryWritePasteboard(
-                            pasteData = transientPasteData,
-                            localOnly = true,
-                            primary = true,
-                            commit = commit,
-                        ).getOrNull() != null
-                }
+                (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                    ?.createSearchPasteActionWithInterop(
+                        transientPasteData,
+                        preparePaste = { _, commit ->
+                            pasteboardService
+                                .tryWritePasteboard(
+                                    pasteData = transientPasteData,
+                                    localOnly = true,
+                                    primary = true,
+                                    commit = commit,
+                                ).getOrNull() != null
+                        },
+                        onInteropDelivered = { pasteboardService.updatePasteRecency(it) },
+                    )
+                    ?: desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                        pasteboardService
+                            .tryWritePasteboard(
+                                pasteData = transientPasteData,
+                                localOnly = true,
+                                primary = true,
+                                commit = commit,
+                            ).getOrNull() != null
+                    }
             } else {
-                desktopAppWindowManager.createMainPasteAction { commit ->
+                val preparePaste: suspend (PasteboardCommit) -> Boolean = { commit ->
                     pasteboardService
                         .tryWritePasteboard(
                             pasteData = transientPasteData,
@@ -569,6 +634,13 @@ class DesktopPasteMenuService(
                             commit = commit,
                         ).getOrNull() != null
                 }
+                (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                    ?.createMainPasteActionWithInterop(
+                        transientPasteData,
+                        preparePaste,
+                        onInteropDelivered = { pasteboardService.updatePasteRecency(transientPasteData) },
+                    )
+                    ?: desktopAppWindowManager.createMainPasteAction(preparePaste)
             }
         menuScope.launch { action() }
     }
@@ -770,11 +842,23 @@ class DesktopPasteMenuService(
             // Freeze ownership when the menu action is submitted, not after an IO queue delay.
             val action =
                 if (fromSearchWindow) {
-                    desktopAppWindowManager.createSearchPasteAction(
-                        1,
-                    ) { _, commit -> writePlainText(pasteData, commit) }
+                    (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                        ?.createSearchPasteActionWithInterop(
+                            pasteDataProvider = { pasteData.asPlainTextPaste() },
+                            preparePaste = { _, commit -> writePlainText(pasteData, commit) },
+                            onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                        )
+                        ?: desktopAppWindowManager.createSearchPasteAction(
+                            1,
+                        ) { _, commit -> writePlainText(pasteData, commit) }
                 } else {
-                    desktopAppWindowManager.createMainPasteAction { commit -> writePlainText(pasteData, commit) }
+                    (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                        ?.createMainPasteActionWithInterop(
+                            pasteDataProvider = { pasteData.asPlainTextPaste() },
+                            preparePaste = { commit -> writePlainText(pasteData, commit) },
+                            onInteropDelivered = { pasteboardService.updatePasteRecency(pasteData) },
+                        )
+                        ?: desktopAppWindowManager.createMainPasteAction { commit -> writePlainText(pasteData, commit) }
                 }
             val submittedAction =
                 if (fromSearchWindow && macPasteDecisionController != null) {

@@ -9,6 +9,15 @@ import java.util.concurrent.atomic.AtomicLong
 
 object MacAppUtils {
 
+    internal fun isAndroidEmulatorIdentifier(identifier: String): Boolean {
+        val normalized = identifier.trim().lowercase()
+        val executable = normalized.removePrefix("unbundled.")
+        return executable.startsWith("qemu-system-") ||
+            executable == "emulator" ||
+            normalized.contains("com.android.emulator") ||
+            normalized.contains("android emulator")
+    }
+
     fun saveAppIcon(
         bundleIdentifier: String,
         path: String,
@@ -27,6 +36,25 @@ object MacAppUtils {
     ) {
         INSTANCE.mainToBackAndPaste(appName, array, count)
     }
+
+    fun mainToBackForProcess(processIdentifier: Long) {
+        INSTANCE.mainToBackForProcess(processIdentifier)
+    }
+
+    fun mainToBackAndPasteForProcess(
+        processIdentifier: Long,
+        array: Pointer,
+        count: Int,
+    ) {
+        INSTANCE.mainToBackAndPasteForProcess(processIdentifier, array, count)
+    }
+
+    fun searchToBackAndControlVPaste(
+        targetToken: Long,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int = INSTANCE.searchToBackAndControlVPaste(targetToken, generation, request, timeoutMillis)
 
     fun startSearchFocusTargetMonitor() {
         INSTANCE.startSearchFocusTargetMonitor()
@@ -78,6 +106,13 @@ object MacAppUtils {
         request: Long,
         timeoutMillis: Int,
     ): Int = INSTANCE.searchToBackAndPaste(targetToken, array, count, generation, request, timeoutMillis)
+
+    fun simulateControlVPasteForGeneration(
+        targetToken: Long,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int = INSTANCE.simulateControlVPasteForGeneration(targetToken, generation, request, timeoutMillis)
 
     fun cancelSearchPasteRequest(request: Long): Boolean = INSTANCE.cancelSearchPasteRequest(request) != 0
 
@@ -273,6 +308,16 @@ internal object MacSearchPasteStatus {
             TIMED_OUT -> "timed_out"
             else -> "failed"
         }
+}
+
+internal object MacFocusRestoreStatus {
+    const val FAILED: Int = 0
+    const val EXACT: Int = 1
+    const val APPLICATION_ONLY: Int = 2
+    const val CANCELLED: Int = 3
+    const val TIMED_OUT: Int = 4
+
+    fun restored(status: Int): Boolean = status == EXACT || status == APPLICATION_ONLY
 }
 
 internal object MacSearchPasteRequestSource {

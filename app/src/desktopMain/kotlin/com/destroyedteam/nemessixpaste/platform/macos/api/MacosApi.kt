@@ -23,7 +23,23 @@ interface MacosApi : Library {
         currentChangeCount: Int,
         remote: IntByReference,
         isNemessixPaste: IntByReference,
+        isNexusDroidOrigin: IntByReference = IntByReference(),
+        isConcealed: IntByReference = IntByReference(),
     ): Int
+
+    fun markPasteboardOriginMarkers(expectedChangeCount: Int = -1): Int
+
+    fun writePasteboardTestData(
+        nativeType: String,
+        data: String,
+        itemCount: Int,
+    ): Int
+
+    fun deliverNexusDroidInteropV1(
+        socketPath: String,
+        requestJson: String,
+        statusOut: IntByReference,
+    ): Pointer?
 
     fun writeFilesToPasteboard(
         count: Int,
@@ -77,6 +93,14 @@ interface MacosApi : Library {
         count: Int,
     )
 
+    fun mainToBackForProcess(processIdentifier: Long)
+
+    fun mainToBackAndPasteForProcess(
+        processIdentifier: Long,
+        array: Pointer,
+        count: Int,
+    )
+
     /**
      * Captures the exact frontmost process plus its focused AX window/control in the native
      * registry. The returned string is versioned metadata; AX IPC itself is queued separately on
@@ -111,6 +135,13 @@ interface MacosApi : Library {
         targetToken: Long,
         array: Pointer,
         count: Int,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int
+
+    fun searchToBackAndControlVPaste(
+        targetToken: Long,
         generation: Long,
         request: Long,
         timeoutMillis: Int,
@@ -186,6 +217,13 @@ interface MacosApi : Library {
         targetToken: Long,
         array: Pointer,
         count: Int,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int
+
+    fun simulateControlVPasteForGeneration(
+        targetToken: Long,
         generation: Long,
         request: Long,
         timeoutMillis: Int,
