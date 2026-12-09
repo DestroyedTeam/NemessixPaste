@@ -50,6 +50,91 @@ class MacShelfPasteDecisionControllerTest {
         }
 
     @Test
+    fun `production plain action wiring resolves only at execution for prepare and interop`() =
+        runBlocking {
+            val host = MacDecisionTestHost(mixed())
+            var reads = 0
+            val writes = mutableListOf<PasteData>()
+            var prepared = false
+            lateinit var provider: () -> PasteData?
+            lateinit var prepare: suspend (Int, PasteboardCommit) -> Boolean
+            lateinit var onInteropDelivered: suspend (PasteData) -> Unit
+            val action =
+                createPlainSearchPasteAction(
+                    payload = {
+                        reads++
+                        host.data
+                    },
+                    registerSearchAction = {
+                        registeredProvider,
+                        registeredPrepare,
+                        registeredDelivered,
+                        ->
+                        provider = registeredProvider
+                        prepare = registeredPrepare
+                        onInteropDelivered = registeredDelivered
+                        {
+                            prepared = prepare(0, PasteboardCommit.IMMEDIATE)
+                        }
+                    },
+                    writePlain = { plain, _ ->
+                        writes += plain
+                        true
+                    },
+                    updateRecency = { plain -> writes += plain },
+                )
+            assertEquals(0, reads)
+            action()
+            assertTrue(prepared)
+            assertEquals(1, reads)
+            assertEquals(host.data.asPlainTextPaste()!!.toStoredJson(), writes.single().toStoredJson())
+
+            reads = 0
+            writes.clear()
+            val emulatorAction =
+                createPlainSearchPasteAction(
+                    payload = {
+                        reads++
+                        host.data
+                    },
+                    registerSearchAction = {
+                        registeredProvider,
+                        _,
+                        registeredDelivered,
+                        ->
+                        provider = registeredProvider
+                        onInteropDelivered = registeredDelivered
+                        {
+                            provider()?.let { onInteropDelivered(it) }
+                        }
+                    },
+                    writePlain = { _, _ -> error("emulator path must not prepare") },
+                    updateRecency = { plain -> writes += plain },
+                )
+            emulatorAction()
+            assertEquals(1, reads)
+            assertEquals(host.data.asPlainTextPaste()!!.toStoredJson(), writes.single().toStoredJson())
+
+            writes.clear()
+            val nullAction =
+                createPlainSearchPasteAction(
+                    payload = { null },
+                    registerSearchAction = { _, registeredPrepare, _ ->
+                        {
+                            assertFalse(registeredPrepare(0, PasteboardCommit.IMMEDIATE))
+                        }
+                    },
+                    writePlain = { plain, _ ->
+                        writes += plain
+                        true
+                    },
+                    updateRecency = { plain -> writes += plain },
+                )
+            nullAction()
+            assertTrue(writes.isEmpty())
+        }
+
+    @Test
     fun `unknown stale receiver and non Mac paths return frozen original without any preparation`() =
         runBlocking {
             for (target in listOf("macos", "windows", "linux-generic")) {

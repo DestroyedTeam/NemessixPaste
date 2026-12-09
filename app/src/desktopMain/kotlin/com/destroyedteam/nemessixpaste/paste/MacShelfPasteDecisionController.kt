@@ -100,6 +100,35 @@ internal data class MacShelfPreparedChoice(
     val preparationFailed: Boolean = false,
 )
 
+internal fun createPlainSearchPasteAction(
+    payload: () -> PasteData?,
+    registerSearchAction: (
+        pasteDataProvider: () -> PasteData?,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+        onInteropDelivered: suspend (PasteData) -> Unit,
+    ) -> (suspend () -> Unit),
+    writePlain: suspend (PasteData, PasteboardCommit) -> Boolean,
+    updateRecency: suspend (PasteData) -> Unit,
+): suspend () -> Unit {
+    val resolved = AtomicBoolean(false)
+    val resolvedPlain = AtomicReference<PasteData?>(null)
+    val resolveLock = Any()
+
+    fun resolvePlain(): PasteData? =
+        synchronized(resolveLock) {
+            if (resolved.compareAndSet(false, true)) {
+                resolvedPlain.set(payload()?.asPlainTextPaste())
+            }
+            resolvedPlain.get()
+        }
+
+    return registerSearchAction(
+        { resolvePlain() },
+        { _, commit -> resolvePlain()?.let { writePlain(it, commit) } == true },
+        updateRecency,
+    )
+}
+
 /** One request owns one bounded result, never a second global metadata or payload cache. */
 internal suspend fun prepareMacShelfChoice(
     data: PasteData,
@@ -544,27 +573,28 @@ internal fun createMacShelfPasteDecisionController(
                 session: MacSearchPasteSession,
             ) = manager.ownsSearchPasteDecision(requestId, session)
 
-            override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit {
-                val resolvedPlain = AtomicReference<PasteData?>(null)
-                return manager.createSearchPasteActionWithInterop(
-                    pasteDataProvider = {
-                        payload()?.asPlainTextPaste()?.also(resolvedPlain::set)
+            override fun createPlainAction(payload: () -> PasteData?): suspend () -> Unit =
+                createPlainSearchPasteAction(
+                    payload = payload,
+                    registerSearchAction = { pasteDataProvider, preparePaste, onInteropDelivered ->
+                        manager.createSearchPasteActionWithInterop(
+                            pasteDataProvider = pasteDataProvider,
+                            preparePaste = preparePaste,
+                            onInteropDelivered = onInteropDelivered,
+                        )
                     },
-                    preparePaste = { _, commit ->
-                        resolvedPlain.get()?.let { plain ->
-                            pasteboard
-                                .tryWritePasteboard(
-                                    pasteData = plain,
-                                    localOnly = true,
-                                    primary = true,
-                                    updateCreateTime = true,
-                                    commit = commit,
-                                ).getOrNull() != null
-                        } == true
+                    writePlain = { plain, commit ->
+                        pasteboard
+                            .tryWritePasteboard(
+                                pasteData = plain,
+                                localOnly = true,
+                                primary = true,
+                                updateCreateTime = true,
+                                commit = commit,
+                            ).getOrNull() != null
                     },
-                    onInteropDelivered = { plain -> pasteboard.updatePasteRecency(plain) },
+                    updateRecency = { plain -> pasteboard.updatePasteRecency(plain) },
                 )
-            }
         }
     return MacShelfPasteDecisionController("macos", host, receiverProvider)
 }

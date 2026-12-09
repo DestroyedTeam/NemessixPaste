@@ -761,11 +761,19 @@ class MacAppWindowManager(
                             interopPayloads?.getOrNull(index)
                                 ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
                                     resolvedPasteData = pasteData
-                                    NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                    if (!bridgeFailed) {
+                                        NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                    } else {
+                                        null
+                                    }
                                 }
                                 ?: interopPasteDataProviders?.getOrNull(index)?.invoke()?.let { pasteData ->
                                     resolvedPasteData = pasteData
-                                    NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                    if (!bridgeFailed) {
+                                        NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                    } else {
+                                        null
+                                    }
                                 }
                         }
                     if (!bridgeFailed && payload != null) {

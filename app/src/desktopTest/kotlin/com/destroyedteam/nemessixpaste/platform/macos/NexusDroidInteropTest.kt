@@ -277,6 +277,7 @@ class NexusDroidInteropTest {
 
         val sanitized = sanitizeAvdName("../../etc/passwd\u0000\u202Ebad\u2066name")
         assertNotNull(sanitized)
+        assertEquals("etcpasswdbadname", sanitized)
         assertTrue(sanitized.length <= 64)
         assertFalse(sanitized.contains('/'))
         assertFalse(sanitized.contains('\\'))
