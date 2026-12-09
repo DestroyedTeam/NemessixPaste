@@ -39,7 +39,6 @@ output*/
 /ai/
 /.claude/skills/ui-ux-pro-max/
 /docs/superpowers/
-web/dist/
 scheduled_tasks.lock
 skills-lock.json
 

@@ -25,7 +25,7 @@
 
 </div>
 
-**NemessixPaste** 是由 **DestroyedTeam** 独立维护、基于 **GNU AGPL-3.0** 协议公开发布的开源局域网通用剪贴板管理器与同步工具。它面向 macOS、Windows 与 Linux 提供一致的桌面体验，拥有完全独立的发现协议、端到端加密同步、本地存储、原生命令行工具与 Chrome 扩展。
+**NemessixPaste** 是由 **DestroyedTeam** 独立维护、基于 **GNU AGPL-3.0** 协议公开发布的开源局域网通用剪贴板管理器与同步工具。它面向 macOS、Windows 与 Linux 提供一致的桌面体验，拥有完全独立的发现协议、端到端加密同步、本地存储、原生命令行工具与桌面端集成。
 
 ## ✨ 核心特性
 
@@ -39,7 +39,6 @@
 - **🧠 有界内存与智能清理**：内置 G1GC 内存上限控制（`-Xmx512m`）、可配置非文件条目与文件备份体积上限及自动历史清理。
 - **🔍 本地离线 OCR**：全程离线从图片中提取文字，截图不会离开你的设备。
 - **🤖 内置 MCP 服务**：通过 Model Context Protocol 将剪贴板历史安全暴露给 AI 助手使用。
-- **🌍 独立 Chrome 扩展**：位于 `web/` 的独立浏览器扩展，使用独立存储并在同机桌面端运行时自动让位。
 - **⌨️ 原生命令行工具与 Headless 守护进程**：支持管道复制、粘贴、搜索、全屏模糊挑选、`$EDITOR` 原地编辑、`watch` 实时流式监听、终端配对及 Linux 服务器无界面常驻。详见[命令行指南](doc/zh/CLI.md)。
 
 ## 📦 下载与安装
@@ -94,32 +93,11 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-### 🌍 本地构建 Chrome 扩展
-
-Chrome 扩展位于 [`web/`](./web) 目录，通过 Gradle 构建（需要 Node.js >= 18）：
-
-1. 构建未打包扩展：
-
-   ```bash
-   ./gradlew :web:build
-   ```
-
-   构建产物输出到 `web/dist/`。
-
-2. 加载到 Chrome：
-
-   - 打开 `chrome://extensions/`
-   - 开启右上角 **开发者模式**
-   - 点击 **加载已解压的扩展程序**，选择 `web/dist/`
-
-日常调试可在 `web/` 目录下执行 `npm run dev` 进行快速迭代；修改 `core/` 共享 Kotlin/JS 源码后，需重新运行 `./gradlew :core:jsBrowserProductionLibraryDistribution`。
-
 ## 🗺️ 路线图
 
 **已发布支持（`v0.1.0`）：**
 - [x] **三端桌面体验对齐** — macOS、Windows 11（`.msi`/`.zip`）与 Linux Debian/Ubuntu（`.deb`/`.tar.gz`）的逐字节保真与无损 PNG 往返
 - [x] **原生命令行工具与 Headless 守护进程** — `nemessixpaste` / `nemessixpaste-cli` 终端工作流与 Linux 服务器常驻模式
-- [x] **独立 Chrome 扩展** — 浏览器剪贴板同步与同机桌面端自动协同
 - [x] **本地离线 OCR、MCP 服务与 SPAKE2 v3 局域网端到端加密同步**
 
 **桌面端近期重点（`v0.2` – `v0.3`）：**

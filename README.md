@@ -25,7 +25,7 @@
 
 </div>
 
-**NemessixPaste** is a standalone, open-source, LAN-first universal clipboard manager and synchronizer maintained by **DestroyedTeam** under the **GNU AGPL-3.0** license. It is built for cross-platform reliability across macOS, Windows, and Linux with independent discovery, end-to-end encrypted sync, local storage, a native CLI, and a Chrome extension.
+**NemessixPaste** is a standalone, open-source, LAN-first universal clipboard manager and synchronizer maintained by **DestroyedTeam** under the **GNU AGPL-3.0** license. It is built for cross-platform reliability across macOS, Windows, and Linux with independent discovery, end-to-end encrypted sync, local storage, and native desktop integrations.
 
 ## ✨ Features
 
@@ -39,7 +39,6 @@
 - **🧠 Bounded Memory & Smart Cleanup**: G1GC tuning (`-Xmx512m`), configurable non-file paste and file-backup size limits, and automatic history cleanup keep resource usage predictable.
 - **🔍 Built-in Offline OCR**: Extracts text from images locally with zero network calls — screenshots never leave your devices.
 - **🤖 MCP Server**: Exposes clipboard history to AI assistants via the Model Context Protocol.
-- **🌍 Independent Chrome Extension**: Built-in browser extension (`web/`) with independent storage and automatic desktop handoff on the same machine.
 - **⌨️ Native Command-Line Interface & Headless Daemon**: Pipe, paste, search, fuzzy-pick, edit in `$EDITOR`, stream live pastes with `watch`, pair devices, or run headless on Linux servers. See the [CLI Guide](doc/en/CLI.md).
 
 ## 📦 Download & Install
@@ -94,32 +93,11 @@ systemProp.https.proxyPassword=password
 systemProp.http.nonProxyHosts=*.nonproxyrepos.com|localhost
 ```
 
-### 🌍 Building the Chrome Extension
-
-The Chrome extension lives in [`web/`](./web) and is built via Gradle (requires Node.js >= 18):
-
-1. Build the unpacked extension:
-
-   ```bash
-   ./gradlew :web:build
-   ```
-
-   Output is emitted to `web/dist/`.
-
-2. Load it in Chrome:
-
-   - Open `chrome://extensions/`
-   - Enable **Developer mode**
-   - Click **Load unpacked** and select `web/dist/`
-
-To iterate rapidly on extension UI code, run `npm run dev` inside `web/` and reload the extension in Chrome. Re-run `./gradlew :core:jsBrowserProductionLibraryDistribution` whenever you change shared `core/` Kotlin/JS sources.
-
 ## 🗺️ Roadmap
 
 **Shipped (`v0.1.0`):**
 - [x] **Cross-platform desktop parity** — macOS, Windows 11 (`.msi`/`.zip`), and Linux Debian/Ubuntu (`.deb`/`.tar.gz`) with byte-exact clipboard fidelity & lossless PNG round-trip
 - [x] **Native CLI & headless daemon** — terminal workflow (`nemessixpaste` / `nemessixpaste-cli`) and Linux server mode
-- [x] **Independent Chrome extension** — browser clipboard sync with same-machine desktop handoff
 - [x] **Offline OCR, MCP Server & SPAKE2 v3 E2EE LAN sync**
 
 **Next Desktop Milestones (`v0.2` – `v0.3`):**

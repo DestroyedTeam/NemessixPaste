@@ -7,8 +7,5 @@
   ],
   "app/src/desktopTest/kotlin/com/destroyedteam/nemessixpaste/ui/management/ManagementRemainingPagesTest.kt": [
     "assertTrue(expected.contains(\"CrossPaste\"))"
-  ],
-  "web/src/components/settings/AboutView.tsx": [
-    "<br />Based on CrossPaste · AGPL-3.0 · © 2024 Compile Future"
   ]
 }

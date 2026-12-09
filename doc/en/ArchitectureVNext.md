@@ -6,12 +6,12 @@ This document records the architectural decisions for **NemessixPaste** beyond `
 
 ## 1. Strategic Architecture Decision: Shared Rust Core (Strangler-Fig)
 
-After auditing the `v0.1.0` codebase (~204k LOC across Kotlin Multiplatform, Compose Multiplatform, Swift, Win32/X11 bridges, Kotlin/Native CLI, and TypeScript Chrome extension; ~332 MB unpacked macOS bundle / ~164–350 MB RSS), NemessixPaste adopts an incremental **Shared Rust Core (`crates/nemessix-core`)** strategy rather than either a JVM-only dead end or a disruptive big-bang UI rewrite:
+After auditing the `v0.1.0` codebase (~204k LOC across Kotlin Multiplatform, Compose Multiplatform, Swift, Win32/X11 bridges, and Kotlin/Native CLI; ~332 MB unpacked macOS bundle / ~164–350 MB RSS), NemessixPaste adopts an incremental **Shared Rust Core (`crates/nemessix-core`)** strategy rather than either a JVM-only dead end or a disruptive big-bang UI rewrite:
 
 - **Why NOT Pure Rust UI (GPUI / Slint / Iced / Dioxus / egui) or Flutter?**
   - Rewriting ~100k LOC of production desktop UI and native window/focus/tray behavior into pre-1.0 GUI frameworks risks regressions on CJK IME, accessibility, and OS chrome — and **still fails the hard iOS Custom Keyboard Extension ~48–60 MB Jetsam memory ceiling**, where Flutter, Compose Multiplatform UI, and Tauri WebViews are terminated by iOS.
 - **Why Shared Rust Core (`crates/nemessix-core`)?**
-  - **Single zero-GC, high-performance native core** for macOS (`arm64`/`x64`), Windows (`x64`/`arm64`), Linux (`x64`/`arm64`), and future iOS (`UniFFI` Swift), Android (`UniFFI` Kotlin), CLI, and Chrome extension (`WASM`).
+  - **Single zero-GC, high-performance native core** for macOS (`arm64`/`x64`), Windows (`x64`/`arm64`), Linux (`x64`/`arm64`), future iOS (`UniFFI` Swift), Nexus Droid / Android (`UniFFI` Kotlin), and CLI.
   - **Immediate `v0.2+` wins**:
     - Powers offline CJK + English tokenization & POS tagging (`jieba-rs` MIT + `icu_segmenter` Unicode-3.0) with ~1 µs/sentence latency, allowing Desktop to remove the 14.45 MB `icu4j` dependency.
     - Powers cross-platform binary/rich-text codecs (`com.apple.flat-rtfd` v3 parser/writer, streaming RTF `\pict` extractor/writer, HTML asset extractor & bounded `data:image` rewriter, `WeChat_RichEdit_Format` & `QQ_Unicode_RichEdit_Format` XML codecs, `CompositePasteItem` IR, and `P1–P6` Paste Profile planner).
@@ -59,7 +59,7 @@ Empirical clipboard behavior across desktop IMs, web editors, and document suite
 | **`P6: SPLIT_OR_NATIVE_IM`** | (a) Optional native IM XML emitter on Windows (`WeChat_RichEdit_Format` / `QQ_Unicode_RichEdit_Format` with materialized local image paths); (b) Automatic sequential ordered paste (`Text -> Media/Files -> Text`) without accidental send; (c) Optional "Render as Long Image" fallback | WeChat, QQ/NTQQ, WeCom chat, Discord, Telegram, Slack, X/Twitter (Draft.js), Bilibili Dynamic/Column, and any **Text + Video/Audio/PDF** mix | Zero silent half-payload loss on inputs that structurally cannot parse inline HTML images or embedded media |
 
 **Hard OS / Browser Boundaries (Explicitly Handled)**:
-- Browsers forbid `https://` pages from reading `file://` image URLs in pasted HTML and forbid `navigator.clipboard.write()` from emitting `video/*`, `audio/*`, `application/pdf`, or OS file lists (Chrome extension routes file/media batches through the desktop Native Messaging host).
+- Browsers forbid `https://` pages from reading `file://` image URLs in pasted HTML and forbid `navigator.clipboard.write()` from emitting `video/*`, `audio/*`, `application/pdf`, or OS file lists; desktop integrations route file/media batches through the native host.
 - No universal cross-OS clipboard format atomically embeds playable video/audio/PDF inline with text across IMs/browsers; mixed text + non-image media always routes through **`P6`** explicit/sequential paste.
 - On Linux Wayland, NemessixPaste never eagerly probes unknown foreign custom MIME targets (such as Qt WeChat 4.0 private targets) to avoid `QWaylandDataOffer` pipe timeouts.
 
@@ -93,9 +93,9 @@ Two-stage offline pipeline running in `crates/nemessix-core` (lazy-loaded, 0 ms 
 
 ---
 
-## 5. Future Roadmap: Mobile Clients (Deferred — Not Active in v0.2)
+## 5. Future Roadmap: Mobile Clients & Nexus Droid (Deferred — Not Active in v0.2)
 
-Mobile clients (**iOS** and **Android**) are **deferred to future milestones** (`v0.4+` / `v1.0`) while desktop `v0.2`–`v0.3` ships first. However, the shared Rust core (`crates/nemessix-core`) is designed from Day 1 to satisfy mobile's hardest technical constraints so NemessixPaste avoids the poor "standalone app switching" UX of traditional mobile clipboard utilities:
+Mobile clients (**iOS** and **Nexus Droid / Android**) are **deferred to future milestones** (`v0.4+` / `v1.0`) while desktop `v0.2`–`v0.3` ships first. However, the shared Rust core (`crates/nemessix-core`) is designed from Day 1 to satisfy mobile's hardest technical constraints so NemessixPaste avoids the poor "standalone app switching" UX of traditional mobile clipboard utilities:
 
 - **iOS (100% Native SwiftUI/UIKit + `nemessix-core` via UniFFI over App Group WAL SQLite)**:
   - **Clipboard Shelf Keyboard Extension (`UIInputViewController`)**: 1-tap `insertText()` inside WeChat/Safari/Notes with zero paste-permission nag banner, staying well under iOS's **~48–60 MB Jetsam memory ceiling** (<20 MB RSS).
