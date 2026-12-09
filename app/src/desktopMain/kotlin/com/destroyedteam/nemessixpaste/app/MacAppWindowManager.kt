@@ -4,6 +4,7 @@ import androidx.compose.ui.awt.ComposeWindow
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteboardCommit
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
@@ -11,6 +12,8 @@ import com.destroyedteam.nemessixpaste.platform.macos.MacCapturedFocusTarget
 import com.destroyedteam.nemessixpaste.platform.macos.MacPasteUtils
 import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteRequestSource
 import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteStatus
+import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInterop
+import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropResult
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
@@ -549,6 +552,19 @@ class MacAppWindowManager(
             pasteFromSearchSession(size, preparePaste, expectedSession)
         }
 
+    internal fun createSearchPasteActionWithInterop(
+        pasteData: PasteData,
+        preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    ): suspend () -> Unit =
+        frozenMacSearchPasteAction(currentSearchPasteSession()) { expectedSession ->
+            pasteFromSearchSession(
+                size = 1,
+                preparePaste = preparePaste,
+                expectedSession = expectedSession,
+                interopPayload = NexusDroidInterop.payloadFor(pasteData, userDataPathProvider),
+            )
+        }
+
     override suspend fun hideSearchWindowAndPaste(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
@@ -561,6 +577,7 @@ class MacAppWindowManager(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
         expectedSession: MacSearchPasteSession,
+        interopPayload: com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropPayload? = null,
     ) {
         withCurrentSearchWindowFocusCancelled(expectedSession = expectedSession) { cancelledGeneration, target ->
             logger.info { "unActive search window" }
@@ -584,6 +601,52 @@ class MacAppWindowManager(
                         publication = publication,
                     )
                 }
+            if (MacAppUtils.isAndroidEmulatorIdentifier(target.bundleIdentifier)) {
+                if (!claimExplicitSearchDismissalIfOwned(
+                        cancelledGeneration,
+                    )
+                ) {
+                    return@withCurrentSearchWindowFocusCancelled
+                }
+                val delivered =
+                    if (interopPayload != null) {
+                        val restored =
+                            withContext(ioDispatcher) {
+                                MacAppUtils.restoreSearchFocusTarget(
+                                    targetToken = target.token,
+                                    generation = cancelledGeneration,
+                                    timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                                ) > 0
+                            }
+                        restored &&
+                            NexusDroidInterop.deliver(target.processIdentifier, interopPayload) ==
+                            NexusDroidInteropResult.DELIVERED
+                    } else {
+                        false
+                    }
+                if (delivered) return@withCurrentSearchWindowFocusCancelled
+
+                // Socket unavailable or a bridge fallback response: write the rich native
+                // pasteboard, restore the exact PID again, then inject Android's Ctrl+V.
+                if (!preparePaste(0, pasteboardCommit)) return@withCurrentSearchWindowFocusCancelled
+                if (!isExplicitSearchActionCurrent(cancelledGeneration)) return@withCurrentSearchWindowFocusCancelled
+                withContext(ioDispatcher) {
+                    MacAppUtils.restoreSearchFocusTarget(
+                        targetToken = target.token,
+                        generation = cancelledGeneration,
+                        timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                    )
+                }
+                runDirectedSearchPaste(cancelledGeneration) { request ->
+                    MacAppUtils.simulateControlVPasteForGeneration(
+                        targetToken = target.token,
+                        generation = cancelledGeneration,
+                        request = request,
+                        timeoutMillis = SEARCH_PASTE_COMPLETION_TIMEOUT_MILLIS,
+                    )
+                }
+                return@withCurrentSearchWindowFocusCancelled
+            }
             runGenerationOwnedPasteSequence(
                 size = size,
                 generation = cancelledGeneration,

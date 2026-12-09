@@ -21,6 +21,7 @@ pub enum TargetOs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TargetAppFamily {
+    AndroidEmulator,
     PlainTerminalOrCode,
     WeChat,
     QqNtqq,
@@ -70,6 +71,8 @@ pub enum PasteDeliveryMode {
     SequentialSteps,
     /// Must delegate from Chrome Extension to Desktop Native Messaging Host (video/audio/PDF/multi-file).
     DelegateToDesktopHost,
+    /// Nexus Droid Interop v1 Unix-domain-socket delivery.
+    NexusDroidInterop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +106,19 @@ pub struct PastePlan {
 pub fn classify_target_app(app_name: Option<&str>, window_title: Option<&str>) -> TargetAppFamily {
     let app = app_name.unwrap_or("").to_ascii_lowercase();
     let title = window_title.unwrap_or("").to_ascii_lowercase();
+
+    // Official Android Emulator/QEMU processes are commonly unbundled on macOS. Keep the
+    // classifier deliberately path/name based so the synthesized `unbundled.<name>` identity
+    // and bundled Android Studio emulator variants take the same Interop v1 route.
+    let emulator_name = app.strip_prefix("unbundled.").unwrap_or(&app);
+    if app.starts_with("unbundled.qemu-system-")
+        || emulator_name == "emulator"
+        || app.contains("com.android.emulator")
+        || app.contains("android emulator")
+        || title.contains("android emulator")
+    {
+        return TargetAppFamily::AndroidEmulator;
+    }
 
     if app.contains("wechat") || app.contains("weixin") || app.contains("微信") {
         if app.contains("work") || app.contains("wecom") || app.contains("企业微信") {
@@ -207,6 +223,23 @@ pub fn classify_target_app(app_name: Option<&str>, window_title: Option<&str>) -
 pub fn plan_paste(req: &PastePlanRequest) -> PastePlan {
     let family = classify_target_app(req.app_name.as_deref(), req.window_title.as_deref());
     let c = req.content;
+
+    if family == TargetAppFamily::AndroidEmulator {
+        return PastePlan {
+            target_family: family,
+            profile: PasteProfile::P6SplitOrNativeIm,
+            delivery_mode: PasteDeliveryMode::NexusDroidInterop,
+            emit_flat_rtfd: false,
+            emit_rtf_pict: false,
+            emit_html_data_uri: false,
+            emit_bitmap_image: c.image_count > 0,
+            emit_file_list: c.file_count > 0,
+            emit_plain_text: c.has_text,
+            emit_markdown_text: false,
+            max_inline_image_bytes: 0,
+            warning: None,
+        };
+    }
 
     // Explicit plain-text paste always yields P1.
     if req.force_plain_text || family == TargetAppFamily::PlainTerminalOrCode && c.image_count == 0 && c.file_count == 0 {
@@ -387,6 +420,22 @@ pub fn plan_paste(req: &PastePlanRequest) -> PastePlan {
 
     // Mixed Text + Images (the core user scenario!)
     match family {
+        // Kept explicit for exhaustiveness even though AndroidEmulator returns through the
+        // Interop v1 fast path above.
+        TargetAppFamily::AndroidEmulator => PastePlan {
+            target_family: family,
+            profile: PasteProfile::P6SplitOrNativeIm,
+            delivery_mode: PasteDeliveryMode::NexusDroidInterop,
+            emit_flat_rtfd: false,
+            emit_rtf_pict: false,
+            emit_html_data_uri: false,
+            emit_bitmap_image: c.image_count > 0,
+            emit_file_list: c.file_count > 0,
+            emit_plain_text: c.has_text,
+            emit_markdown_text: false,
+            max_inline_image_bytes: 0,
+            warning: None,
+        },
         TargetAppFamily::AppleNotesOrPages => PastePlan {
             target_family: family,
             profile: PasteProfile::P5NativeDocRich,
@@ -529,5 +578,56 @@ pub fn plan_paste(req: &PastePlanRequest) -> PastePlan {
             max_inline_image_bytes: 8 * 1024 * 1024,
             warning: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn content(has_text: bool, image_count: usize, file_count: usize) -> CompositeContentSummary {
+        CompositeContentSummary {
+            has_text,
+            image_count,
+            file_count,
+            link_count: 0,
+            total_blocks: 1 + image_count + file_count,
+        }
+    }
+
+    #[test]
+    fn classifies_unbundled_and_bundled_android_emulator_targets() {
+        for name in [
+            "unbundled.qemu-system-aarch64",
+            "unbundled.qemu-system-x86_64",
+            "unbundled.emulator",
+            "com.android.emulator",
+            "Android Emulator",
+        ] {
+            assert_eq!(
+                classify_target_app(Some(name), None),
+                TargetAppFamily::AndroidEmulator,
+                "target {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn android_emulator_uses_interop_for_text_images_files_and_composite() {
+        for (has_text, images, files) in [(true, 0, 0), (false, 1, 0), (false, 0, 2), (true, 2, 1)] {
+            let plan = plan_paste(&PastePlanRequest {
+                os: TargetOs::Macos,
+                app_name: Some("unbundled.qemu-system-aarch64".into()),
+                window_title: None,
+                force_plain_text: false,
+                allow_native_im_xml: false,
+                content: content(has_text, images, files),
+            });
+            assert_eq!(plan.target_family, TargetAppFamily::AndroidEmulator);
+            assert_eq!(plan.delivery_mode, PasteDeliveryMode::NexusDroidInterop);
+            assert_eq!(plan.emit_plain_text, has_text);
+            assert_eq!(plan.emit_bitmap_image, images > 0);
+            assert_eq!(plan.emit_file_list, files > 0);
+        }
     }
 }

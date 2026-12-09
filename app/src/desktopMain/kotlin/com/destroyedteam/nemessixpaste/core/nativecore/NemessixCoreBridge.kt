@@ -271,6 +271,7 @@ enum class TargetOs {
 
 @Serializable
 enum class TargetAppFamily {
+    ANDROID_EMULATOR,
     PLAIN_TERMINAL_OR_CODE,
     WE_CHAT,
     QQ_NTQQ,
@@ -308,6 +309,7 @@ enum class PasteDeliveryMode {
     NATIVE_IM_XML_ATOMIC,
     SEQUENTIAL_STEPS,
     DELEGATE_TO_DESKTOP_HOST,
+    NEXUS_DROID_INTEROP,
 }
 
 @Serializable

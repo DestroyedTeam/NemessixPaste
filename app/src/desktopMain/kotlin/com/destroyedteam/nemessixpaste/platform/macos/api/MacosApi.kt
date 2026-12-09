@@ -23,7 +23,10 @@ interface MacosApi : Library {
         currentChangeCount: Int,
         remote: IntByReference,
         isNemessixPaste: IntByReference,
+        isNexusDroidOrigin: IntByReference = IntByReference(),
     ): Int
+
+    fun markPasteboardOriginMarkers()
 
     fun writeFilesToPasteboard(
         count: Int,
@@ -186,6 +189,13 @@ interface MacosApi : Library {
         targetToken: Long,
         array: Pointer,
         count: Int,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int
+
+    fun simulateControlVPasteForGeneration(
+        targetToken: Long,
         generation: Long,
         request: Long,
         timeoutMillis: Int,

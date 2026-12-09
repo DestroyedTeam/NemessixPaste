@@ -23,12 +23,14 @@ public func isReduceMotionEnabled() -> Bool {
 @_cdecl("getPasteboardChangeCount")
 public func getPasteboardChangeCount(currentChangeCount: Int,
                                      isRemote: UnsafeMutablePointer<Bool>,
-                                     isNemessixPaste: UnsafeMutablePointer<Bool>) -> Int {
+                                     isNemessixPaste: UnsafeMutablePointer<Bool>,
+                                     isNexusDroidOrigin: UnsafeMutablePointer<Bool>) -> Int {
     let pasteboard = NSPasteboard.general
     let newChangeCount = pasteboard.changeCount
 
     isRemote.pointee = false
     isNemessixPaste.pointee = false
+    isNexusDroidOrigin.pointee = false
 
     if newChangeCount != currentChangeCount, let items = pasteboard.pasteboardItems {
         for item in items {
@@ -37,6 +39,10 @@ public func getPasteboardChangeCount(currentChangeCount: Int,
                     isRemote.pointee = true
                 } else if type.rawValue == "com.destroyedteam.nemessixpaste" {
                     isNemessixPaste.pointee = true
+                } else if type.rawValue == "dev.nexus.paste.origin" {
+                    isNemessixPaste.pointee = true
+                } else if type.rawValue == "dev.nexus.droid.origin" {
+                    isNexusDroidOrigin.pointee = true
                 }
             }
         }
@@ -80,7 +86,7 @@ func copyNativePasteboardBinary(_ pasteboard: NSPasteboard, expectedChangeCount:
                                nativeType: String, size: UnsafeMutablePointer<Int32>) -> UnsafeMutableRawPointer? {
     size.pointee = 0
     let fileListType = "com.destroyedteam.nemessixpaste.file-urls-v1"
-    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType]
+    let allowed = ["public.png", "public.tiff", "com.apple.flat-rtfd", "public.utf8-plain-text", "public.html", fileListType, "dev.nexus.droid.origin"]
     guard allowed.contains(nativeType) else { size.pointee = -1; return nil }
     guard pasteboard.changeCount == expectedChangeCount else { size.pointee = -2; return nil }
     guard let items = pasteboard.pasteboardItems else { return nil }
@@ -172,6 +178,23 @@ class LazyFilePasteboardProvider: NSObject, NSPasteboardItemDataProvider {
     }
 }
 
+private let nemessixPasteOriginType = NSPasteboard.PasteboardType("com.destroyedteam.nemessixpaste")
+private let nexusPasteOriginType = NSPasteboard.PasteboardType("dev.nexus.paste.origin")
+private let nexusDroidOriginType = NSPasteboard.PasteboardType("dev.nexus.droid.origin")
+
+/// Adds stable family markers without replacing the producer's native representations. This is
+/// intentionally a separate operation from AWT publication so text, images, files, and lazy file
+/// providers all receive the same rename-compatible markers.
+@_cdecl("markPasteboardOriginMarkers")
+public func markPasteboardOriginMarkers() {
+    let pasteboard = NSPasteboard.general
+    guard let items = pasteboard.pasteboardItems else { return }
+    for item in items {
+        item.setData(Data(), forType: nemessixPasteOriginType)
+        item.setData(Data(), forType: nexusPasteOriginType)
+    }
+}
+
 @_cdecl("writeFilesToPasteboard")
 public func writeFilesToPasteboard(
     count: Int32,
@@ -202,12 +225,34 @@ public func writeFilesToPasteboard(
         // Lazy: data is provided via callback only when the pasteboard consumer reads it
         item.setDataProvider(provider, forTypes: [.fileURL])
         // Eager: mark as NemessixPaste to prevent self-consumption in the polling loop
-        item.setData(Data(), forType: NSPasteboard.PasteboardType("com.destroyedteam.nemessixpaste"))
+        item.setData(Data(), forType: nemessixPasteOriginType)
+        item.setData(Data(), forType: nexusPasteOriginType)
         items.append(item)
     }
 
     let success = pasteboard.writeObjects(items)
     return success ? pasteboard.changeCount : -1
+}
+
+private func synthesizedBundleIdentifier(for application: NSRunningApplication) -> String {
+    let executable = application.executableURL?.lastPathComponent
+        ?? application.localizedName
+        ?? "process"
+    let sanitized = executable
+        .lowercased()
+        .map { character in
+            character.isLetter || character.isNumber || character == "." || character == "-" || character == "_"
+                ? String(character)
+                : "_"
+        }
+        .joined()
+        .trimmingCharacters(in: CharacterSet(charactersIn: "._-"))
+    return "unbundled.\(sanitized.isEmpty ? "process" : sanitized)"
+}
+
+private func stableBundleIdentifier(for application: NSRunningApplication) -> String {
+    let bundleIdentifier = application.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return bundleIdentifier.isEmpty ? synthesizedBundleIdentifier(for: application) : bundleIdentifier
 }
 
 @_cdecl("getProvideDataCallCount")
@@ -515,7 +560,7 @@ private final class CapturedSearchFocusTarget: @unchecked Sendable {
     init(token: Int64, application: NSRunningApplication) {
         self.token = token
         self.application = application
-        self.bundleIdentifier = application.bundleIdentifier ?? ""
+        self.bundleIdentifier = stableBundleIdentifier(for: application)
         self.localizedName = application.localizedName ?? self.bundleIdentifier
         self.processIdentifier = application.processIdentifier
         // This is the stable public registry identity for the retained AXUIElement. It is never
@@ -546,8 +591,7 @@ private final class CapturedSearchFocusRegistry: @unchecked Sendable {
 
     func capture(_ application: NSRunningApplication) -> CapturedSearchFocusTarget? {
         guard !application.isTerminated,
-              application.processIdentifier > 0,
-              !(application.bundleIdentifier ?? "").isEmpty
+              application.processIdentifier > 0
         else { return nil }
 
         lock.lock()
@@ -1530,9 +1574,9 @@ public func applyNativeShelfMaterial(_ rawPtr: UnsafeRawPointer?, _ isDarkValue:
 @_cdecl("getCurrentActiveAppInfo")
 public func getCurrentActiveAppInfo() -> UnsafePointer<CChar>? {
     if let currentApp = NSWorkspace.shared.frontmostApplication {
-        if let bundleIdentifier = currentApp.bundleIdentifier, let localizedName = currentApp.localizedName {
-            return UnsafePointer<CChar>(strdup("\(bundleIdentifier)\n\(localizedName)"))
-        }
+        let bundleIdentifier = stableBundleIdentifier(for: currentApp)
+        let localizedName = currentApp.localizedName ?? bundleIdentifier
+        return UnsafePointer<CChar>(strdup("\(bundleIdentifier)\n\(localizedName)"))
     }
     return nil
 }
@@ -1542,9 +1586,9 @@ public func getRunningApplications() -> UnsafePointer<CChar>? {
     let apps = NSWorkspace.shared.runningApplications
     var result = [String]()
     for app in apps {
-        guard app.activationPolicy == .regular,
-              let bundleId = app.bundleIdentifier,
-              let name = app.localizedName else { continue }
+        guard app.activationPolicy == .regular else { continue }
+        let bundleId = stableBundleIdentifier(for: app)
+        let name = app.localizedName ?? bundleId
         result.append("\(bundleId)\n\(name)")
     }
     if result.isEmpty { return nil }
@@ -2059,6 +2103,30 @@ public func simulatePasteCommandForGeneration(
     let pasted = completion.wait(timeoutMillis: timeoutMillis)
     searchPasteRequestGate.finish(request: request)
     return pasted
+}
+
+/// Android Emulator windows interpret the host paste chord as Ctrl+V, not macOS Cmd+V. Keep this
+/// fixed and independent of the user's macOS paste shortcut so the fallback cannot accidentally
+/// inject a Command event into QEMU.
+@_cdecl("simulateControlVPasteForGeneration")
+public func simulateControlVPasteForGeneration(
+    targetToken: Int64,
+    generation: Int64,
+    request: Int64,
+    timeoutMillis: Int32
+) -> Int32 {
+    let keyCodes: [Int32] = [59, 9] // Control, V
+    return keyCodes.withUnsafeBufferPointer { buffer in
+        guard let baseAddress = buffer.baseAddress else { return searchPasteFailed }
+        return simulatePasteCommandForGeneration(
+            targetToken: targetToken,
+            keyCodesPointer: baseAddress,
+            count: buffer.count,
+            generation: generation,
+            request: request,
+            timeoutMillis: timeoutMillis,
+        )
+    }
 }
 
 @_cdecl("checkAccessibilityPermissions")

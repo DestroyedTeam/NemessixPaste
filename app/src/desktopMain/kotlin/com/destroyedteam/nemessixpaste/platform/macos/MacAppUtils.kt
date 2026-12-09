@@ -9,6 +9,15 @@ import java.util.concurrent.atomic.AtomicLong
 
 object MacAppUtils {
 
+    internal fun isAndroidEmulatorIdentifier(identifier: String): Boolean {
+        val normalized = identifier.trim().lowercase()
+        val executable = normalized.removePrefix("unbundled.")
+        return normalized.startsWith("unbundled.qemu-system-") ||
+            executable == "emulator" ||
+            normalized.contains("com.android.emulator") ||
+            normalized.contains("android emulator")
+    }
+
     fun saveAppIcon(
         bundleIdentifier: String,
         path: String,
@@ -78,6 +87,13 @@ object MacAppUtils {
         request: Long,
         timeoutMillis: Int,
     ): Int = INSTANCE.searchToBackAndPaste(targetToken, array, count, generation, request, timeoutMillis)
+
+    fun simulateControlVPasteForGeneration(
+        targetToken: Long,
+        generation: Long,
+        request: Long,
+        timeoutMillis: Int,
+    ): Int = INSTANCE.simulateControlVPasteForGeneration(targetToken, generation, request, timeoutMillis)
 
     fun cancelSearchPasteRequest(request: Long): Boolean = INSTANCE.cancelSearchPasteRequest(request) != 0
 

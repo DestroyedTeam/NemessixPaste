@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.Clipboard
 import java.awt.datatransfer.Transferable
+import java.nio.charset.StandardCharsets
 import kotlin.time.Duration.Companion.milliseconds
 
 class MacosPasteboardService(
@@ -71,8 +72,9 @@ class MacosPasteboardService(
                 runCatching {
                     val remote = IntByReference()
                     val isNemessixPaste = IntByReference()
+                    val isNexusDroidOrigin = IntByReference()
                     MacosApi.INSTANCE
-                        .getPasteboardChangeCount(changeCount, remote, isNemessixPaste)
+                        .getPasteboardChangeCount(changeCount, remote, isNemessixPaste, isNexusDroidOrigin)
                         .let { currentChangeCount ->
                             if (changeCount != currentChangeCount) {
                                 logger.info { "currentChangeCount $currentChangeCount changeCount $changeCount" }
@@ -97,11 +99,18 @@ class MacosPasteboardService(
                                 if (isNemessixPaste.value != 0) {
                                     logger.debug { "Ignoring nemessixpaste change" }
                                 } else {
+                                    val droidOrigin =
+                                        if (isNexusDroidOrigin.value != 0) {
+                                            readNexusDroidOrigin(changeCount)
+                                        } else {
+                                            null
+                                        }
                                     var source: String? =
-                                        controlUtils
-                                            .ensureMinExecutionTime(delayTime = 20) {
-                                                appWindowManager.getCurrentActiveAppName()
-                                            }.getOrNull()
+                                        droidOrigin?.sourceLabel
+                                            ?: controlUtils
+                                                .ensureMinExecutionTime(delayTime = 20) {
+                                                    appWindowManager.getCurrentActiveAppName()
+                                                }.getOrNull()
 
                                     // On the initial clipboard read after launch, ignore NemessixPaste
                                     // as the apparent source app to avoid misattributing pre-existing items.
@@ -146,7 +155,7 @@ class MacosPasteboardService(
                                                     changeCount,
                                                 )
                                             val targetAppInstanceIds =
-                                                if (remote.value != 0) {
+                                                if (remote.value != 0 && droidOrigin == null) {
                                                     syncManager
                                                         .getSyncHandlers()
                                                         .filterValues { handler ->
@@ -193,8 +202,54 @@ class MacosPasteboardService(
         configManager.updateConfig("lastPasteboardChangeCount", changeCount)
     }
 
+    private fun readNexusDroidOrigin(expectedChangeCount: Int): NexusDroidOrigin? {
+        val size = IntByReference()
+        val pointer =
+            MacosApi.INSTANCE.copyPasteboardBinary(
+                expectedChangeCount,
+                "dev.nexus.droid.origin",
+                size,
+            ) ?: return null
+        return try {
+            if (size.value <= 0) return null
+            val json = pointer.getByteArray(0, size.value).toString(StandardCharsets.UTF_8)
+            val avdName =
+                Regex("\\\"avdName\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(json)?.groupValues?.get(1)
+                    ?: return null
+            val kind =
+                Regex("\\\"kind\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"").find(json)?.groupValues?.get(1)
+                    ?: return null
+            NexusDroidOrigin(avdName = avdName, kind = kind)
+        } finally {
+            Native.free(Pointer.nativeValue(pointer))
+        }
+    }
+
+    override fun writePasteboard(
+        pasteItem: com.destroyedteam.nemessixpaste.paste.item.PasteItem,
+        transferable: DesktopWriteTransferable,
+    ) {
+        super.writePasteboard(pasteItem, transferable)
+        MacosApi.INSTANCE.markPasteboardOriginMarkers()
+    }
+
+    override fun writePasteboard(
+        pasteData: PasteData,
+        transferable: DesktopWriteTransferable,
+    ) {
+        super.writePasteboard(pasteData, transferable)
+        MacosApi.INSTANCE.markPasteboardOriginMarkers()
+    }
+
     override suspend fun shutdown() {
         stop()
         captureConsumer.close()
     }
+}
+
+private data class NexusDroidOrigin(
+    val avdName: String,
+    val kind: String,
+) {
+    val sourceLabel: String get() = "Nexus Droid · $avdName"
 }

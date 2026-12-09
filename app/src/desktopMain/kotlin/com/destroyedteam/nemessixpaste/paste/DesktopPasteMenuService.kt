@@ -266,18 +266,21 @@ class DesktopPasteMenuService(
             return
         }
 
+        val preparePaste: suspend (Int, PasteboardCommit) -> Boolean = { _, commit ->
+            // Record the frozen item identity/type, never clipboard contents.
+            logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
+            pasteboardService
+                .tryWritePasteboard(
+                    pasteData = pasteData,
+                    localOnly = true,
+                    updateCreateTime = true,
+                    commit = commit,
+                ).getOrNull() != null
+        }
         val originalAction =
-            desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
-                // Record the frozen item identity/type, never clipboard contents.
-                logger.info { "History quick paste id=${pasteData.id} type=${pasteData.getType()}" }
-                pasteboardService
-                    .tryWritePasteboard(
-                        pasteData = pasteData,
-                        localOnly = true,
-                        updateCreateTime = true,
-                        commit = commit,
-                    ).getOrNull() != null
-            }
+            (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                ?.createSearchPasteActionWithInterop(pasteData, preparePaste)
+                ?: desktopAppWindowManager.createSearchPasteAction(1, preparePaste)
         val action =
             macPasteDecisionController?.createPasteAction(pasteData, originalAction = originalAction) ?: originalAction
         menuScope.launch { action() }
