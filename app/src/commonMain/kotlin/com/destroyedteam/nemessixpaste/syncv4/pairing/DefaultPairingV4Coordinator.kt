@@ -956,7 +956,11 @@ class DefaultPairingV4Coordinator(
                     return errorResponse(status, code, "Unattended invite token rejected ($code)")
                 }
             } else if (needsInteractiveApproval) {
-                if (attempt.authMethod == "TOKEN") {
+                val isTokenConfirmMode =
+                    attempt.authMethod == "TOKEN" && winSnapshot.joinMode == "ONE_TIME_TOKEN_CONFIRM"
+                val isTokenUnattendedMode =
+                    attempt.authMethod == "TOKEN" && winSnapshot.joinMode == "ONE_TIME_TOKEN_UNATTENDED"
+                if (isTokenConfirmMode) {
                     val beginResp =
                         crypto
                             .tokenMachineOp(
@@ -1020,7 +1024,10 @@ class DefaultPairingV4Coordinator(
                 }
 
                 if (resolution == null || !resolution.approve) {
-                    if (attempt.authMethod == "TOKEN") {
+                    val shouldRevokeToken =
+                        attempt.authMethod == "TOKEN" &&
+                            (resolution != null || !isTokenUnattendedMode)
+                    if (shouldRevokeToken) {
                         crypto.tokenMachineOp(
                             buildJsonObject {
                                 put("handle", winSnapshot.tokenMachineHandle)
@@ -1035,16 +1042,25 @@ class DefaultPairingV4Coordinator(
                 }
 
                 if (attempt.authMethod == "TOKEN") {
+                    val tokenConsumeOp =
+                        if (isTokenConfirmMode) {
+                            buildJsonObject {
+                                put("handle", winSnapshot.tokenMachineHandle)
+                                put("op", "approveAndConsume")
+                                put("nowMs", nowMs())
+                                put("claimantId", request.bDeviceId)
+                            }
+                        } else {
+                            buildJsonObject {
+                                put("handle", winSnapshot.tokenMachineHandle)
+                                put("op", "consumeUnattended")
+                                put("nowMs", nowMs())
+                            }
+                        }
                     val approveResp =
                         crypto
-                            .tokenMachineOp(
-                                buildJsonObject {
-                                    put("handle", winSnapshot.tokenMachineHandle)
-                                    put("op", "approveAndConsume")
-                                    put("nowMs", nowMs())
-                                    put("claimantId", request.bDeviceId)
-                                }.toString(),
-                            ).getOrThrow()
+                            .tokenMachineOp(tokenConsumeOp.toString())
+                            .getOrThrow()
                     if (approveResp["ok"]?.jsonPrimitive?.booleanOrNull != true) {
                         val status = approveResp["httpStatus"]?.jsonPrimitive?.intOrNull ?: 410
                         val code = approveResp["errorCode"]?.jsonPrimitive?.content ?: "PAIRING_INVITE_CONSUMED"

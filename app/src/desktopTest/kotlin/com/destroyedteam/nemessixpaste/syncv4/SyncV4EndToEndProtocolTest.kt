@@ -501,6 +501,116 @@ class SyncV4EndToEndProtocolTest {
         }
 
     @Test
+    fun `same machineHint joining via unattended invite URI prompts approval without PAIRING_INVALID_MODE`() =
+        testApplication {
+            assertTrue(crypto.isAvailable)
+            val sharedHwUuid = "SHARED-HOST-UNATTENDED-UUID-9988"
+            val nodeA = createNode("Host-Mac-Unattended")
+            val nodeB1 = createNode("Profile-1", platform = "macOS", hardwareUuid = sharedHwUuid)
+            val nodeB2 = createNode("Profile-2", platform = "macOS", hardwareUuid = sharedHwUuid)
+            val nodeB3 = createNode("Profile-3", platform = "macOS", hardwareUuid = sharedHwUuid)
+            val onlinePeers = mutableSetOf<String>()
+
+            lateinit var coordA: DefaultPairingV4Coordinator
+            application {
+                coordA =
+                    DefaultPairingV4Coordinator(
+                        crypto = crypto,
+                        syncGroupService = nodeA.groupService,
+                        localDeviceNameProvider = { nodeA.name },
+                        localPlatformProvider = { "macOS" },
+                        localEndpointsProvider = { listOf("http://localhost") },
+                        isPeerOnline = { it in onlinePeers },
+                    )
+                mountNodeRoutes(nodeA, coordA)
+            }
+            startApplication()
+
+            // 1. Pair Profile-1 normally via unattended invite URI
+            val wb1 = coordA.openWorkbench(role = "ADMIN", unattended = true)
+            val coordB1 =
+                DefaultPairingV4Coordinator(
+                    crypto = crypto,
+                    syncGroupService = nodeB1.groupService,
+                    localDeviceNameProvider = { nodeB1.name },
+                    localPlatformProvider = { "macOS" },
+                    localEndpointsProvider = { listOf("http://localhost") },
+                    localHardwareUuidProvider = { sharedHwUuid.encodeToByteArray() },
+                    httpClient = client,
+                )
+            val firstOutcome = coordB1.joinPeer(inviteUri = wb1.inviteUri, targetEndpoint = "http://localhost")
+            assertTrue(firstOutcome.paired, "Initial unattended invite join failed: ${firstOutcome.message}")
+            val b1Id = nodeB1.groupService.getLocalIdentity().deviceId
+            onlinePeers.add(b1Id)
+
+            // 2. Profile-2 with identical hardware UUID joins via ONE_TIME_TOKEN_UNATTENDED invite URI (G6-P1-01):
+            //    MUST pop pendingApproval (NOT fail with 400 PAIRING_INVALID_MODE!) and succeed on approval.
+            val wb2 = coordA.openWorkbench(role = "ADMIN", unattended = true)
+            val unattendedInviteUri = assertNotNull(wb2.inviteUri)
+            val coordB2 =
+                DefaultPairingV4Coordinator(
+                    crypto = crypto,
+                    syncGroupService = nodeB2.groupService,
+                    localDeviceNameProvider = { nodeB2.name },
+                    localPlatformProvider = { "macOS" },
+                    localEndpointsProvider = { listOf("http://localhost") },
+                    localHardwareUuidProvider = { sharedHwUuid.encodeToByteArray() },
+                    httpClient = client,
+                )
+            val cloneOutcome =
+                coroutineScope {
+                    val joinDeferred =
+                        async {
+                            coordB2.joinPeer(inviteUri = unattendedInviteUri, targetEndpoint = "http://localhost")
+                        }
+                    var pending = coordA.state.value.pendingApproval
+                    var tries = 0
+                    while (pending == null && tries < 50) {
+                        delay(20.milliseconds)
+                        pending = coordA.state.value.pendingApproval
+                        tries++
+                    }
+                    assertNotNull(
+                        pending,
+                        "Matching machineHint on unattended invite must pop interactive approval prompt",
+                    )
+                    assertEquals(b1Id, pending.matchedExistingDeviceId)
+                    assertTrue(pending.matchedExistingOnline)
+                    coordA.resolvePendingApproval(
+                        pending.sessionId,
+                        approve = true,
+                        replaceExistingDeviceId = null,
+                    )
+                    joinDeferred.await()
+                }
+            assertTrue(
+                cloneOutcome.paired,
+                "Approving matching machineHint via unattended invite failed: " +
+                    "${cloneOutcome.errorCode} ${cloneOutcome.message}",
+            )
+            val membersAfter = nodeA.groupService.getActiveMembers()
+            assertEquals(3, membersAfter.size)
+            val b2Record = membersAfter.first { it.deviceId == nodeB2.groupService.getLocalIdentity().deviceId }
+            assertNull(b2Record.machineHint, "Approved online clone must clear machineHint")
+
+            // 3. Replaying the now-consumed unattended invite URI must return PAIRING_INVITE_CONSUMED
+            val coordB3 =
+                DefaultPairingV4Coordinator(
+                    crypto = crypto,
+                    syncGroupService = nodeB3.groupService,
+                    localDeviceNameProvider = { nodeB3.name },
+                    localPlatformProvider = { "macOS" },
+                    localEndpointsProvider = { listOf("http://localhost") },
+                    localHardwareUuidProvider = { sharedHwUuid.encodeToByteArray() },
+                    httpClient = client,
+                )
+            val replayOutcome =
+                coordB3.joinPeer(inviteUri = unattendedInviteUri, targetEndpoint = "http://localhost")
+            assertFalse(replayOutcome.paired)
+            assertEquals("PAIRING_INVITE_CONSUMED", replayOutcome.errorCode)
+        }
+
+    @Test
     fun `L1 Noise_XX HTTP enforces AEAD encryption, replay rejection, stale gen 409, and probe`() =
         testApplication {
             assertTrue(crypto.isAvailable)
