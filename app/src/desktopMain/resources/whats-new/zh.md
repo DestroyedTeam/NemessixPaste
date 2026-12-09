@@ -1,3 +1,12 @@
+# [0.3.1] - 2026-12-09
+
+## NemessixPaste 0.3.1 更新内容
+
+自 `v0.3.0` 以来合入正式版 `0.3.1` 的变更汇总：
+
+- **新功能：** Nexus Droid clipboard interop v1 (#40)
+- **维护与构建：** remove obsolete Chrome extension (#38)
+
 # [0.3.0] - 2026-12-09
 
 ## NemessixPaste 0.3.0 更新内容

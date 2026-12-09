@@ -4,6 +4,14 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.3.1] - 2026-12-09
+
+### Features
+- Nexus Droid clipboard interop v1 (#40)
+
+### Maintenance & Tooling
+- remove obsolete Chrome extension (#38)
+
 ## [0.3.0] - 2026-12-09
 
 ### Features
