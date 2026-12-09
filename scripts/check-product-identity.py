@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 ALLOW = json.loads((ROOT / "scripts/identity-compatibility-allowlist.json").read_text(encoding="utf-8"))
 errors = []
-sources = ("app/src/", "core/src/", "shared/src/", "shared-ui/src/", "cli/src/", "e2e/src/", "web/src/")
+sources = ("app/src/", "core/src/", "shared/src/", "shared-ui/src/", "cli/src/", "e2e/src/")
 files = subprocess.check_output(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT
 ).decode().split("\0")
@@ -49,7 +49,6 @@ PRIVACY_SKIP_EXACT = {
     "doc/UPSTREAM_CHANGELOG.md",
     "UPSTREAM_NOTICES.md",
     "app/src/desktopMain/resources/legal/UPSTREAM_NOTICES.md",
-    "web/public/legal/UPSTREAM_NOTICES.md",
     "scripts/check-product-identity.py",
     "scripts/build-oss-test-update.sh",
     ".github/scripts/check-fork-release-isolation.sh",
@@ -85,13 +84,12 @@ for name in tracked_files:
 checks = {
     "settings.gradle.kts": 'rootProject.name = "NemessixPaste"',
     "app/build.gradle.kts": 'mainClass = "com.destroyedteam.nemessixpaste.NemessixPaste"',
-    "web/package.json": '"@nemessixpaste/core"',
     "UPSTREAM_NOTICES.md": "Copyright © 2024 Compile Future",
 }
 for name, required in checks.items():
     if required not in (ROOT / name).read_text(encoding="utf-8"):
         errors.append(f"missing identity/license invariant: {name}: {required}")
-for directory in ("app/src/desktopMain/resources/legal", "web/public/legal"):
+for directory in ("app/src/desktopMain/resources/legal",):
     if (ROOT / directory / "LICENSE.txt").read_bytes() != (ROOT / "LICENSE").read_bytes():
         errors.append(f"bundled license differs: {directory}")
     if (ROOT / directory / "UPSTREAM_NOTICES.md").read_bytes() != (ROOT / "UPSTREAM_NOTICES.md").read_bytes():

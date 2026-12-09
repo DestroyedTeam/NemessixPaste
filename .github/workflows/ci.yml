@@ -35,7 +35,6 @@ jobs:
     outputs:
       app: ${{ steps.filter.outputs.app }}
       cli: ${{ steps.filter.outputs.cli }}
-      web: ${{ steps.filter.outputs.web }}
       openssl: ${{ steps.filter.outputs.openssl }}
     steps:
       - uses: actions/checkout@v6
@@ -68,16 +67,6 @@ jobs:
               - 'build.gradle.kts'
               - 'gradle.properties'
               - '.github/workflows/ci.yml'
-            web:
-              - 'web/**'
-              - 'core/**'
-              - 'gradle/**'
-              - 'gradlew'
-              - 'gradlew.bat'
-              - 'settings.gradle.kts'
-              - 'build.gradle.kts'
-              - 'gradle.properties'
-              - '.github/workflows/ci.yml'
             # Bundled libcrypto pin: verify the download chain on the PR
             # instead of discovering a bad URL/SHA at release packaging time.
             openssl:
@@ -102,11 +91,9 @@ jobs:
           java-version: '21'
           check-latest: true
 
-      # Replaces the hand-rolled ~/.gradle actions/cache: entries are scoped per
-      # job (app-build and web-build no longer race to save one shared key, which
-      # let web-build's ~34 MB cache shadow app-build's full one), stale entries
-      # are still restored when a dependency bump changes the key, and writes only
-      # happen on main, so merges seed the cache that PRs consume.
+      # Replaces the hand-rolled ~/.gradle actions/cache: entries with a job-scoped
+      # Gradle cache that restores stale entries when dependency bumps change the key
+      # and writes only happen on main, so merges seed the cache that PRs consume.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
@@ -237,37 +224,6 @@ jobs:
           ./gradlew :cli:ktlintCheck :cli:cliNativeTest :cli:linkDebugExecutableLinuxX64
           :cli:linkReleaseExecutableLinuxArm64 :cli:linkReleaseExecutableMingwX64
 
-  web-build:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-          check-latest: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
-
-      - name: Build web extension
-        run: ./gradlew :web:build
-
-      - name: Test web extension
-        working-directory: web
-        run: npm test
-
   # Verifies the pinned libcrypto download chain (URL reachable, SHA-256
   # matching, staged paths lining up with conveyor.conf) whenever the pin or
   # packaging config changes, so a bad pin fails on the PR instead of at
@@ -304,7 +260,7 @@ jobs:
           exit $missing
 
   ci:
-    needs: [product-identity, app-build, cli-build, web-build, openssl-verify]
+    needs: [product-identity, app-build, cli-build, openssl-verify]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -313,15 +269,13 @@ jobs:
         run: |
           app_result="${{ needs.app-build.result }}"
           cli_result="${{ needs.cli-build.result }}"
-          web_result="${{ needs.web-build.result }}"
           openssl_result="${{ needs.openssl-verify.result }}"
           echo "app-build: $app_result"
           echo "cli-build: $cli_result"
-          echo "web-build: $web_result"
           echo "openssl-verify: $openssl_result"
           identity_result="${{ needs.product-identity.result }}"
           echo "product-identity: $identity_result"
-          for result in "$identity_result" "$app_result" "$cli_result" "$web_result" "$openssl_result"; do
+          for result in "$identity_result" "$app_result" "$cli_result" "$openssl_result"; do
             if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
               echo "CI failed"
               exit 1

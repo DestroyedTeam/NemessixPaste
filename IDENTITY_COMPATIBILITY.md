@@ -3,8 +3,7 @@
 ## Active independent identity
 
 NemessixPaste is 100% independent of upstream CrossPaste across product
-branding, network protocols, local/browser storage, OS integrations, and the
-Chrome extension:
+branding, network protocols, local storage, and OS integrations:
 
 - Product / repository / canonical folder: `NemessixPaste`
 - Kotlin packages, SQLDelight, and generated resources: `com.destroyedteam.nemessixpaste`
@@ -19,8 +18,6 @@ Chrome extension:
   - WebSocket, Pairing v3 (SPAKE2), and PeerAuth cryptographic domains: `nemessixpaste-*` / `NemessixPaste-*`
 - Local and browser storage:
   - Desktop SQLite database: `nemessixpaste.db` (plus `-wal` / `-shm`)
-  - Browser extension IndexedDB: `nemessixpaste` and `nemessixpaste-blobs`
-- Chrome extension identity: independent public manifest key and extension ID `khcifolmhblmhkcpmdpgpcmneloadanh`
 - Release and update channels: only DestroyedTeam-controlled release endpoints are used; upstream update channels and store identities are disabled and guarded.
 
 ### Coexistence and interoperability boundary
