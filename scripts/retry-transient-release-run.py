@@ -33,6 +33,10 @@ ACTIVE_RUN_STATUSES = frozenset({"queued", "in_progress", "requested", "waiting"
 class RetryControllerError(RuntimeError):
     """An API or input error that should fail the workflow step."""
 
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
 
 def validate_repo(repo: str) -> str:
     """Return *repo* when it is a strict GitHub ``owner/name`` value."""
@@ -141,12 +145,24 @@ class GitHubActionsApi:
                 "Authorization": f"Bearer {self._token}",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
+            data=b"" if method == "POST" else None,
             method=method,
         )
         try:
             with self._opener(request, timeout=30) as response:
-                return json.load(response)
-        except (HTTPError, URLError, TimeoutError) as exc:
+                status = getattr(response, "status", getattr(response, "code", "unknown"))
+                raw = response.read().decode("utf-8").strip()
+                try:
+                    return json.loads(raw) if raw else None
+                except json.JSONDecodeError as exc:
+                    raise RetryControllerError(
+                        f"GitHub Actions API returned invalid JSON: {method} {path} (HTTP {status})"
+                    ) from exc
+        except HTTPError as exc:
+            raise RetryControllerError(
+                f"GitHub Actions API request failed: {method} {path} (HTTP {exc.code})", status=exc.code
+            ) from exc
+        except (URLError, TimeoutError) as exc:
             raise RetryControllerError(f"GitHub Actions API request failed: {method} {path}") from exc
 
     def get_run(self, run_id: int) -> dict[str, Any]:
@@ -156,14 +172,14 @@ class GitHubActionsApi:
         return payload
 
     def get_jobs(self, run_id: int) -> list[dict[str, Any]]:
-        payload = self._request_json("GET", f"/actions/runs/{run_id}/jobs?filter=latest")
+        payload = self._request_json("GET", f"/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
         jobs = payload.get("jobs") if isinstance(payload, dict) else None
         if not isinstance(jobs, list):
             raise RetryControllerError("GitHub returned an invalid workflow jobs payload")
         return [job for job in jobs if isinstance(job, dict)]
 
     def get_annotations(self, job_id: int) -> list[dict[str, Any]]:
-        payload = self._request_json("GET", f"/actions/jobs/{job_id}/annotations")
+        payload = self._request_json("GET", f"/check-runs/{job_id}/annotations?per_page=100")
         if not isinstance(payload, list):
             raise RetryControllerError("GitHub returned an invalid job annotations payload")
         return [annotation for annotation in payload if isinstance(annotation, dict)]
@@ -179,8 +195,24 @@ def _annotations_for_jobs(api: GitHubActionsApi, run_id: int, jobs: Sequence[dic
             continue
         job_id = _job_id(job)
         if job_id is not None:
-            annotations[job_id] = api.get_annotations(job_id)
+            try:
+                annotations[job_id] = api.get_annotations(job_id)
+            except RetryControllerError as exc:
+                if exc.status not in (403, 404):
+                    raise
+                print(f"run {run_id}: warning: annotations unavailable for job {job_id}; continuing without them")
+                annotations[job_id] = []
     return annotations
+
+
+def _transient_target_names(jobs: Sequence[dict], annotations: Mapping[int, list[dict]]) -> set[str]:
+    return {
+        _job_label(job)
+        for job in jobs
+        if not _is_skipped(job)
+        and _is_failed_or_cancelled(job)
+        and is_transient_runner_failure(job, annotations.get(_job_id(job) or -1, []))[0]
+    }
 
 
 def _target_jobs_started_or_succeeded(jobs: Sequence[dict], target_names: set[str]) -> bool:
@@ -234,37 +266,46 @@ def run_retry_controller(
 
     current_run = api.get_run(validated_run_id)
     observed_attempt = int(current_run.get("run_attempt") or 1)
-    if observed_attempt > max_retries:
+    max_total_attempts = max_retries + 1
+    print(f"run {validated_run_id}: observed attempt {observed_attempt}")
+    if observed_attempt >= max_total_attempts:
+        print(f"run {validated_run_id}: exit: retry budget exhausted at attempt {observed_attempt}")
         return 0
     if current_run.get("status") in ACTIVE_RUN_STATUSES or current_run.get("conclusion") == "success":
+        print(f"run {validated_run_id}: exit: run is active or already successful")
         return 0
 
     jobs = api.get_jobs(validated_run_id)
     annotations = _annotations_for_jobs(api, validated_run_id, jobs)
-    should_retry, _ = classify_run_for_retry(jobs, annotations)
+    should_retry, reasons = classify_run_for_retry(jobs, annotations)
+    print(
+        f"run {validated_run_id}: classification={'transient' if should_retry else 'not transient'}; "
+        f"reasons={'; '.join(reasons)}"
+    )
     if not should_retry:
+        print(f"run {validated_run_id}: exit: no retry triggered")
         return 0
-    target_names = {
-        _job_label(job)
-        for job in jobs
-        if not _is_skipped(job)
-        and _is_failed_or_cancelled(job)
-        and is_transient_runner_failure(job, annotations.get(_job_id(job) or -1, []))[0]
-    }
+    target_names = _transient_target_names(jobs, annotations)
+    remaining_retries = max(0, max_total_attempts - observed_attempt)
 
-    for retry_index in range(max_retries):
-        sleep(float(backoff_schedule[min(retry_index, len(backoff_schedule) - 1)]))
+    for retry_index in range(remaining_retries):
+        delay = float(backoff_schedule[min(retry_index, len(backoff_schedule) - 1)])
+        print(f"run {validated_run_id}: backoff wait {delay:g}s before retry {retry_index + 1}/{remaining_retries}")
+        sleep(delay)
 
         # Do not collide with a person or another controller that already
         # advanced this workflow run while the backoff timer was running.
         before_retry = api.get_run(validated_run_id)
         before_attempt = int(before_retry.get("run_attempt") or observed_attempt)
         if before_attempt != observed_attempt:
+            print(f"run {validated_run_id}: exit: attempt advanced to {before_attempt} before rerun")
             return 0
         if before_retry.get("status") in ACTIVE_RUN_STATUSES or before_retry.get("conclusion") == "success":
+            print(f"run {validated_run_id}: exit: run became active or successful before rerun")
             return 0
 
         api.rerun_failed_jobs(validated_run_id)
+        print(f"run {validated_run_id}: rerun triggered for retry {retry_index + 1}/{remaining_retries}")
         deadline = monotonic() + poll_timeout
         while monotonic() < deadline:
             retried_run = api.get_run(validated_run_id)
@@ -276,18 +317,28 @@ def run_retry_controller(
             retried_jobs = api.get_jobs(validated_run_id)
             retried_annotations = _annotations_for_jobs(api, validated_run_id, retried_jobs)
             if _has_non_transient_failure(retried_jobs, retried_annotations):
-                return 0
-            if _target_jobs_started_or_succeeded(retried_jobs, target_names):
+                print(f"run {validated_run_id}: exit: non-transient failure observed after rerun")
                 return 0
 
-            retried_is_transient, _ = classify_run_for_retry(retried_jobs, retried_annotations)
+            retried_is_transient, retried_reasons = classify_run_for_retry(retried_jobs, retried_annotations)
             if retried_run.get("status") == "completed":
                 if retried_is_transient:
+                    target_names = _transient_target_names(retried_jobs, retried_annotations)
                     observed_attempt = retried_attempt
+                    print(
+                        f"run {validated_run_id}: attempt {retried_attempt} remains transient; "
+                        f"refreshing targets ({', '.join(sorted(target_names)) or 'none'}); "
+                        f"reasons={'; '.join(retried_reasons)}"
+                    )
                     break
+                print(f"run {validated_run_id}: exit: retry completed without a transient classification")
+                return 0
+            if _target_jobs_started_or_succeeded(retried_jobs, target_names):
+                print(f"run {validated_run_id}: runner acquired or target jobs succeeded")
                 return 0
             sleep(poll_interval)
         else:
+            print(f"run {validated_run_id}: exit: polling timed out")
             return 0
 
     return 0
