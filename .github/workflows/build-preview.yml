@@ -24,6 +24,9 @@ on:
       - 'scripts/release-pr.py'
       - 'scripts/packaged-runtime-guard.py'
       - 'scripts/tests/test_packaged_runtime_guard.py'
+      - 'scripts/retry-transient-release-run.py'
+      - 'scripts/tests/test_retry_transient_release_run.py'
+      - '.github/workflows/retry-release-build.yml'
       - 'scripts/macos-bundle-version.py'
       - 'scripts/linux-deb-finalize.py'
       - 'scripts/install-nemessixpaste-macos-local.sh'
@@ -95,7 +98,7 @@ jobs:
           - target: macos-arm64
             os: macos-15
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -131,6 +134,7 @@ jobs:
           python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
           python -m unittest discover -s scripts/tests -p 'test_linux_deb_finalize.py' -v
           python -m unittest discover -s scripts/tests -p 'test_packaged_runtime_guard.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_retry_transient_release_run.py' -v
       - name: Cache pinned JBR archive
         uses: actions/cache@v5
         with:

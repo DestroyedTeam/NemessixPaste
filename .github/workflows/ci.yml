@@ -28,6 +28,8 @@ jobs:
         run: bash .github/scripts/check-fork-release-isolation.sh
       - name: Verify Release PR automation contracts
         run: python3 -m unittest discover -s scripts/tests -p 'test_release_pr.py' -v
+      - name: Verify transient release retry contracts
+        run: python3 -m unittest discover -s scripts/tests -p 'test_retry_transient_release_run.py' -v
 
   changes:
     runs-on: ubuntu-latest

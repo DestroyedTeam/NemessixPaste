@@ -1,0 +1,41 @@
+name: Auto-Retry Transient Release Runner Failures
+
+on:
+  workflow_run:
+    workflows: ["Native Release Build & Smoke"]
+    types: [completed]
+
+concurrency:
+  group: retry-release-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry-transient-failure:
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.head_branch == 'main' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+      github.event.workflow_run.run_attempt <= 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Retry transient release runner failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/retry-transient-release-run.py
+          --repo "${{ github.repository }}"
+          --run-id "${{ github.event.workflow_run.id }}"
+          --max-retries 3
