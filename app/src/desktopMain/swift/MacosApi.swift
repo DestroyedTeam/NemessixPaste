@@ -2209,14 +2209,29 @@ public func bringToFront(windowTitle: UnsafePointer<CChar>, showDockIcon: Int32)
 }
 
 @_cdecl("setDockIconVisibility")
-public func setDockIconVisibility(showDockIcon: Int32) {
+public func setDockIconVisibility(
+    showDockIcon: Int32,
+    preserveActivation: Int32,
+    mainWindowTitle: UnsafePointer<CChar>
+) {
+    let title = String(cString: mainWindowTitle)
     DispatchQueue.main.async {
-        // Only restore the activation the policy switch itself took away (demoting to
-        // .accessory deactivates an active app, dropping the settings window focus
-        // mid-toggle). If the app is already inactive — e.g. the user closed the
-        // window and switched away before this async block ran — never steal focus.
+        // Hiding MainWindow can race AWT's asynchronous orderOut. Order it out on AppKit's
+        // serialized queue before demoting to .accessory so the policy change cannot leave a
+        // visible settings window without a Dock icon.
+        if showDockIcon == 0 && preserveActivation == 0 {
+            NSApplication.shared.windows
+                .first(where: { $0.title == title })?
+                .orderOut(nil)
+        }
+
+        // A config toggle while MainWindow remains visible may cause the policy switch itself to
+        // deactivate an active app. Re-activate only for that preserving path. A close/paste
+        // demotion must never steal focus from SearchWindow, BubbleWindow, or the paste target.
         let wasActive = NSApp.isActive
-        if applyActivationPolicy(showDockIcon: showDockIcon != 0) && wasActive {
+        if applyActivationPolicy(showDockIcon: showDockIcon != 0) &&
+            preserveActivation != 0 &&
+            wasActive {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
     }

@@ -178,8 +178,16 @@ object MacAppUtils {
         INSTANCE.bringToFront(appName, if (showDockIcon) 1 else 0)
     }
 
-    fun setDockIconVisibility(showDockIcon: Boolean) {
-        INSTANCE.setDockIconVisibility(if (showDockIcon) 1 else 0)
+    fun setDockIconVisibility(
+        showDockIcon: Boolean,
+        preserveActivation: Boolean,
+        mainWindowTitle: String,
+    ) {
+        INSTANCE.setDockIconVisibility(
+            if (showDockIcon) 1 else 0,
+            if (preserveActivation) 1 else 0,
+            mainWindowTitle,
+        )
     }
 
     fun getCurrentActiveAppInfo(): String? = MacosApi.getString(INSTANCE.getCurrentActiveAppInfo())
