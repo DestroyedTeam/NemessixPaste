@@ -206,7 +206,16 @@ interface MacosApi : Library {
         showDockIcon: Int,
     )
 
-    fun setDockIconVisibility(showDockIcon: Int)
+    /**
+     * Updates NSApplication.activationPolicy. Both flags are Int (0/1) to keep the JNA ABI
+     * aligned with Swift Int32. When preserveActivation is 0, native code must not activate the
+     * app after demoting it; this is used when the main window is being hidden or pasted away.
+     */
+    fun setDockIconVisibility(
+        showDockIcon: Int,
+        preserveActivation: Int,
+        mainWindowTitle: String,
+    )
 
     fun simulatePasteCommand(
         array: Pointer,

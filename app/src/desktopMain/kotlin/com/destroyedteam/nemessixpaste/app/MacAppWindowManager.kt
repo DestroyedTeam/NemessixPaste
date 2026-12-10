@@ -15,6 +15,7 @@ import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteRequestSourc
 import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteStatus
 import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInterop
 import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropResult
+import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
@@ -27,6 +28,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -37,6 +39,48 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
+
+internal data class MacDockIconRequest(
+    val showDockIcon: Boolean,
+    val preserveActivation: Boolean,
+)
+
+/**
+ * Computes the one native Dock-policy request for each main-window/config transition.
+ *
+ * The initial hidden state is intentionally silent: LSUIElement already starts the app as an
+ * accessory app, so startup must not flash the Dock or activate an app with no visible window.
+ */
+internal class MacDockIconPolicy {
+    private data class State(
+        val mainWindowVisible: Boolean,
+        val configShowDockIcon: Boolean,
+    )
+
+    private var previous: State? = null
+
+    @Synchronized
+    fun next(
+        mainWindowVisible: Boolean,
+        configShowDockIcon: Boolean,
+    ): MacDockIconRequest? {
+        val current = State(mainWindowVisible, configShowDockIcon)
+        val before = previous
+        previous = current
+        if (before == null) return null
+
+        val mainWindowChanged = before.mainWindowVisible != mainWindowVisible
+        val configChanged = before.configShowDockIcon != configShowDockIcon
+        if (!mainWindowChanged && (!configChanged || !mainWindowVisible)) return null
+
+        return MacDockIconRequest(
+            showDockIcon = mainWindowVisible && configShowDockIcon,
+            // Only a main-window hide is a non-preserving transition. Config changes while the
+            // settings window is open must retain its focus even when demoting to .accessory.
+            preserveActivation = mainWindowVisible || !before.mainWindowVisible,
+        )
+    }
+}
 
 class MacAppWindowManager(
     private val appInfo: AppInfo,
@@ -50,6 +94,7 @@ class MacAppWindowManager(
     private val searchWindowFocusCoordinator = MacWindowFocusCoordinator()
     private val searchWindowFocusOwnership = MacSearchWindowFocusOwnership()
     private val explicitSearchActionOwnership = MacExplicitSearchActionOwnership()
+    private val dockIconPolicy = MacDockIconPolicy()
     private val searchWindowFocusStateLock = Any()
     private val searchClipboardPublicationLock = Any()
     private var ownedSearchDecision: Pair<Long, MacSearchPasteSession>? = null
@@ -70,20 +115,28 @@ class MacAppWindowManager(
         // Installs a public NSWorkspace activation observer on AppKit main. Hotkey capture later
         // reads only its retained snapshot under a short native lock—never NSWorkspace/AX on AWT.
         ioScope.launch { MacAppUtils.startSearchFocusTargetMonitor() }
-        // Re-apply the Dock icon policy immediately when the setting is toggled
-        // while the main window is open (the toggle lives in the main window).
-        // setDockIconVisibility only switches the activation policy — it must not
-        // touch window visibility or focus, so a toggle racing a window hide can
-        // never re-show the window.
-        ioScope.launch {
-            lazyConfigManager.value.config
-                .map { it.showDockIcon }
-                .distinctUntilChanged()
-                .collect { showDockIcon ->
-                    if (getCurrentMainWindowInfo().show) {
-                        MacAppUtils.setDockIconVisibility(showDockIcon)
-                    }
+        // Keep the native activation policy derived from both inputs. Running this observer on
+        // the same serialized main coroutine scope as show/hide calls preserves the tray's
+        // hide-main-then-show-search ordering before requests enter AppKit's main queue.
+        mainCoroutineDispatcher.launch {
+            combine(
+                mainWindowInfo
+                    .map { it.show }
+                    .distinctUntilChanged(),
+                lazyConfigManager.value.config
+                    .map { it.showDockIcon }
+                    .distinctUntilChanged(),
+            ) { mainWindowVisible, configShowDockIcon ->
+                mainWindowVisible to configShowDockIcon
+            }.collect { (mainWindowVisible, configShowDockIcon) ->
+                dockIconPolicy.next(mainWindowVisible, configShowDockIcon)?.let { request ->
+                    MacAppUtils.setDockIconVisibility(
+                        showDockIcon = request.showDockIcon,
+                        preserveActivation = request.preserveActivation,
+                        mainWindowTitle = mainWindowTitle,
+                    )
                 }
+            }
         }
     }
 
