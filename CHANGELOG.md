@@ -4,6 +4,14 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.3.2] - 2026-12-10
+
+### Bug Fixes
+- **mac**: hide dock icon when main window closes (#43)
+
+### Maintenance & Tooling
+- retry transient macOS release runner failures (#42)
+
 ## [0.3.1] - 2026-12-09
 
 ### Features
