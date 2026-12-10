@@ -1,3 +1,12 @@
+# [0.3.2] - 2026-12-10
+
+## NemessixPaste 0.3.2 Release Notes
+
+Summary of verified changes included in NemessixPaste `0.3.2` since `v0.3.1`:
+
+- **Fix (mac):** Hide dock icon when main window closes (#43)
+- **Maintenance:** Retry transient macOS release runner failures (#42)
+
 # [0.3.1] - 2026-12-09
 
 ## NemessixPaste 0.3.1 Release Notes

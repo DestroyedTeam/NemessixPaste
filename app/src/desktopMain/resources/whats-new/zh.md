@@ -1,3 +1,12 @@
+# [0.3.2] - 2026-12-10
+
+## NemessixPaste 0.3.2 更新内容
+
+自 `v0.3.1` 以来合入正式版 `0.3.2` 的变更汇总：
+
+- **问题修复（mac）：** hide dock icon when main window closes (#43)
+- **维护与构建：** retry transient macOS release runner failures (#42)
+
 # [0.3.1] - 2026-12-09
 
 ## NemessixPaste 0.3.1 更新内容
