@@ -96,6 +96,8 @@ class MacAppWindowManager(
     private val searchWindowFocusOwnership = MacSearchWindowFocusOwnership()
     private val explicitSearchActionOwnership = MacExplicitSearchActionOwnership()
     private val dockIconPolicy = MacDockIconPolicy()
+    private val accessibilityPromptCooldown =
+        MacAccessibilityPromptCooldown(cooldownMillis = ACCESSIBILITY_PROMPT_COOLDOWN_MILLIS)
     private val searchWindowFocusStateLock = Any()
     private val searchClipboardPublicationLock = Any()
     private var ownedSearchDecision: Pair<Long, MacSearchPasteSession>? = null
@@ -265,34 +267,44 @@ class MacAppWindowManager(
         val toPaste = preparePaste()
         val prevAppId = prevMacAppInfo.value?.bundleIdentifier ?: ""
         if (toPaste) {
-            lazyShortcutKeysListener.value.beginPasteSuppression(
-                ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
-            )
-            val pair = macPasteUtils.getPasteMemory()
-            val previous = prevMacAppInfo.value
-            if (previous != null &&
-                previous.processIdentifier > 0L &&
-                MacAppUtils.isAndroidEmulatorIdentifier(previous.bundleIdentifier)
-            ) {
-                val ctrlV = Memory((2 * Int.SIZE_BYTES).toLong())
-                ctrlV.setInt(0, 59)
-                ctrlV.setInt(Int.SIZE_BYTES.toLong(), 9)
-                MacAppUtils.mainToBackAndPasteForProcess(
-                    previous.processIdentifier,
-                    ctrlV,
-                    2,
-                )
-            } else if (previous != null &&
-                previous.processIdentifier > 0L &&
-                previous.bundleIdentifier.startsWith("unbundled.")
-            ) {
-                MacAppUtils.mainToBackAndPasteForProcess(
-                    previous.processIdentifier,
-                    pair.first,
-                    pair.second,
-                )
+            val hasAccessibility =
+                withContext(ioDispatcher) { MacAppUtils.checkAccessibilityPermissions() }
+            if (!hasAccessibility) {
+                onAccessibilityPasteBlocked()
             } else {
-                MacAppUtils.mainToBackAndPaste(prevAppId, pair.first, pair.second)
+                val previous = prevMacAppInfo.value
+                val isAndroidEmulator =
+                    previous != null &&
+                        previous.processIdentifier > 0L &&
+                        MacAppUtils.isAndroidEmulatorIdentifier(previous.bundleIdentifier)
+                lazyShortcutKeysListener.value.beginPasteSuppression(
+                    ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+                    overrideKeyCodes = if (isAndroidEmulator) ANDROID_EMULATOR_CTRL_V_KEY_CODES else null,
+                )
+                val pair = macPasteUtils.getPasteMemory()
+                withContext(ioDispatcher) {
+                    if (isAndroidEmulator) {
+                        val ctrlV = Memory((2 * Int.SIZE_BYTES).toLong())
+                        ctrlV.setInt(0, 59)
+                        ctrlV.setInt(Int.SIZE_BYTES.toLong(), 9)
+                        MacAppUtils.mainToBackAndPasteForProcess(
+                            previous.processIdentifier,
+                            ctrlV,
+                            2,
+                        )
+                    } else if (previous != null &&
+                        previous.processIdentifier > 0L &&
+                        previous.bundleIdentifier.startsWith("unbundled.")
+                    ) {
+                        MacAppUtils.mainToBackAndPasteForProcess(
+                            previous.processIdentifier,
+                            pair.first,
+                            pair.second,
+                        )
+                    } else {
+                        MacAppUtils.mainToBackAndPaste(prevAppId, pair.first, pair.second)
+                    }
+                }
             }
         } else {
             val previous = prevMacAppInfo.value
@@ -347,28 +359,23 @@ class MacAppWindowManager(
                     return@action
                 }
                 if (!preparePaste(PasteboardCommit.IMMEDIATE)) return@action
+                val hasAccessibility =
+                    withContext(ioDispatcher) { MacAppUtils.checkAccessibilityPermissions() }
+                if (!hasAccessibility) {
+                    onAccessibilityPasteBlocked()
+                    return@action
+                }
                 val ctrlV = Memory((2 * Int.SIZE_BYTES).toLong())
                 ctrlV.setInt(0, 59)
                 ctrlV.setInt(Int.SIZE_BYTES.toLong(), 9)
                 // The emulator receives Ctrl+V, never the configured Cmd+V: arm suppression for the
                 // exact injected sequence so the synthetic events are recognized as ours.
-                val suppressionToken =
-                    lazyShortcutKeysListener.value.beginPasteSuppression(
-                        ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
-                        overrideKeyCodes = ANDROID_EMULATOR_CTRL_V_KEY_CODES,
-                    )
-                val posted =
-                    withContext(ioDispatcher) {
-                        if (!MacAppUtils.checkAccessibilityPermissions()) {
-                            false
-                        } else {
-                            MacAppUtils.mainToBackAndPasteForProcess(previous.processIdentifier, ctrlV, 2)
-                            true
-                        }
-                    }
-                if (!posted) {
-                    lazyShortcutKeysListener.value.abortPasteSuppression(suppressionToken)
-                    onAccessibilityPasteBlocked()
+                lazyShortcutKeysListener.value.beginPasteSuppression(
+                    ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
+                    overrideKeyCodes = ANDROID_EMULATOR_CTRL_V_KEY_CODES,
+                )
+                withContext(ioDispatcher) {
+                    MacAppUtils.mainToBackAndPasteForProcess(previous.processIdentifier, ctrlV, 2)
                 }
             } else {
                 val prepared = preparePaste(PasteboardCommit.IMMEDIATE)
@@ -989,14 +996,16 @@ class MacAppWindowManager(
                         // The shelf has already been hidden for item zero, so make one guarded exact
                         // restore attempt while the target lease is still alive. A newer recall
                         // advances the native generation and makes this operation fail closed.
-                        withContext(ioDispatcher) {
-                            MacAppUtils.restoreSearchFocusTarget(
-                                targetToken = target.token,
-                                generation = cancelledGeneration,
-                                timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
-                            )
-                        }
-                        if (!MacAppUtils.checkAccessibilityPermissions()) {
+                        val hasAccessibility =
+                            withContext(ioDispatcher) {
+                                MacAppUtils.restoreSearchFocusTarget(
+                                    targetToken = target.token,
+                                    generation = cancelledGeneration,
+                                    timeoutMillis = SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS,
+                                )
+                                MacAppUtils.checkAccessibilityPermissions()
+                            }
+                        if (!hasAccessibility) {
                             // WindowServer drops every posted keystroke without Accessibility. The
                             // native layer now reports that failure; prompt instead of claiming a
                             // silent "pasted" state while the target app stays empty.
@@ -1271,10 +1280,18 @@ class MacAppWindowManager(
         }
 
     override suspend fun toPaste() {
+        val hasAccessibility =
+            withContext(ioDispatcher) { MacAppUtils.checkAccessibilityPermissions() }
+        if (!hasAccessibility) {
+            onAccessibilityPasteBlocked()
+            return
+        }
         lazyShortcutKeysListener.value.beginPasteSuppression(
             ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
         )
-        macPasteUtils.simulatePasteCommand()
+        withContext(ioDispatcher) {
+            macPasteUtils.simulatePasteCommand()
+        }
     }
 
     private fun getReadySearchWindow(generation: Long): MacNativeWindowTarget? =
@@ -1345,6 +1362,7 @@ class MacAppWindowManager(
         const val SEARCH_FOCUS_RESTORE_TIMEOUT_MILLIS: Int = 500
         const val SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS: Int = 250
         const val SEARCH_TARGET_ACTION_WAIT_MILLIS: Long = 250L
+        const val ACCESSIBILITY_PROMPT_COOLDOWN_MILLIS: Long = MacAccessibilityPromptCooldown.DEFAULT_COOLDOWN_MILLIS
 
         /**
          * Virtual key codes posted into an Android Emulator (QEMU) window: Control (59) then V (9).
@@ -1357,11 +1375,42 @@ class MacAppWindowManager(
 
     /**
      * macOS silently drops every posted keystroke when Accessibility is not granted, so the native
-     * paste reports failure instead of claiming success. Surface a prompt instead of failing quietly.
+     * paste reports failure instead of claiming success. Surface a prompt at most once per
+     * [ACCESSIBILITY_PROMPT_COOLDOWN_MILLIS] instead of failing quietly or spamming TCC alerts.
      */
     private suspend fun onAccessibilityPasteBlocked() {
         logger.warn { "macOS paste blocked: Accessibility permission is not granted" }
-        withContext(ioDispatcher) { runCatching { MacAppUtils.requestAccessibilityPermissions() } }
+        if (accessibilityPromptCooldown.tryAcquirePrompt()) {
+            withContext(ioDispatcher) { runCatching { MacAppUtils.requestAccessibilityPermissions() } }
+        }
+    }
+}
+
+/**
+ * Rate-limits macOS Accessibility permission prompts so repeated paste attempts while Accessibility
+ * is revoked still log warnings without spamming TCC alerts or stealing focus.
+ */
+internal class MacAccessibilityPromptCooldown(
+    private val cooldownMillis: Long = DEFAULT_COOLDOWN_MILLIS,
+    private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val lastPromptAtMillis = AtomicLong(Long.MIN_VALUE)
+
+    fun tryAcquirePrompt(): Boolean {
+        while (true) {
+            val now = clockMillis()
+            val previous = lastPromptAtMillis.get()
+            if (previous != Long.MIN_VALUE && now - previous < cooldownMillis) {
+                return false
+            }
+            if (lastPromptAtMillis.compareAndSet(previous, now)) {
+                return true
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_MILLIS: Long = 30_000L
     }
 }
 

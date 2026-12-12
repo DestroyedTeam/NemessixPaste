@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -57,12 +58,13 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -357,19 +359,6 @@ internal fun resolveBigBangPasteTarget(
         BigBangPasteTarget.PlainText(activeText)
     }
 
-/** Swappable paste sink so the Bubble focus-handoff ordering can be asserted without native paste. */
-internal fun interface BigBangPasteSink {
-    fun paste(target: BigBangPasteTarget)
-}
-
-/**
- * Container-scoped paste override for the Bubble window.
- *
- * The Bubble host needs the card identity to prefer the original item, so it supplies this sink
- * instead of relying on [BigBangContentView]'s default text-only paste.
- */
-internal val LocalBigBangPasteSink = staticCompositionLocalOf<BigBangPasteSink?> { null }
-
 @Composable
 fun BigBangContentView(
     sourceText: String,
@@ -378,13 +367,13 @@ fun BigBangContentView(
     fromSearchWindow: Boolean = true,
     pasteData: PasteData? = null,
     hasOverriddenText: Boolean = false,
+    requestInitialFocus: Boolean = true,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
     val menuService = koinInject<DesktopPasteMenuService>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val inspectorCache = koinInject<InspectorAnalysisCache>()
     val platform = koinInject<Platform>()
-    val pasteSink = LocalBigBangPasteSink.current
 
     BigBangPanel(
         sourceText = sourceText,
@@ -393,6 +382,7 @@ fun BigBangContentView(
         showInlineOptionsButton = showInlineOptionsButton,
         isMac = platform.isMacos(),
         tokenCache = inspectorCache.tokenCache,
+        requestInitialFocus = requestInitialFocus,
         onPaste = {},
         onPasteWithSelectionState = { text, hasSelection ->
             // Invoke the paste BEFORE hiding the bubble. The search paste action asynchronously
@@ -411,24 +401,23 @@ fun BigBangContentView(
                     // An override replaces the source text with extracted/edited content, so pasting
                     // the original item would paste something the user is no longer looking at.
                     hasOverriddenText = hasOverriddenText,
-                    hasOriginalItem = pasteData != null && fromSearchWindow,
+                    hasOriginalItem = pasteData != null,
                 )
-            val sink = pasteSink
-            if (sink != null) {
-                sink.paste(target)
-            } else {
-                when (target) {
-                    is BigBangPasteTarget.OriginalItem -> {
-                        val original = pasteData
-                        if (original != null) {
+            when (target) {
+                is BigBangPasteTarget.OriginalItem -> {
+                    val original = pasteData
+                    if (original != null) {
+                        if (fromSearchWindow) {
                             menuService.quickPasteFromSearchWindow(original)
                         } else {
-                            menuService.quickPastePlainText(text, fromSearchWindow = fromSearchWindow)
+                            menuService.quickPasteFromMainWindow(original)
                         }
+                    } else {
+                        menuService.quickPastePlainText(text, fromSearchWindow = fromSearchWindow)
                     }
-                    is BigBangPasteTarget.PlainText -> {
-                        menuService.quickPastePlainText(target.text, fromSearchWindow = fromSearchWindow)
-                    }
+                }
+                is BigBangPasteTarget.PlainText -> {
+                    menuService.quickPastePlainText(target.text, fromSearchWindow = fromSearchWindow)
                 }
             }
             if (!fromSearchWindow) {
@@ -466,9 +455,16 @@ fun BigBangPanel(
     onOpenUrl: (String) -> Unit,
     onClose: () -> Unit,
     onPasteWithSelectionState: ((text: String, hasSelection: Boolean) -> Unit)? = null,
+    requestInitialFocus: Boolean = true,
 ) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val reducedMotion = LocalSearchShelfReducedMotion.current
+    val panelFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(requestInitialFocus) {
+        if (requestInitialFocus) {
+            runCatching { panelFocusRequester.requestFocus() }
+        }
+    }
     val granularity = optionsState.granularity
     val subSplitIdentifiers = optionsState.subSplitIdentifiers
     val hidePunctuation = optionsState.hidePunctuation
@@ -666,6 +662,8 @@ fun BigBangPanel(
         modifier =
             Modifier
                 .fillMaxSize()
+                .focusRequester(panelFocusRequester)
+                .focusable()
                 .onPreviewKeyEvent { event ->
                     shiftHeld = event.isShiftPressed
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

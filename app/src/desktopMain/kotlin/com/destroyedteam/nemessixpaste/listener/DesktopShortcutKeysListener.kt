@@ -138,19 +138,21 @@ class DesktopShortcutKeysListener(
 
             val sequence = pasteInjectionKeyDownSequence
             val index = pasteInjectionKeyDownIndex
-            val eventMask = eventModifierFamilyMask(nativeEvent)
-            val liveMask = liveModifierFamilyMask()
-            val matchesSynthetic =
-                index in sequence.indices &&
-                    nativeEvent.keyCode == sequence[index] &&
-                    matchesSyntheticModifiers(
-                        eventMask = eventMask,
-                        expectedMask = pasteInjectionModifierMask,
-                        liveMask = liveMask,
-                    )
-            if (!matchesSynthetic) {
+            if (index !in sequence.indices || nativeEvent.keyCode != sequence[index]) {
                 // A new physical chord (notably Shift+Cmd+V) must be allowed to reach the shortcut
                 // recognizer. Keep only an exact-event cleanup matcher for any A events in flight.
+                enterPasteSuppressionCleanupMode()
+                return@synchronized PasteInjectionEvent.INACTIVE
+            }
+
+            val eventMask = eventModifierFamilyMask(nativeEvent)
+            val matchesSynthetic =
+                matchesSyntheticModifiers(
+                    eventMask = eventMask,
+                    expectedMask = pasteInjectionModifierMask,
+                    liveMaskProvider = ::liveModifierFamilyMask,
+                )
+            if (!matchesSynthetic) {
                 enterPasteSuppressionCleanupMode()
                 return@synchronized PasteInjectionEvent.INACTIVE
             }
@@ -173,7 +175,7 @@ class DesktopShortcutKeysListener(
                 injectedPastePrimaryPressed &&
                 isSyntheticReleaseClear(
                     eventMask = eventModifierFamilyMask(nativeEvent),
-                    liveMask = liveModifierFamilyMask(),
+                    liveMaskProvider = ::liveModifierFamilyMask,
                 )
             ) {
                 activePasteSuppressionToken?.completion?.complete(true)
@@ -193,15 +195,18 @@ class DesktopShortcutKeysListener(
      * (e.g. stuck `SHIFT`), any extra family not reported by live `CGEventSource.flagsState`
      * is ignored so synthetic paste suppression is never defeated, while a real physically held
      * extra modifier (e.g. physical `Shift+Cmd+V` recall) still mismatches and dispatches.
+     *
+     * [liveMaskProvider] is only queried when [eventMask] carries extra modifiers beyond
+     * [expectedMask], avoiding hot-path JNA IPC on exact synthetic matches.
      */
     private fun matchesSyntheticModifiers(
         eventMask: Int,
         expectedMask: Int,
-        liveMask: Int?,
+        liveMaskProvider: () -> Int?,
     ): Boolean {
         if (eventMask == expectedMask) return true
-        if (liveMask == null) return false
         if ((eventMask and expectedMask) != expectedMask) return false
+        val liveMask = liveMaskProvider() ?: return false
         val extraModifiers = eventMask and expectedMask.inv()
         return (extraModifiers and liveMask) == 0
     }
@@ -213,10 +218,10 @@ class DesktopShortcutKeysListener(
      */
     private fun isSyntheticReleaseClear(
         eventMask: Int,
-        liveMask: Int?,
+        liveMaskProvider: () -> Int?,
     ): Boolean {
         if (eventMask == 0) return true
-        if (liveMask == null) return false
+        val liveMask = liveMaskProvider() ?: return false
         return (eventMask and liveMask) == 0
     }
 
@@ -272,16 +277,11 @@ class DesktopShortcutKeysListener(
                 return
             }
 
-            // Strip modifier families that libuiohook claims are held but WindowServer reports are
-            // not. Without this, a stuck SHIFT bit turns a physical Cmd+V into a phantom
-            // Shift+Cmd+V that the show_search shortcut swallows instead of pasting.
-            val liveMask = liveModifierFamilyMask()
-            val dispatchEvent =
-                if (liveMask != null) {
-                    sanitizeStaleModifiers(nativeEvent, liveMask)
-                } else {
-                    nativeEvent
-                }
+            // Strip modifier families that libuiohook claims are held while WindowServer reports a
+            // different non-zero physical modifier set (e.g. stuck SHIFT on physical Cmd+V). Skip
+            // JNA completely for plain typing (eventMask == 0) and preserve liveMask == 0 so
+            // third-party `.privateState` hotkeys and fast-release chords stay intact.
+            val dispatchEvent = sanitizeForShortcutDispatch(nativeEvent)
             val suppressNativeEvent =
                 shortcutKeys.shortcutKeysCore.value.eventConsumer
                     .accept(dispatchEvent)
@@ -290,21 +290,32 @@ class DesktopShortcutKeysListener(
                 nativeInputEventSuppressor.suppress(nativeEvent)
             }
         } else {
+            val dispatchEvent = sanitizeForShortcutDispatch(nativeEvent)
             val list: MutableList<KeyboardKeyDefine> = mutableListOf()
             val combineKeys = groupKeys[true]!!
             for (value in combineKeys.values) {
-                if (value.match(nativeEvent)) {
+                if (value.match(dispatchEvent)) {
                     list.add(value)
                 }
             }
 
             val noCombineKeys = groupKeys[false]!!
-            noCombineKeys[nativeEvent.keyCode]?.let {
+            noCombineKeys[dispatchEvent.keyCode]?.let {
                 list.add(it)
             }
 
             currentKeys.clear()
             currentKeys.addAll(list.sortedWith(comparator))
+        }
+    }
+
+    private fun sanitizeForShortcutDispatch(nativeEvent: NativeKeyEvent): NativeKeyEvent {
+        if (eventModifierFamilyMask(nativeEvent) == 0) return nativeEvent
+        val liveMask = liveModifierFamilyMask()
+        return if (liveMask != null && liveMask != 0) {
+            sanitizeStaleModifiers(nativeEvent, liveMask)
+        } else {
+            nativeEvent
         }
     }
 

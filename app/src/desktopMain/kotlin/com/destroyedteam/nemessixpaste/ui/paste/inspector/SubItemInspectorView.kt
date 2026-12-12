@@ -73,6 +73,7 @@ import com.composables.icons.materialsymbols.rounded.Exit_to_app
 import com.composables.icons.materialsymbols.rounded.Image
 import com.composables.icons.materialsymbols.rounded.Link
 import com.composables.icons.materialsymbols.rounded.Title
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
@@ -107,6 +108,7 @@ fun SubItemInspectorView(
     val copywriter = koinInject<GlobalCopywriter>()
     val inspectorCache = koinInject<InspectorAnalysisCache>()
     val menuService = koinInject<DesktopPasteMenuService>()
+    val appWindowManager = koinInject<DesktopAppWindowManager>()
 
     val cachedSubItems =
         remember(pasteData.id, pasteData.hash) {
@@ -132,12 +134,18 @@ fun SubItemInspectorView(
             } else {
                 menuService.quickPasteFromMainWindow(pasteData)
             }
+            if (!fromSearchWindow) {
+                appWindowManager.hideBubbleWindow()
+            }
         },
         onPasteWholeItem = {
             if (fromSearchWindow) {
                 menuService.quickPasteFromSearchWindow(pasteData)
             } else {
                 menuService.quickPasteFromMainWindow(pasteData)
+            }
+            if (!fromSearchWindow) {
+                appWindowManager.hideBubbleWindow()
             }
         },
         onSaveSubItemAs = { item -> menuService.saveSubItemAs(item) },
@@ -147,7 +155,6 @@ fun SubItemInspectorView(
         onOcrAndSplitWords = { item ->
             menuService.ocrSubItemForBigBang(item, onResult = onOpenBigBangWithText)
         },
-        canPasteWholeItem = fromSearchWindow,
     )
 }
 
@@ -163,7 +170,6 @@ fun SubItemInspectorPanel(
     onOpenSubItem: (ExtractedSubItem) -> Unit,
     onSplitWordsText: (String) -> Unit,
     onOcrAndSplitWords: (ExtractedSubItem) -> Unit,
-    canPasteWholeItem: Boolean = false,
 ) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val reducedMotion = LocalSearchShelfReducedMotion.current
@@ -426,7 +432,7 @@ fun SubItemInspectorPanel(
                         onPasteWholeItem?.invoke()
                     }
                 },
-                enabled = effectiveTargetItems.isNotEmpty() || canPasteWholeItem || onPasteWholeItem != null,
+                enabled = effectiveTargetItems.isNotEmpty() || onPasteWholeItem != null,
                 shape = actionShape,
                 colors =
                     ButtonDefaults.filledTonalButtonColors(

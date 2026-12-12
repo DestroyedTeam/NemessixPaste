@@ -369,4 +369,141 @@ class AppWindowManagerTest {
         assertFalse(manager.isBubbleWindowVisible())
         assertFalse(manager.bubbleWindowInfo.value.requestFocus, "hideBubbleWindow must clear requestFocus")
     }
+
+    @Test
+    fun `BubbleWindowInfo fromSearchWindow tracks SearchWindow visibility and preview state`() {
+        val manager = createWindowManager()
+
+        // SearchWindow hidden -> MainWindow-originated bubble
+        manager.showBubbleWindow(pasteId = 10L)
+        assertTrue(manager.isBubbleWindowVisible())
+        assertFalse(manager.bubbleWindowInfo.value.fromSearchWindow)
+
+        // SearchWindow PREVIEW only -> still not an interactive SearchWindow session
+        manager.showSearchWindowPreview()
+        manager.showBubbleWindow(pasteId = 11L)
+        assertFalse(manager.bubbleWindowInfo.value.fromSearchWindow)
+
+        // Interactive SearchWindow shown -> SearchWindow-originated bubble
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        manager.showBubbleWindow(pasteId = 12L)
+        assertTrue(manager.bubbleWindowInfo.value.fromSearchWindow)
+    }
+
+    @Test
+    fun `hideMainWindow hides MainWindow-opened bubble without disturbing SearchWindow-opened bubble`() {
+        val manager = createWindowManager()
+
+        // MainWindow-opened bubble closes with hideMainWindow().
+        manager.showMainWindow(WindowTrigger.MENU)
+        manager.showBubbleWindow(pasteId = 20L)
+        assertFalse(manager.bubbleWindowInfo.value.fromSearchWindow)
+        manager.hideMainWindow()
+        assertFalse(manager.isBubbleWindowVisible(), "hideMainWindow must close MainWindow-opened bubble")
+
+        // MainWindow-opened bubble also closes on matching hideMainWindowIfPresentation(), not stale ones.
+        manager.showMainWindow(WindowTrigger.MENU)
+        val firstMainPresentation = manager.getCurrentMainWindowInfo().presentationId
+        manager.showMainWindow(WindowTrigger.MENU)
+        val secondMainPresentation = manager.getCurrentMainWindowInfo().presentationId
+        manager.showBubbleWindow(pasteId = 21L)
+        manager.hideMainWindowIfPresentation(firstMainPresentation)
+        assertTrue(manager.isBubbleWindowVisible(), "stale main presentation must not hide bubble")
+        manager.hideMainWindowIfPresentation(secondMainPresentation)
+        assertFalse(manager.isBubbleWindowVisible(), "current main presentation hide must close MainWindow bubble")
+
+        // SearchWindow-opened bubble survives hideMainWindow().
+        manager.showMainWindow(WindowTrigger.MENU)
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        manager.showBubbleWindow(pasteId = 22L)
+        assertTrue(manager.bubbleWindowInfo.value.fromSearchWindow)
+        manager.hideMainWindow()
+        assertTrue(manager.isBubbleWindowVisible(), "hideMainWindow must not close a SearchWindow-opened bubble")
+    }
+
+    @Test
+    fun `toggleAutoBubble disabling closes active auto-bubble, blocks new auto-bubbles, and rolls back failed saves`() {
+        val configFlow = MutableStateFlow(DesktopAppConfig(language = "en", autoBubbleEnabled = true))
+        var persistWrites = true
+        val configManager =
+            mockk<DesktopConfigManager> {
+                every { config } returns configFlow
+                every { updateConfig(any<String>(), any()) } answers {
+                    if (persistWrites) {
+                        val key = firstArg<String>()
+                        val value = secondArg<Any>()
+                        configFlow.value = configFlow.value.copy(key, value)
+                    }
+                }
+            }
+        val platform = getPlatformUtils().platform
+        val appSize =
+            spyk(DesktopAppSize(platform, configManager)) {
+                every { getSearchWindowState(any()) } returns WindowState()
+            }
+        val manager = TestWindowManager(appSize, MockOS(), lazy { configManager })
+
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        manager.showBubbleWindow(pasteId = 30L, requestFocus = false, autoTriggered = true)
+        assertTrue(manager.isBubbleWindowVisible())
+
+        // Disabling autoBubble closes active auto-triggered bubble and blocks new ones while SearchWindow is open.
+        manager.toggleAutoBubble()
+        assertFalse(manager.autoBubbleEnabled.value)
+        assertFalse(manager.isBubbleWindowVisible(), "disabling autoBubble must close active auto-triggered bubble")
+
+        manager.showBubbleWindow(pasteId = 31L, requestFocus = false, autoTriggered = true)
+        assertFalse(
+            manager.isBubbleWindowVisible(),
+            "auto-triggered bubble must stay blocked while autoBubbleEnabled is false",
+        )
+
+        // Simulated disk save failure rolls _autoBubbleEnabled back to persisted config value.
+        persistWrites = false
+        manager.toggleAutoBubble()
+        assertFalse(
+            manager.autoBubbleEnabled.value,
+            "failed config persistence must roll back autoBubbleEnabled cleanly",
+        )
+    }
+
+    @Test
+    fun `hideSearchWindowIfPresentation with stale presentationId does not hide a newer presentation bubble`() {
+        val manager = createWindowManager()
+
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        val stalePresentation = manager.getCurrentSearchWindowInfo().presentationId
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        val activePresentation = manager.getCurrentSearchWindowInfo().presentationId
+        manager.showBubbleWindow(pasteId = 40L)
+        assertTrue(manager.isBubbleWindowVisible())
+
+        manager.hideSearchWindowIfPresentation(stalePresentation)
+        assertTrue(manager.getCurrentSearchWindowInfo().show)
+        assertTrue(manager.isBubbleWindowVisible(), "stale presentation hide must not close newer presentation bubble")
+
+        manager.hideSearchWindowIfPresentation(activePresentation)
+        assertFalse(manager.getCurrentSearchWindowInfo().show)
+        assertFalse(manager.isBubbleWindowVisible())
+    }
+
+    @Test
+    fun `MacAccessibilityPromptCooldown suppresses repeated prompts within 30s and allows again after cooldown`() {
+        var nowMillis = 1_000L
+        val cooldown =
+            MacAccessibilityPromptCooldown(
+                cooldownMillis = MacAccessibilityPromptCooldown.DEFAULT_COOLDOWN_MILLIS,
+                clockMillis = { nowMillis },
+            )
+
+        assertTrue(cooldown.tryAcquirePrompt(), "first blocked paste must trigger Accessibility prompt")
+        nowMillis += 1_000L
+        assertFalse(cooldown.tryAcquirePrompt(), "retry within 30s must not re-prompt")
+        nowMillis += 28_999L
+        assertFalse(cooldown.tryAcquirePrompt(), "retry at 29.999s must still stay within cooldown")
+        nowMillis += 1L
+        assertTrue(cooldown.tryAcquirePrompt(), "retry at >= 30s must prompt again")
+        nowMillis += 10_000L
+        assertFalse(cooldown.tryAcquirePrompt(), "cooldown must reset from the latest prompt timestamp")
+    }
 }

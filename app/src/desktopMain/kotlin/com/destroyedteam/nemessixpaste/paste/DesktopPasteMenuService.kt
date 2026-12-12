@@ -849,18 +849,22 @@ class DesktopPasteMenuService(
                 if (!buildAttempted) {
                     buildAttempted = true
                     cachedTransientData =
-                        extractor.buildPasteItemForSubItems(subItems)?.let { pasteItem ->
-                            PasteData(
-                                id = -1L,
-                                appInstanceId = appInfo.appInstanceId,
-                                pasteAppearItem = pasteItem,
-                                pasteCollection = PasteCollection(emptyList()),
-                                pasteType = pasteItem.getPasteType().type,
-                                size = pasteItem.size,
-                                hash = pasteItem.hash,
-                                pasteState = PasteState.LOADED,
-                            )
-                        }
+                        runCatching { extractor.buildPasteItemForSubItems(subItems) }
+                            .onFailure {
+                                logger.warn(it) { "Failed to materialize extracted sub-items for paste" }
+                            }.getOrNull()
+                            ?.let { pasteItem ->
+                                PasteData(
+                                    id = -1L,
+                                    appInstanceId = appInfo.appInstanceId,
+                                    pasteAppearItem = pasteItem,
+                                    pasteCollection = PasteCollection(emptyList()),
+                                    pasteType = pasteItem.getPasteType().type,
+                                    size = pasteItem.size,
+                                    hash = pasteItem.hash,
+                                    pasteState = PasteState.LOADED,
+                                )
+                            }
                 }
                 cachedTransientData
             }

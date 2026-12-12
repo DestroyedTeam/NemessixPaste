@@ -2277,6 +2277,14 @@ public func setDockIconVisibility(
 
 @_cdecl("simulatePasteCommand")
 public func simulatePasteCommand(keyCodesPointer: UnsafePointer<Int32>, count: Int) {
+    let checkOptionPrompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    let axOptions = [checkOptionPrompt: false] as CFDictionary
+    guard AXIsProcessTrustedWithOptions(axOptions) else {
+        NSLog(
+            "NemessixPaste simulatePasteCommand aborted: Accessibility permission missing (AXIsProcessTrusted=false)"
+        )
+        return
+    }
     guard let events = makePasteCommandEvents(keyCodesPointer: keyCodesPointer, count: count) else {
         return
     }
