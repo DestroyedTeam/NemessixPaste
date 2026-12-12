@@ -174,6 +174,44 @@ public func deliverNexusDroidInteropV1(
     }
 }
 
+/// Live hardware modifier bitmask from `CGEventSource.flagsState(.combinedSessionState)`.
+/// `libuiohook` latches its own static `current_modifiers` mask on macOS and can stay stuck
+/// (for example `maskShift` after a Secure Input prompt) long after the key was released.
+/// The JVM shortcut listener cross-checks every candidate shortcut against this authoritative
+/// WindowServer state so a stale hook bit can never hijack a physical `Cmd+V` or defeat
+/// synthetic paste suppression.
+///
+/// Layout (stable ABI, keep in sync with `MacAppUtils.decodeLiveModifierFamilyMask`):
+///   bit 0 = Shift, bit 1 = Control, bit 2 = Option, bit 3 = Command,
+///   bit 4 = Caps Lock, bit 5 = Function, bit 6 = Numeric Pad.
+@_cdecl("getCurrentModifierFlags")
+public func getCurrentModifierFlags() -> Int32 {
+    let flags = CGEventSource.flagsState(.combinedSessionState)
+    var mask: Int32 = 0
+    if flags.contains(.maskShift) {
+        mask |= 1 << 0
+    }
+    if flags.contains(.maskControl) {
+        mask |= 1 << 1
+    }
+    if flags.contains(.maskAlternate) {
+        mask |= 1 << 2
+    }
+    if flags.contains(.maskCommand) {
+        mask |= 1 << 3
+    }
+    if flags.contains(.maskAlphaShift) {
+        mask |= 1 << 4
+    }
+    if flags.contains(.maskSecondaryFn) {
+        mask |= 1 << 5
+    }
+    if flags.contains(.maskNumericPad) {
+        mask |= 1 << 6
+    }
+    return mask
+}
+
 @_cdecl("isReduceMotionEnabled")
 public func isReduceMotionEnabled() -> Bool {
     if Thread.isMainThread {
@@ -2302,9 +2340,23 @@ private func makePasteCommandEvents(
  * identity. CGEvent.postToPid bypasses WindowServer HID translation and modifier state, causing
  * Electron/Chromium, Qt/WeChat, and custom Cocoa inputs to silently drop synthetic paste chords.
  * Runs off AppKit main so the 8 ms hold between key-downs and key-ups never stalls UI dispatch.
+ *
+ * Accessibility (`AXIsProcessTrusted`) is re-checked immediately before delivery. A revoked grant
+ * makes WindowServer drop every posted keystroke without any error, so reporting success here
+ * would surface `status=events_posted` while nothing was pasted. Returning `false` maps to
+ * `searchPasteFailed`, letting the JVM restore focus and prompt the user instead.
  */
 private func postPasteCommand(_ events: [CGEvent], targetPID: pid_t) -> Bool {
     guard targetPID > 0, !events.isEmpty else { return false }
+    let checkOptionPrompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    let axOptions = [checkOptionPrompt: false] as CFDictionary
+    guard AXIsProcessTrustedWithOptions(axOptions) else {
+        NSLog(
+            "NemessixPaste paste aborted: Accessibility permission missing (AXIsProcessTrusted=false) targetPid=%d",
+            targetPID
+        )
+        return false
+    }
     let half = events.count / 2
     for index in 0..<half {
         events[index].post(tap: .cghidEventTap)

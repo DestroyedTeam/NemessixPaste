@@ -373,12 +373,19 @@ fun BubbleWindow(windowIcon: Painter?) {
     LaunchedEffect(bubbleWindowInfo.show, bubbleWindowInfo.pasteId, bubbleWindowInfo.requestFocus) {
         if (bubbleWindowInfo.show) {
             ignoreFocusLoss.set(true)
-            if (bubbleWindowInfo.requestFocus) {
+            val current = appWindowManager.bubbleWindowInfo.value
+            if (current.show && current.requestFocus) {
                 appWindowManager.focusBubbleWindow()
             }
             delay(500.milliseconds)
+            // Hiding recreates BubbleWindowInfo with show=false, which cancels this effect. Re-assert
+            // it here so a bubble hidden inside the 500 ms grace period can never be focused later.
+            if (appWindowManager.bubbleWindowInfo.value.show) {
+                ignoreFocusLoss.set(false)
+            }
+        } else {
+            ignoreFocusLoss.set(false)
         }
-        ignoreFocusLoss.set(false)
     }
 
     Window(
@@ -451,6 +458,7 @@ fun BubbleWindow(windowIcon: Painter?) {
                     activeTab = activeTab,
                     onActiveTabChange = { activeTab = it },
                     bigBangText = bigBangText,
+                    hasOverriddenBigBangText = !dynamicBigBangText.isNullOrBlank(),
                     subItemCount = subItemCount,
                     onOverrideBigBangText = { dynamicBigBangText = it },
                     onEscape = { appWindowManager.dismissAutoBubbleFor(bubbleWindowInfo.pasteId) },
@@ -475,6 +483,7 @@ private fun BubbleWindowContent(
     activeTab: BubbleWindowTab,
     onActiveTabChange: (BubbleWindowTab) -> Unit,
     bigBangText: String?,
+    hasOverriddenBigBangText: Boolean,
     subItemCount: Int,
     onOverrideBigBangText: (String) -> Unit,
     onEscape: () -> Unit,
@@ -533,6 +542,8 @@ private fun BubbleWindowContent(
                         optionsState = bigBangOptionsState,
                         showInlineOptionsButton = false,
                         fromSearchWindow = true,
+                        pasteData = pasteData,
+                        hasOverriddenText = hasOverriddenBigBangText,
                     )
                 }
                 BubbleWindowTab.SUB_ITEMS -> {
@@ -542,6 +553,7 @@ private fun BubbleWindowContent(
                             onOverrideBigBangText(extractedText)
                             onActiveTabChange(BubbleWindowTab.BIG_BANG)
                         },
+                        fromSearchWindow = true,
                     )
                 }
             }

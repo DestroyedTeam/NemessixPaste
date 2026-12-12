@@ -11,7 +11,7 @@ import java.util.Properties
 import kotlin.collections.iterator
 
 class DesktopShortcutKeysLoader(
-    platform: Platform,
+    private val platform: Platform,
     private val shortcutKeysAction: ShortcutKeysAction,
 ) : ShortcutKeysLoader {
     private val keyboardKeys = getDesktopKeyboardKeys(platform)
@@ -58,17 +58,24 @@ class DesktopShortcutKeysLoader(
         // simulates it to perform a paste, and that simulated keystroke is seen again
         // by the global listener. If any other action is bound to the same combination
         // (stale config or a hand-edited properties file), firing it would re-simulate
-        // the paste and loop forever (issue #4500). Compute those colliding actions once
-        // here so dispatch can ignore them without per-event allocation.
+        // the paste and loop forever (issue #4500). Always protect both the configured
+        // paste chord AND the platform default system paste chord (even when `paste=` is
+        // empty/unconfigured) so `show_search` can never silently hijack system paste.
         val pasteKeys: List<KeyboardKey> = keys[DesktopShortcutKeys.PASTE] ?: emptyList()
+        val defaultSystemPasteKeys: List<KeyboardKey> =
+            listOf(
+                if (platform.isMacos()) keyboardKeys.COMMAND else keyboardKeys.CTRL,
+                keyboardKeys.V,
+            )
         val reservedConflictKeys: Set<String> =
-            if (pasteKeys.isEmpty()) {
-                emptySet()
-            } else {
-                keys
-                    .filter { (name, combo) -> name != DesktopShortcutKeys.PASTE && combo.sameShortcutAs(pasteKeys) }
-                    .keys
-            }
+            keys
+                .filter { (name, combo) ->
+                    name != DesktopShortcutKeys.PASTE &&
+                        (
+                            (pasteKeys.isNotEmpty() && combo.sameShortcutAs(pasteKeys)) ||
+                                combo.sameShortcutAs(defaultSystemPasteKeys)
+                        )
+                }.keys
 
         return EventConsumer { event ->
             for (entry in keys) {

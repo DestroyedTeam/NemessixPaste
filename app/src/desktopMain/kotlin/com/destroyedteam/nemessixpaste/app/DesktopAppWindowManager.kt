@@ -51,6 +51,7 @@ fun getDesktopAppWindowManager(
             lazyShortcutKeys,
             lazyShortcutKeysListener,
             userDataPathProvider,
+            lazyConfigManager,
         )
     } else if (platform.isLinux()) {
         LinuxAppWindowManager(
@@ -61,6 +62,7 @@ fun getDesktopAppWindowManager(
             lazyShortcutKeysListener,
             userDataPathProvider,
             lazyWaylandKeyboard,
+            lazyConfigManager,
         )
     } else {
         throw IllegalStateException("Unsupported platform: $platform")
@@ -88,6 +90,7 @@ data class WindowInfo(
 
 abstract class DesktopAppWindowManager(
     val appSize: DesktopAppSize,
+    private val bubbleConfigManager: Lazy<DesktopConfigManager>? = null,
 ) : AppWindowManager() {
 
     companion object {
@@ -170,7 +173,16 @@ abstract class DesktopAppWindowManager(
     private val _bubbleWindowInfo = MutableStateFlow(BubbleWindowInfo())
     val bubbleWindowInfo: StateFlow<BubbleWindowInfo> = _bubbleWindowInfo
 
-    private val _autoBubbleEnabled = MutableStateFlow(true)
+    private val _autoBubbleEnabled =
+        MutableStateFlow(
+            runCatching {
+                bubbleConfigManager
+                    ?.value
+                    ?.config
+                    ?.value
+                    ?.autoBubbleEnabled
+            }.getOrNull() ?: true,
+        )
     val autoBubbleEnabled: StateFlow<Boolean> = _autoBubbleEnabled
 
     private val _dismissedAutoBubblePasteId = MutableStateFlow<Long?>(null)
@@ -192,6 +204,9 @@ abstract class DesktopAppWindowManager(
         autoTriggered: Boolean = false,
     ) {
         if (!canHandleUserInteraction()) return
+        // Never allow a debounced auto-bubble timer to open BubbleWindow after SearchWindow has
+        // already been hidden or dismissed.
+        if (autoTriggered && !_searchWindowInfo.value.show) return
         if (!autoTriggered) {
             _dismissedAutoBubblePasteId.value = null
         }
@@ -207,7 +222,7 @@ abstract class DesktopAppWindowManager(
     }
 
     fun hideBubbleWindow() {
-        _bubbleWindowInfo.value = BubbleWindowInfo(show = false)
+        _bubbleWindowInfo.value = BubbleWindowInfo(show = false, requestFocus = false)
     }
 
     fun dismissAutoBubbleFor(pasteId: Long) {
@@ -226,6 +241,7 @@ abstract class DesktopAppWindowManager(
         if (!next && _bubbleWindowInfo.value.autoTriggered) {
             hideBubbleWindow()
         }
+        bubbleConfigManager?.value?.updateConfig("autoBubbleEnabled", next)
     }
 
     fun isBubbleWindowVisible(): Boolean = _bubbleWindowInfo.value.show
@@ -335,8 +351,17 @@ abstract class DesktopAppWindowManager(
     }
 
     internal fun hideSearchWindowIfPresentation(presentationId: Long) {
+        var hidden = false
         _searchWindowInfo.update { current ->
-            if (current.presentationId == presentationId) current.copy(show = false) else current
+            if (current.presentationId == presentationId) {
+                hidden = true
+                current.copy(show = false)
+            } else {
+                current
+            }
+        }
+        if (hidden) {
+            hideBubbleWindow()
         }
     }
 

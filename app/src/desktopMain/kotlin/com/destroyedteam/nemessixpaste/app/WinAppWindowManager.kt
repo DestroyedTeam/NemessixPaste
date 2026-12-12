@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.app
 
 import androidx.compose.ui.awt.ComposeWindow
+import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.PASTE
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
@@ -40,7 +41,8 @@ class WinAppWindowManager(
     private val lazyShortcutKeys: Lazy<ShortcutKeys>,
     private val lazyShortcutKeysListener: Lazy<ShortcutKeysListener>,
     userDataPathProvider: UserDataPathProvider,
-) : DesktopAppWindowManager(appSize) {
+    lazyConfigManager: Lazy<DesktopConfigManager>? = null,
+) : DesktopAppWindowManager(appSize, lazyConfigManager) {
 
     private var _cachedMainHWND: HWND? = null
     private var _cachedSearchHWND: HWND? = null
@@ -232,8 +234,11 @@ class WinAppWindowManager(
         }
 
     override suspend fun focusBubbleWindow() {
+        val current = bubbleWindowInfo.value
+        if (!current.show || !current.requestFocus) return
         delay(500.milliseconds)
-        if (!canHandleUserInteraction()) return
+        val latest = bubbleWindowInfo.value
+        if (!canHandleUserInteraction() || !latest.show || !latest.requestFocus) return
         WindowsFocusUtils.bringToFront(
             windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
             bubbleHWND,

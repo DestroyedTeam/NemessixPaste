@@ -407,7 +407,13 @@ fun SidePasteboardContentView(
         }
         // Brief debounce keeps rapid Left/Right arrow scrubbing buttery-smooth with zero flicker.
         delay(160.milliseconds)
+        if (!appWindowManager.getCurrentSearchWindowInfo().show) {
+            return@LaunchedEffect
+        }
         val targetTab = inspectorCache.getOrAnalyzeCard(selectedData).autoBubbleTab
+        if (!appWindowManager.getCurrentSearchWindowInfo().show) {
+            return@LaunchedEffect
+        }
         if (targetTab != null) {
             appWindowManager.showBubbleWindow(
                 pasteId = selectedData.id,

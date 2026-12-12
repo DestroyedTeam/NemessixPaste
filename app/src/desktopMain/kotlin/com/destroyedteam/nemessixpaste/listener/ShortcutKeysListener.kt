@@ -33,6 +33,19 @@ interface ShortcutKeysListener {
     fun beginPasteSuppression(timeout: Duration): PasteSuppressionToken
 
     /**
+     * Same contract as [beginPasteSuppression], but matches an explicit injected key sequence
+     * instead of the user's configured paste chord.
+     *
+     * Some targets do not receive the macOS paste chord: the Android Emulator is pasted with
+     * `Ctrl+V` (virtual key codes 59 + 9). Supplies `[VC_CONTROL, VC_V]` there so the injected
+     * events are recognized as synthetic; `null` keeps the configured paste shortcut.
+     */
+    fun beginPasteSuppression(
+        timeout: Duration,
+        overrideKeyCodes: List<Int>?,
+    ): PasteSuppressionToken = beginPasteSuppression(timeout)
+
+    /**
      * Ends the pending phase only when [token] still owns it. Exact synthetic events already in
      * flight remain recognizable, but unrelated physical shortcuts immediately resume dispatch.
      */

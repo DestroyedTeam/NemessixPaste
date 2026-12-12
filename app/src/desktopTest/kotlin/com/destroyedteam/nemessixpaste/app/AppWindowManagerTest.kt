@@ -9,6 +9,7 @@ import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -327,5 +328,45 @@ class AppWindowManagerTest {
 
         assertEquals(DesktopAppSize.MAX_SEARCH_WINDOW_HEIGHT.dp, oversized.appSizeValue.value.sideSearchWindowHeight)
         assertEquals(DesktopAppSize.MIN_SEARCH_WINDOW_HEIGHT.dp, undersized.appSizeValue.value.sideSearchWindowHeight)
+    }
+
+    @Test
+    fun `autoBubbleEnabled loads from config, persists toggles, and hidden search blocks auto-bubble`() {
+        val configFlow = MutableStateFlow(DesktopAppConfig(language = "en", autoBubbleEnabled = false))
+        val configManager =
+            mockk<DesktopConfigManager> {
+                every { config } returns configFlow
+                every { updateConfig(any<String>(), any()) } answers {
+                    val key = firstArg<String>()
+                    val value = secondArg<Any>()
+                    configFlow.value = configFlow.value.copy(key, value)
+                }
+            }
+        val platform = getPlatformUtils().platform
+        val appSize =
+            spyk(DesktopAppSize(platform, configManager)) {
+                every { getSearchWindowState(any()) } returns WindowState()
+            }
+        val manager = TestWindowManager(appSize, MockOS(), lazy { configManager })
+
+        assertFalse(manager.autoBubbleEnabled.value, "initial autoBubbleEnabled must honor persisted config")
+
+        manager.toggleAutoBubble()
+        assertTrue(manager.autoBubbleEnabled.value)
+        assertTrue(configFlow.value.autoBubbleEnabled)
+        verify { configManager.updateConfig("autoBubbleEnabled", true) }
+
+        // A stale auto-bubble timer firing while SearchWindow is hidden must be ignored.
+        manager.showBubbleWindow(pasteId = 42L, requestFocus = false, autoTriggered = true)
+        assertFalse(manager.isBubbleWindowVisible(), "auto-bubble must not open after SearchWindow is hidden")
+
+        // When SearchWindow is visible, auto-bubble opens; hiding SearchWindow clears show and requestFocus.
+        manager.showSearchWindow(WindowTrigger.SHORTCUT)
+        manager.showBubbleWindow(pasteId = 42L, requestFocus = false, autoTriggered = true)
+        assertTrue(manager.isBubbleWindowVisible())
+
+        manager.hideSearchWindow()
+        assertFalse(manager.isBubbleWindowVisible())
+        assertFalse(manager.bubbleWindowInfo.value.requestFocus, "hideBubbleWindow must clear requestFocus")
     }
 }

@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.listener
 
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.macos.decodeLiveModifierFamilyMask
 import com.github.kwhat.jnativehook.NativeInputEvent
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
 import kotlinx.coroutines.async
@@ -390,6 +391,205 @@ class DesktopShortcutKeysListenerTest {
             )
         }
 
+    @Test
+    fun `synthetic Command V with single-side META_L_MASK or META_R_MASK is recognized as synthetic`() {
+        for (singleSideMeta in listOf(NativeKeyEvent.META_L_MASK, NativeKeyEvent.META_R_MASK)) {
+            val shortcutKeys = RecordingShortcutKeys(suppress = true)
+            val suppressor = RecordingSuppressor()
+            val listener = listener(shortcutKeys, suppressor)
+
+            val token = listener.beginPasteSuppression(Duration.parse("500ms"))
+            listener.nativeKeyPressed(
+                keyEvent(
+                    id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                    modifiers = singleSideMeta,
+                    rawCode = MacKeyboardKeys.COMMAND.rawCode,
+                    keyCode = NativeKeyEvent.VC_META,
+                ),
+            )
+            listener.nativeKeyPressed(
+                vEvent(
+                    id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                    modifiers = singleSideMeta,
+                ),
+            )
+            listener.nativeKeyReleased(
+                vEvent(
+                    id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                    modifiers = 0,
+                ),
+            )
+
+            assertEquals(0, shortcutKeys.acceptCount, "synthetic Cmd+V ($singleSideMeta) must not reach eventConsumer")
+            assertTrue(suppressor.eventIds.isEmpty(), "synthetic Cmd+V ($singleSideMeta) must not be suppressed")
+            assertTrue(
+                runBlocking { listener.awaitPasteSuppressionCompletion(token, Duration.parse("50ms")) },
+                "synthetic V release must complete suppression token",
+            )
+        }
+    }
+
+    @Test
+    fun `stuck libuiohook SHIFT_L_MASK does not let show_search hijack physical Command V`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        // Live WindowServer reports only Command held (physical Shift is NOT held).
+        val listener =
+            listener(
+                shortcutKeys = shortcutKeys,
+                suppressor = suppressor,
+                liveMacModifierFamilyMask = { DesktopShortcutKeysListener.MODIFIER_FAMILY_META },
+            )
+
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.SHIFT_L_MASK or NativeKeyEvent.META_L_MASK,
+            ),
+        )
+
+        assertEquals(0, shortcutKeys.recallCount, "stale SHIFT_L_MASK must be stripped before shortcut matching")
+        assertTrue(suppressor.eventIds.isEmpty(), "physical Cmd+V must never be swallowed by show_search")
+    }
+
+    @Test
+    fun `stuck libuiohook SHIFT_L_MASK on synthetic Command V stays suppressed and never reopens search`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        // WindowServer reports no physical Shift held (0 or META only).
+        var liveMask = DesktopShortcutKeysListener.MODIFIER_FAMILY_META
+        val listener =
+            listener(
+                shortcutKeys = shortcutKeys,
+                suppressor = suppressor,
+                liveMacModifierFamilyMask = { liveMask },
+            )
+
+        val token = listener.beginPasteSuppression(Duration.parse("500ms"))
+        val stuckModifiers = NativeKeyEvent.SHIFT_L_MASK or NativeKeyEvent.META_L_MASK
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = stuckModifiers,
+                rawCode = MacKeyboardKeys.COMMAND.rawCode,
+                keyCode = NativeKeyEvent.VC_META,
+            ),
+        )
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = stuckModifiers,
+            ),
+        )
+        liveMask = 0
+        listener.nativeKeyReleased(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = NativeKeyEvent.SHIFT_L_MASK,
+            ),
+        )
+
+        assertEquals(0, shortcutKeys.recallCount, "synthetic Cmd+V with stuck SHIFT must not reopen SearchWindow")
+        assertTrue(suppressor.eventIds.isEmpty(), "synthetic Cmd+V must reach the foreground application")
+        assertTrue(
+            runBlocking { listener.awaitPasteSuppressionCompletion(token, Duration.parse("50ms")) },
+            "synthetic release with stuck SHIFT must still complete suppression when liveMask is 0",
+        )
+    }
+
+    @Test
+    fun `real physical Shift Command V triggers show_search when live WindowServer confirms Shift and Command`() {
+        val shortcutKeys = RecallRecordingShortcutKeys()
+        val suppressor = RecordingSuppressor()
+        val listener =
+            listener(
+                shortcutKeys = shortcutKeys,
+                suppressor = suppressor,
+                liveMacModifierFamilyMask = {
+                    DesktopShortcutKeysListener.MODIFIER_FAMILY_SHIFT or
+                        DesktopShortcutKeysListener.MODIFIER_FAMILY_META
+                },
+            )
+
+        listener.beginPasteSuppression(Duration.parse("500ms"))
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = MacKeyboardKeys.SHIFT.rawCode,
+                keyCode = NativeKeyEvent.VC_SHIFT,
+            ),
+        )
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.SHIFT_L_MASK or NativeKeyEvent.META_L_MASK,
+                rawCode = MacKeyboardKeys.COMMAND.rawCode,
+                keyCode = NativeKeyEvent.VC_META,
+            ),
+        )
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.SHIFT_L_MASK or NativeKeyEvent.META_L_MASK,
+            ),
+        )
+
+        assertEquals(1, shortcutKeys.recallCount, "genuine physical Shift+Cmd+V must trigger show_search")
+        assertEquals(listOf(NativeKeyEvent.NATIVE_KEY_PRESSED), suppressor.eventIds)
+    }
+
+    @Test
+    fun `overrideKeyCodes suppresses Android Emulator synthetic Control V with single-side CTRL_L_MASK`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        val listener = listener(shortcutKeys, suppressor)
+
+        val token =
+            listener.beginPasteSuppression(
+                timeout = Duration.parse("500ms"),
+                overrideKeyCodes = listOf(NativeKeyEvent.VC_CONTROL, NativeKeyEvent.VC_V),
+            )
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.CTRL_L_MASK,
+                rawCode = MacKeyboardKeys.CTRL.rawCode,
+                keyCode = NativeKeyEvent.VC_CONTROL,
+            ),
+        )
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.CTRL_L_MASK,
+            ),
+        )
+        listener.nativeKeyReleased(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = 0,
+            ),
+        )
+
+        assertEquals(0, shortcutKeys.acceptCount, "synthetic Android Emulator Ctrl+V must bypass eventConsumer")
+        assertTrue(suppressor.eventIds.isEmpty())
+        assertTrue(runBlocking { listener.awaitPasteSuppressionCompletion(token, Duration.parse("50ms")) })
+    }
+
+    @Test
+    fun `decodeLiveModifierFamilyMask maps Swift ABI bits to listener modifier families and drops lock bits`() {
+        val swiftShiftAndCmdAndLocks = (1 shl 0) or (1 shl 3) or (1 shl 4) or (1 shl 5) or (1 shl 6)
+        assertEquals(
+            DesktopShortcutKeysListener.MODIFIER_FAMILY_SHIFT or DesktopShortcutKeysListener.MODIFIER_FAMILY_META,
+            decodeLiveModifierFamilyMask(swiftShiftAndCmdAndLocks),
+        )
+        assertEquals(
+            DesktopShortcutKeysListener.MODIFIER_FAMILY_CTRL or DesktopShortcutKeysListener.MODIFIER_FAMILY_ALT,
+            decodeLiveModifierFamilyMask((1 shl 1) or (1 shl 2)),
+        )
+        assertEquals(0, decodeLiveModifierFamilyMask((1 shl 4) or (1 shl 5) or (1 shl 6)))
+    }
+
     private fun pressSyntheticPaste(listener: DesktopShortcutKeysListener) {
         listener.nativeKeyPressed(
             keyEvent(
@@ -441,11 +641,13 @@ class DesktopShortcutKeysListenerTest {
     private fun listener(
         shortcutKeys: ShortcutKeys,
         suppressor: NativeInputEventSuppressor,
+        liveMacModifierFamilyMask: (() -> Int?)? = null,
     ): DesktopShortcutKeysListener =
         DesktopShortcutKeysListener(
             platform = Platform(Platform.MACOS, "arm64", 64, "15"),
             shortcutKeys = shortcutKeys,
             nativeInputEventSuppressor = suppressor,
+            liveMacModifierFamilyMask = liveMacModifierFamilyMask,
         )
 
     private fun vEvent(

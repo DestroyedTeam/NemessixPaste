@@ -81,6 +81,56 @@ class DesktopShortcutKeysLoaderTest {
         }
     }
 
+    @Test
+    fun `empty paste binding on macOS still blocks show_search from hijacking Command V`() {
+        val shortcutFile = Files.createTempFile("nemessixpaste-empty-paste-mac", ".properties").toFile()
+        shortcutFile.writeText(
+            """
+            paste=
+            show_search=3675+47
+            """.trimIndent(),
+        )
+
+        try {
+            val shortcutKeys = loader.load(shortcutFile.toOkioPath())
+            val suppressNativeEvent =
+                shortcutKeys.eventConsumer.accept(vKeyEvent(NativeKeyEvent.META_L_MASK))
+
+            assertTrue(action.names.isEmpty(), "show_search=Cmd+V must be blocked even when paste= is empty")
+            assertFalse(suppressNativeEvent, "system Cmd+V must propagate to the foreground app")
+        } finally {
+            shortcutFile.delete()
+        }
+    }
+
+    @Test
+    fun `empty paste binding on Windows still blocks show_search from hijacking Control V`() {
+        val winAction = RecordingShortcutKeysAction()
+        val winLoader =
+            DesktopShortcutKeysLoader(
+                platform = Platform(Platform.WINDOWS, "amd64", 64, "11"),
+                shortcutKeysAction = winAction,
+            )
+        val shortcutFile = Files.createTempFile("nemessixpaste-empty-paste-win", ".properties").toFile()
+        shortcutFile.writeText(
+            """
+            paste=
+            show_search=29+47
+            """.trimIndent(),
+        )
+
+        try {
+            val shortcutKeys = winLoader.load(shortcutFile.toOkioPath())
+            val suppressNativeEvent =
+                shortcutKeys.eventConsumer.accept(vKeyEvent(NativeKeyEvent.CTRL_L_MASK))
+
+            assertTrue(winAction.names.isEmpty(), "show_search=Ctrl+V must be blocked even when paste= is empty")
+            assertFalse(suppressNativeEvent, "system Ctrl+V must propagate to the foreground app")
+        } finally {
+            shortcutFile.delete()
+        }
+    }
+
     private fun vKeyEvent(modifiers: Int): NativeKeyEvent =
         NativeKeyEvent(
             NativeKeyEvent.NATIVE_KEY_PRESSED,

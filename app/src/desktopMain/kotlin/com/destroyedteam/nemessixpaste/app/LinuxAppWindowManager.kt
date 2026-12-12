@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.app
 
 import androidx.compose.ui.awt.ComposeWindow
+import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.listener.DesktopShortcutKeys.Companion.PASTE
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysAction
@@ -33,7 +34,8 @@ class LinuxAppWindowManager(
     private val lazyShortcutKeysListener: Lazy<ShortcutKeysListener>,
     private val userDataPathProvider: UserDataPathProvider,
     private val lazyWaylandKeyboard: Lazy<WaylandKeyboardPaste>? = null,
-) : DesktopAppWindowManager(appSize) {
+    lazyConfigManager: Lazy<DesktopConfigManager>? = null,
+) : DesktopAppWindowManager(appSize, lazyConfigManager) {
 
     private val prevLinuxAppInfo: MutableStateFlow<LinuxAppInfo?> = MutableStateFlow(null)
 
@@ -223,12 +225,18 @@ class LinuxAppWindowManager(
         }
 
     override suspend fun focusBubbleWindow() {
+        val current = bubbleWindowInfo.value
+        if (!current.show || !current.requestFocus) return
         withContext(mainDispatcher) {
+            val latest = bubbleWindowInfo.value
+            if (!latest.show || !latest.requestFocus) return@withContext
             bubbleComposeWindow?.let { window ->
                 window.toFront()
                 window.requestFocus()
             }
         }
+        val after = bubbleWindowInfo.value
+        if (!after.show || !after.requestFocus) return
         X11Api.bringToFront(bubbleWindow, source = NativeLong(1))
     }
 

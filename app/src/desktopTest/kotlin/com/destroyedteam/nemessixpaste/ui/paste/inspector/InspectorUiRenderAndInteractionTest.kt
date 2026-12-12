@@ -11,17 +11,28 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.i18n.DesktopCopywriter
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
+import com.destroyedteam.nemessixpaste.paste.PasteCollection
+import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.PasteState
+import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
 import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
+import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
@@ -30,7 +41,11 @@ import com.destroyedteam.nemessixpaste.ui.theme.ThemeExt
 import com.destroyedteam.nemessixpaste.ui.theme.ThemeState
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.jetbrains.skia.EncodedImageFormat
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
 import java.io.File
 import java.util.Base64
 import javax.swing.SwingUtilities
@@ -228,6 +243,265 @@ class InspectorUiRenderAndInteractionTest {
         }
     }
 
+    @Test
+    fun `BigBangPanel 0-selection Enter and Cmd+C fall back to full sourceText`() {
+        val sample = "Fallback full text 518290"
+        var copiedText: String? = null
+        var pastedText: String? = null
+        var pastedHasSelection: Boolean? = null
+        val cw = copywriterFor("en")
+        val theme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        val scene =
+            edt {
+                ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
+                    CompositionLocalProvider(
+                        LocalThemeState provides theme,
+                        LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    ) {
+                        MaterialTheme(colorScheme = theme.colorScheme) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = AppUIColors.searchCardBackground,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                    BigBangPanel(
+                                        sourceText = sample,
+                                        copywriter = cw,
+                                        isMac = true,
+                                        onPaste = { pastedText = it },
+                                        onPasteWithSelectionState = { text, hasSelection ->
+                                            pastedText = text
+                                            pastedHasSelection = hasSelection
+                                        },
+                                        onCopy = { copiedText = it },
+                                        onSaveAsClip = {},
+                                        onOpenUrl = {},
+                                        onClose = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        try {
+            await(scene) { findByTag(scene, "bigbang_paste_btn") != null }
+            edt {
+                val pasteBtn = assertNotNull(findByTag(scene, "bigbang_paste_btn"))
+                requestFocus(pasteBtn)
+                scene.render(System.nanoTime()).close()
+                assertTrue(scene.sendKeyEvent(KeyEvent(Key.C, KeyEventType.KeyDown, isMetaPressed = true)))
+                assertTrue(scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyDown)))
+            }
+            assertEquals(sample, copiedText, "0-selection Cmd+C must copy full sourceText")
+            assertEquals(sample, pastedText, "0-selection Enter must paste full sourceText")
+            assertEquals(false, pastedHasSelection, "0-selection Enter must report hasSelection=false")
+        } finally {
+            edt { scene.close() }
+        }
+    }
+
+    @Test
+    fun `resolveBigBangPasteTarget prefers original item on 0-selection and plain text when selected or overridden`() {
+        assertEquals(
+            BigBangPasteTarget.OriginalItem,
+            resolveBigBangPasteTarget(
+                activeText = "hello world",
+                hasSelection = false,
+                hasOverriddenText = false,
+                hasOriginalItem = true,
+            ),
+        )
+        assertEquals(
+            BigBangPasteTarget.PlainText("hello"),
+            resolveBigBangPasteTarget(
+                activeText = "hello",
+                hasSelection = true,
+                hasOverriddenText = false,
+                hasOriginalItem = true,
+            ),
+        )
+        assertEquals(
+            BigBangPasteTarget.PlainText("ocr text"),
+            resolveBigBangPasteTarget(
+                activeText = "ocr text",
+                hasSelection = false,
+                hasOverriddenText = true,
+                hasOriginalItem = true,
+            ),
+        )
+        assertEquals(
+            BigBangPasteTarget.PlainText("hello world"),
+            resolveBigBangPasteTarget(
+                activeText = "hello world",
+                hasSelection = false,
+                hasOverriddenText = false,
+                hasOriginalItem = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `Bubble BigBangContentView pastes original item without prematurely calling hideBubbleWindow`() {
+        val sample = "Original rich card text"
+        val pasteItem = createTextPasteItem(text = sample)
+        val pasteData =
+            PasteData(
+                id = 77L,
+                appInstanceId = "test",
+                pasteAppearItem = pasteItem,
+                pasteCollection = PasteCollection(emptyList()),
+                pasteType = PasteType.TEXT_TYPE.type,
+                size = pasteItem.size,
+                hash = pasteItem.hash,
+                pasteState = PasteState.LOADED,
+            )
+        val events = mutableListOf<String>()
+        val cw = copywriterFor("en")
+        val menuService =
+            mockk<DesktopPasteMenuService>(relaxed = true) {
+                every { quickPasteFromSearchWindow(pasteData) } answers { events += "quickPasteFromSearchWindow" }
+                every { quickPastePlainText(any(), any()) } answers { events += "quickPastePlainText" }
+            }
+        val appWindowManager =
+            mockk<DesktopAppWindowManager>(relaxed = true) {
+                every { hideBubbleWindow() } answers { events += "hideBubbleWindow" }
+            }
+        val inspectorCache =
+            mockk<InspectorAnalysisCache>(relaxed = true) {
+                every { tokenCache } returns InspectorAnalysisCache.sharedFallbackTokenCache
+            }
+        val platform = Platform(Platform.MACOS, "arm64", 64, "15")
+
+        stopKoin()
+        startKoin {
+            modules(
+                module {
+                    single<GlobalCopywriter> { cw }
+                    single<DesktopPasteMenuService> { menuService }
+                    single<DesktopAppWindowManager> { appWindowManager }
+                    single<InspectorAnalysisCache> { inspectorCache }
+                    single<Platform> { platform }
+                },
+            )
+        }
+        val theme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        val scene =
+            edt {
+                ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
+                    CompositionLocalProvider(
+                        LocalThemeState provides theme,
+                        LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    ) {
+                        MaterialTheme(colorScheme = theme.colorScheme) {
+                            BigBangContentView(
+                                sourceText = sample,
+                                fromSearchWindow = true,
+                                pasteData = pasteData,
+                                hasOverriddenText = false,
+                            )
+                        }
+                    }
+                }
+            }
+        try {
+            await(scene) { findByTag(scene, "bigbang_paste_btn") != null }
+            edt {
+                click(assertNotNull(findByTag(scene, "bigbang_paste_btn")))
+            }
+            assertEquals(
+                listOf("quickPasteFromSearchWindow"),
+                events,
+                "Bubble paste must freeze and invoke search paste without prematurely hiding BubbleWindow",
+            )
+            verify(exactly = 0) { appWindowManager.hideBubbleWindow() }
+        } finally {
+            edt { scene.close() }
+            stopKoin()
+        }
+    }
+
+    @Test
+    fun `SubItemInspectorPanel Paste triggers whole item on 0-selection and selected sub-items when checked`() {
+        val items =
+            listOf(
+                ExtractedSubItem(
+                    id = "txt-1",
+                    kind = SubItemKind.TEXT,
+                    displayName = "Note.txt",
+                    extension = "txt",
+                    sizeBytes = 12L,
+                    sourceLabel = "Text",
+                    payload = SubItemPayload.TextContent("Hello subitem"),
+                ),
+                ExtractedSubItem(
+                    id = "lnk-1",
+                    kind = SubItemKind.LINK,
+                    displayName = "Repo",
+                    extension = null,
+                    sizeBytes = null,
+                    sourceLabel = "Link",
+                    payload = SubItemPayload.RemoteUrl("https://example.com"),
+                ),
+            )
+        var wholePastedCount = 0
+        var pastedSubItems: List<ExtractedSubItem>? = null
+        val cw = copywriterFor("en")
+        val darkTheme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        val scene =
+            edt {
+                ImageComposeScene(width = 516, height = 328, density = Density(1f)) {
+                    CompositionLocalProvider(
+                        LocalThemeState provides darkTheme,
+                        LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    ) {
+                        MaterialTheme(colorScheme = darkTheme.colorScheme) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = AppUIColors.searchCardBackground,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                                    SubItemInspectorPanel(
+                                        subItems = items,
+                                        copywriter = cw,
+                                        onCopySubItems = {},
+                                        onPasteSubItems = { pastedSubItems = it },
+                                        onPasteWholeItem = { wholePastedCount++ },
+                                        onSaveSubItemAs = {},
+                                        onSaveSubItemsToFolder = {},
+                                        onOpenSubItem = {},
+                                        onSplitWordsText = {},
+                                        onOcrAndSplitWords = {},
+                                        canPasteWholeItem = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        try {
+            await(scene) { findByTag(scene, "subitem_paste_selected") != null }
+            edt {
+                // 0-selection on ALL tab pastes the whole original item.
+                click(assertNotNull(findByTag(scene, "subitem_paste_selected")))
+            }
+            assertEquals(1, wholePastedCount)
+            assertEquals(null, pastedSubItems)
+
+            edt {
+                // Checking a specific sub-item switches Paste to the selected sub-item(s).
+                click(assertNotNull(findByTag(scene, "subitem_row_txt-1")))
+                scene.render(System.nanoTime()).close()
+                click(assertNotNull(findByTag(scene, "subitem_paste_selected")))
+            }
+            assertEquals(1, wholePastedCount)
+            assertEquals(listOf("txt-1"), pastedSubItems?.map { it.id })
+        } finally {
+            edt { scene.close() }
+        }
+    }
+
     private fun <T> edt(block: () -> T): T {
         var result: T? = null
         var error: Throwable? = null
@@ -289,5 +563,25 @@ class InspectorUiRenderAndInteractionTest {
                 .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.OnClick) }
         assertNotNull(action, "Node has no clickable ancestor")
         action.action?.invoke()
+    }
+
+    private fun requestFocus(node: SemanticsNode) {
+        val action =
+            generateSequence(node) { it.parent }
+                .firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.RequestFocus) }
+                ?: allNodesDescendants(node).firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.RequestFocus) }
+        assertNotNull(action, "Node has no focusable ancestor or descendant")
+        action.action?.invoke()
+    }
+
+    private fun allNodesDescendants(root: SemanticsNode): List<SemanticsNode> {
+        val out = mutableListOf<SemanticsNode>()
+
+        fun visit(n: SemanticsNode) {
+            out.add(n)
+            n.children.forEach(::visit)
+        }
+        visit(root)
+        return out
     }
 }
