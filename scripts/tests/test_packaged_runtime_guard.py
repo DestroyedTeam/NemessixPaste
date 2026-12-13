@@ -383,10 +383,17 @@ class RustCoreBinaryGuardTest(unittest.TestCase):
             pad = b"\n" if len(payload) % 2 else b""
             return header + payload + pad
 
+        control_buf = io.BytesIO()
+        control_bytes = b"Package: nemessixpaste\nVersion: 0.3.4\nArchitecture: all\nMaintainer: test\nDescription: test\n"
+        with tarfile.open(fileobj=control_buf, mode="w:gz") as ctf:
+            cinfo = tarfile.TarInfo("./control")
+            cinfo.size = len(control_bytes)
+            ctf.addfile(cinfo, io.BytesIO(control_bytes))
+
         return (
             b"!<arch>\n"
             + _ar_entry("debian-binary", b"2.0\n")
-            + _ar_entry("control.tar.gz", b"")
+            + _ar_entry("control.tar.gz", control_buf.getvalue())
             + _ar_entry(data_member_name, data_tar_bytes)
         )
 

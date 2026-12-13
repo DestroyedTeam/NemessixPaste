@@ -209,7 +209,19 @@ class PreviewPackageTest(unittest.TestCase):
                 hdr = f"{name:<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(payload):<10}`\n".encode("ascii")
                 return hdr + payload + (b"\n" if len(payload) % 2 else b"")
 
-            dest.write_bytes(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n") + ar_member("data.tar.gz", data_tar))
+            control_buf = io.BytesIO()
+            control_bytes = b"Package: nemessixpaste\nVersion: 0.3.4\nArchitecture: all\nMaintainer: test\nDescription: test\n"
+            with tarfile.open(fileobj=control_buf, mode="w:gz") as ctf:
+                cinfo = tarfile.TarInfo("./control")
+                cinfo.size = len(control_bytes)
+                ctf.addfile(cinfo, io.BytesIO(control_bytes))
+
+            dest.write_bytes(
+                b"!<arch>\n"
+                + ar_member("debian-binary", b"2.0\n")
+                + ar_member("control.tar.gz", control_buf.getvalue())
+                + ar_member("data.tar.gz", data_tar)
+            )
             return dest
 
         for target, deb_name, jna_entry, machine in (
