@@ -339,10 +339,11 @@ class DesktopShortcutKeysListener(
             PasteInjectionEvent.INACTIVE -> Unit
         }
 
-        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode) && !platform.isMacos()) {
-            // On macOS, swallowing KeyUp inside the CGEventTap can leave the primary key stuck
-            // down in kCGEventSourceStateHIDSystemState while KeyDown + repeats are already
-            // blocked. Let KeyUp propagate on macOS so OS HID state always releases cleanly.
+        if (consumedPressedKeyCodes.remove(nativeEvent.keyCode) && !platform.isMacos() && !platform.isWindows()) {
+            // On macOS (CGEventTap) and Windows (WH_KEYBOARD_LL), swallowing KeyUp can leave the
+            // primary key permanently stuck down in OS key state (kCGEventSourceStateHIDSystemState
+            // / GetAsyncKeyState) while KeyDown + repeats are already blocked. Let KeyUp propagate
+            // so OS key state always resets cleanly without emitting characters or retriggering.
             nativeInputEventSuppressor.suppress(nativeEvent)
         }
     }

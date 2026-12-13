@@ -63,12 +63,59 @@ class DesktopShortcutKeysListenerTest {
     }
 
     @Test
-    fun `exclusive hotkey suppresses press repeats and release on non macos`() {
+    fun `exclusive hotkey suppresses press repeats and clears latch on release on windows without swallowing keyup`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        var maskKeyCount = 0
+        val listener =
+            DesktopShortcutKeysListener(
+                platform = Platform(Platform.WINDOWS, "amd64", 64, "11"),
+                shortcutKeys = shortcutKeys,
+                nativeInputEventSuppressor = suppressor,
+                onWindowsModifierChordConsumed = { maskKeyCount++ },
+            )
+
+        val winShiftSpaceDown =
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.META_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            )
+        val winShiftSpaceUp =
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = NativeKeyEvent.META_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            )
+
+        listener.nativeKeyPressed(winShiftSpaceDown)
+        listener.nativeKeyPressed(winShiftSpaceDown)
+        listener.nativeKeyReleased(winShiftSpaceUp)
+
+        assertEquals(1, shortcutKeys.acceptCount)
+        assertEquals(1, maskKeyCount)
+        assertEquals(
+            listOf(
+                NativeKeyEvent.NATIVE_KEY_PRESSED,
+                NativeKeyEvent.NATIVE_KEY_PRESSED,
+            ),
+            suppressor.eventIds,
+            "Windows WH_KEYBOARD_LL must suppress KeyDown + repeats but let KeyUp propagate so GetAsyncKeyState resets",
+        )
+
+        listener.nativeKeyPressed(winShiftSpaceDown)
+        assertEquals(2, shortcutKeys.acceptCount, "release must clear the repeat latch on Windows")
+    }
+
+    @Test
+    fun `exclusive hotkey suppresses press repeats and release on linux`() {
         val shortcutKeys = RecordingShortcutKeys(suppress = true)
         val suppressor = RecordingSuppressor()
         val listener =
             DesktopShortcutKeysListener(
-                platform = Platform(Platform.WINDOWS, "amd64", 64, "11"),
+                platform = Platform(Platform.LINUX, "amd64", 64, "13"),
                 shortcutKeys = shortcutKeys,
                 nativeInputEventSuppressor = suppressor,
             )
