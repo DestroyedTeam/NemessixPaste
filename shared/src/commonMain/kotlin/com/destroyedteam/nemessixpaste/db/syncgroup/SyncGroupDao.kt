@@ -180,6 +180,15 @@ interface SyncGroupDao {
 
     suspend fun getPasteEventByPasteDataId(pasteDataId: Long): PasteEventIndexRecord?
 
+    suspend fun getLocalOriginPasteEventByPasteDataId(
+        groupId: String,
+        originDeviceId: String,
+        pasteDataId: Long,
+    ): PasteEventIndexRecord? =
+        getPasteEventByPasteDataId(pasteDataId)?.takeIf {
+            it.groupId == groupId && it.originDeviceId == originDeviceId
+        }
+
     suspend fun getPasteEventByOriginSeq(
         groupId: String,
         originDeviceId: String,

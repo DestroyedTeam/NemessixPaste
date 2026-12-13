@@ -654,6 +654,21 @@ class SqlSyncGroupDao(
             queries.getPasteEventByPasteDataId(pasteDataId, PasteEventIndexRecord::mapper).executeAsOneOrNull()
         }
 
+    override suspend fun getLocalOriginPasteEventByPasteDataId(
+        groupId: String,
+        originDeviceId: String,
+        pasteDataId: Long,
+    ): PasteEventIndexRecord? =
+        withContext(ioDispatcher) {
+            queries
+                .getLocalOriginPasteEventByPasteDataId(
+                    groupId,
+                    originDeviceId,
+                    pasteDataId,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsOneOrNull()
+        }
+
     override suspend fun getPasteEventByOriginSeq(
         groupId: String,
         originDeviceId: String,

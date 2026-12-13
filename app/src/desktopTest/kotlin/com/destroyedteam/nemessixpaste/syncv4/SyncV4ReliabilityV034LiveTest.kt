@@ -2508,4 +2508,192 @@ class SyncV4ReliabilityV034LiveTest {
                 nodeB.stop()
             }
         }
+
+    @Suppress("ktlint:standard:max-line-length")
+    @Test
+    fun `fanout and offline retries reuse single originSeq and eventId per pasteDataId and catchup deduplicates legacy index rows`() =
+        runBlocking {
+            val sharedDTempRoot = Files.createTempDirectory("nemessixpaste-v034-fanout-d-")
+            val sharedDAppPaths = FakeAppPathProvider()
+            val sharedDSecureIO = MemorySecureIO()
+            val nodeA =
+                LiveV4Node(
+                    name = "NodeA",
+                    legacyAppInstanceId = "legacy-v034-fanout-a",
+                    gossipIntervalMs = 60_000L,
+                )
+            val nodeB =
+                LiveV4Node(
+                    name = "NodeB",
+                    legacyAppInstanceId = "legacy-v034-fanout-b",
+                    gossipIntervalMs = 60_000L,
+                )
+            val nodeC =
+                LiveV4Node(
+                    name = "NodeC",
+                    legacyAppInstanceId = "legacy-v034-fanout-c",
+                    gossipIntervalMs = 60_000L,
+                )
+            var nodeD: LiveV4Node? =
+                LiveV4Node(
+                    name = "NodeD",
+                    legacyAppInstanceId = "legacy-v034-fanout-d",
+                    tempRoot = sharedDTempRoot,
+                    appPathProvider = sharedDAppPaths,
+                    secureIO = sharedDSecureIO,
+                    gossipIntervalMs = 60_000L,
+                )
+            var nodeD2: LiveV4Node? = null
+            try {
+                val initialD = assertNotNull(nodeD)
+                nodeA.start()
+                nodeB.start()
+                nodeC.start()
+                initialD.start()
+
+                val idA = nodeA.syncGroupService.getLocalIdentity().deviceId
+                val idB = nodeB.syncGroupService.getLocalIdentity().deviceId
+                val idC = nodeC.syncGroupService.getLocalIdentity().deviceId
+                val idD = initialD.syncGroupService.getLocalIdentity().deviceId
+
+                val winB = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(nodeB.pairingCoordinator.joinPeer(pin = winB.pin, targetEndpoint = nodeA.endpoint).paired)
+                val winC = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(nodeC.pairingCoordinator.joinPeer(pin = winC.pin, targetEndpoint = nodeA.endpoint).paired)
+                val winD = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(initialD.pairingCoordinator.joinPeer(pin = winD.pin, targetEndpoint = nodeA.endpoint).paired)
+
+                val groupId = nodeA.syncGroupService.getActiveGroup().groupId
+                awaitCondition(timeoutMs = 15_000L, description = "A connects to all 3 peers B, C, D") {
+                    nodeA.activeConnections.getPrimaryConnection(idB) != null &&
+                        nodeA.activeConnections.getPrimaryConnection(idC) != null &&
+                        nodeA.activeConnections.getPrimaryConnection(idD) != null &&
+                        initialD.syncGroupDao.getEndpointsByDeviceId(idA).any { it.endpoint == nodeA.endpoint }
+                }
+
+                // Take peer D offline so A's fanout + retry attempts fail for D while succeeding for B and C.
+                initialD.stop(deleteStorage = false)
+                nodeD = null
+                nodeA.channelArbiter.handlePrimaryFailure(idD)
+                nodeA.activeConnections.closePeerConnections(idD, "Peer D offline for retry test")
+                nodeA.sessionRegistry.evictPeer(idD)
+
+                val retriedText = "v034-live-02-single-origin-seq-paste"
+                val localPaste = nodeA.createLocalTextPaste(retriedText)
+
+                // Attempt 1: full 3-peer fanout (B & C succeed, D fails).
+                val initialResults = nodeA.pastePipeline.dispatchLocalPasteToV4Group(localPaste)
+                assertEquals(setOf(idB, idC, idD), initialResults.keys)
+                assertTrue(initialResults.getValue(idB) is com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult)
+                assertTrue(initialResults.getValue(idC) is com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult)
+                assertFalse(initialResults.getValue(idD) is com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult)
+
+                // Attempts 2..4: simulate SyncPasteTaskExecutor retrying failed peer D 3 times + full fanout retry.
+                repeat(3) {
+                    val retryRes =
+                        nodeA.pastePipeline.dispatchLocalPasteToV4Group(
+                            pasteData = localPaste,
+                            targetDeviceIds = setOf(idD),
+                        )
+                    assertFalse(retryRes.getValue(idD) is com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult)
+                }
+                nodeA.pastePipeline.dispatchLocalPasteToV4Group(localPaste)
+
+                // Verify local PasteEventIndexEntity on A has STRICTLY 1 row for localPaste.id.
+                val indexedForPaste =
+                    nodeA.syncGroupDao
+                        .getPasteEventsForOriginAboveSeq(groupId, idA, 0L, 100L)
+                        .filter { it.pasteDataId == localPaste.id }
+                assertEquals(
+                    1,
+                    indexedForPaste.size,
+                    "Repeated fanout/retries for pasteDataId=${localPaste.id} must produce strictly 1 index row",
+                )
+                val canonicalSeq = indexedForPaste.single().originSeq
+                val canonicalEventId = indexedForPaste.single().eventId
+                val sentForPaste = nodeA.sentEnvelopes.filter { it.originDeviceId == idA }
+                assertTrue(sentForPaste.size >= 5, "Expected multiple outbound attempts across peers/retries")
+                assertEquals(
+                    setOf(canonicalSeq to canonicalEventId),
+                    sentForPaste.mapTo(HashSet()) { it.originSeq to it.eventId },
+                    "Every fanout and retry attempt must reuse the exact same (originSeq, eventId)",
+                )
+
+                awaitCondition(timeoutMs = 10_000L, description = "Online peers B and C receive paste exactly 1x") {
+                    retriedText in nodeB.persistedPasteTexts() && retriedText in nodeC.persistedPasteTexts()
+                }
+                delay(500L)
+                assertEquals(1, nodeB.persistedPasteTexts().count { it == retriedText })
+                assertEquals(1, nodeC.persistedPasteTexts().count { it == retriedText })
+
+                // Defense-in-depth: seed legacy pre-upgrade duplicate PasteEventIndexEntity rows for a 2nd paste.
+                val legacyDupText = "v034-live-02-legacy-duplicate-index-paste"
+                val legacyDupPaste = nodeA.createLocalTextPaste(legacyDupText)
+                val legacyBaseNow = System.currentTimeMillis()
+                val legacySha = crypto.sha256Bytes(legacyDupText.encodeToByteArray()).getOrThrow()
+                repeat(4) { dupIdx ->
+                    val dupSeq = nodeA.syncGroupDao.allocateNextOriginSeq(groupId, idA, legacyBaseNow + dupIdx)
+                    nodeA.syncGroupDao.upsertPasteEventIndex(
+                        PasteEventIndexRecord(
+                            groupId = groupId,
+                            originDeviceId = idA,
+                            eventId = UuidV7.generate(legacyBaseNow + dupIdx),
+                            originSeq = dupSeq,
+                            contentSha256 = legacySha,
+                            canonicalImageSha256 = null,
+                            pasteDataId = legacyDupPaste.id,
+                            transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                            manifestJson = null,
+                            createdAt = legacyBaseNow + dupIdx,
+                        ),
+                    )
+                }
+                assertEquals(
+                    4,
+                    nodeA.syncGroupDao
+                        .getPasteEventsForOriginAboveSeq(groupId, idA, 0L, 100L)
+                        .count { it.pasteDataId == legacyDupPaste.id },
+                )
+
+                // Restart offline peer D -> auto-reconnect + catch-up must deliver EACH paste STRICTLY 1x.
+                val restartedD =
+                    LiveV4Node(
+                        name = "NodeD",
+                        legacyAppInstanceId = "legacy-v034-fanout-d",
+                        tempRoot = sharedDTempRoot,
+                        appPathProvider = sharedDAppPaths,
+                        secureIO = sharedDSecureIO,
+                        gossipIntervalMs = 60_000L,
+                    )
+                nodeD2 = restartedD
+                restartedD.start()
+
+                awaitCondition(
+                    timeoutMs = 15_000L,
+                    description = "Reconnected NodeD2 receives both retried and legacy-duplicate pastes via catchup",
+                ) {
+                    retriedText in restartedD.persistedPasteTexts() &&
+                        legacyDupText in restartedD.persistedPasteTexts()
+                }
+                delay(1_000L)
+                assertEquals(
+                    1,
+                    restartedD.persistedPasteTexts().count { it == retriedText },
+                    "Offline peer D must receive retried paste strictly 1x (not 3-4x)",
+                )
+                assertEquals(
+                    1,
+                    restartedD.persistedPasteTexts().count { it == legacyDupText },
+                    "Offline peer D must receive legacy duplicate-indexed paste strictly 1x",
+                )
+            } finally {
+                nodeA.stop()
+                nodeB.stop()
+                nodeC.stop()
+                nodeD?.stop(deleteStorage = false)
+                nodeD2?.stop(deleteStorage = true)
+                runCatching { sharedDTempRoot.toFile().deleteRecursively() }
+                deleteFakeAppPaths(sharedDAppPaths)
+            }
+        }
 }
