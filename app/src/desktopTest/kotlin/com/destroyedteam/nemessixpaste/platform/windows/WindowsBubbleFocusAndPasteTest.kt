@@ -21,6 +21,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -288,10 +290,16 @@ class WindowsBubbleFocusAndPasteTest {
         var interactCount = 0
         var triggerState by mutableStateOf(0)
 
+        val unfocusedWindowInfo =
+            object : WindowInfo {
+                override val isWindowFocused: Boolean = false
+            }
+
         val scene =
             edt {
                 ImageComposeScene(width = 1032, height = 580, density = Density(2f)) {
                     CompositionLocalProvider(
+                        LocalWindowInfo provides unfocusedWindowInfo,
                         LocalThemeState provides theme,
                         LocalThemeExtState provides ThemeExt.buildThemeExt(true),
                     ) {
@@ -369,10 +377,16 @@ class WindowsBubbleFocusAndPasteTest {
         val pastedEvents = mutableListOf<Pair<String, Boolean>>()
         var triggerState by mutableStateOf(0)
 
+        val unfocusedWindowInfo =
+            object : WindowInfo {
+                override val isWindowFocused: Boolean = false
+            }
+
         val scene =
             edt {
                 ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
                     CompositionLocalProvider(
+                        LocalWindowInfo provides unfocusedWindowInfo,
                         LocalThemeState provides theme,
                         LocalThemeExtState provides ThemeExt.buildThemeExt(false),
                     ) {
