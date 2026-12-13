@@ -398,7 +398,7 @@ fun desktopNetworkModule(
             L1SessionRegistry(
                 crypto = get(),
                 onPeerSessionsEvicted = { peerDeviceId, _ ->
-                    activeConnections.closePeerConnections(peerDeviceId, "Peer revoked or L1 session evicted")
+                    activeConnections.closePeerConnections(peerDeviceId, "L1 session evicted")
                 },
             )
         }
@@ -424,8 +424,8 @@ fun desktopNetworkModule(
                 legacySyncRuntimeInfoDao = getOrNull(),
                 localLegacyAppInstanceIdProvider = { appInfo.appInstanceId },
                 onMemberRevoked = { revokedDeviceId ->
+                    activeConnections.closePeerConnectionsForRevocation(revokedDeviceId)
                     l1SessionRegistry.evictPeer(revokedDeviceId)
-                    activeConnections.closePeerConnections(revokedDeviceId, "Member revoked")
                 },
                 onRosterMutated = {
                     runCatching { get<SyncV4RuntimeService>().broadcastRosterGossipNow() }

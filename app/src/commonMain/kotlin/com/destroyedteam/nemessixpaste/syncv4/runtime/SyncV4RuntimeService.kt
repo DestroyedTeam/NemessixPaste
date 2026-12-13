@@ -151,6 +151,23 @@ class SyncV4RuntimeService(
                 channels.values.forEach { syncGroupService.updateActiveChannel(it) }
             }
         }
+        runtimeScope.launch {
+            var previousActiveIds = emptySet<String>()
+            syncGroupService.status.collect { snapshot ->
+                val localId = snapshot?.localDeviceId ?: return@collect
+                val currentActiveIds =
+                    snapshot.members
+                        .asSequence()
+                        .filter { it.state == GroupMemberRecord.STATE_ACTIVE && it.deviceId != localId }
+                        .map { it.deviceId }
+                        .toSet()
+                val newlyActive = currentActiveIds - previousActiveIds
+                previousActiveIds = currentActiveIds
+                newlyActive.forEach { peerId ->
+                    launch { runCatching { ensurePeerConnected(peerId) } }
+                }
+            }
+        }
         runtimeScope.launch { rosterGossipLoop() }
     }
 
@@ -535,6 +552,14 @@ class SyncV4RuntimeService(
 
     private suspend fun ensurePeerConnected(peerDeviceId: String) {
         if (peerDeviceId == localDeviceId()) return
+        // Do not probe (and risk 10s quarantine on probeEndpoint rejection) before the peer
+        // is actually present as STATE_ACTIVE in our local compiled roster; candidate endpoints
+        // remain saved in channelArbiter and will dial immediately once ROSTER_EVENTS arrives.
+        val isActiveMember =
+            runCatching { syncGroupService.getActiveMembers() }
+                .getOrDefault(emptyList())
+                .any { it.deviceId == peerDeviceId && it.state == GroupMemberRecord.STATE_ACTIVE }
+        if (!isActiveMember) return
         val channel =
             peerConnectMutex(peerDeviceId).withLock {
                 channelArbiter.activeChannels.value[peerDeviceId]

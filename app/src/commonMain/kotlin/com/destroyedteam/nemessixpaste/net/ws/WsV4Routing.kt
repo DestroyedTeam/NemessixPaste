@@ -463,7 +463,8 @@ class WsV4ActiveConnections {
 
     suspend fun closePeerConnections(
         peerDeviceId: String,
-        reason: String = "Peer revoked or session evicted",
+        reason: String = "L1 session closed",
+        code: CloseReason.Codes = CloseReason.Codes.NORMAL,
     ) {
         val conns =
             mutex.withLock {
@@ -471,9 +472,20 @@ class WsV4ActiveConnections {
             }
         conns.forEach { conn ->
             runCatching {
-                conn.wsSession.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason))
+                conn.wsSession.close(CloseReason(code, reason))
             }
         }
+    }
+
+    suspend fun closePeerConnectionsForRevocation(
+        peerDeviceId: String,
+        reason: String = "Peer revoked",
+    ) {
+        closePeerConnections(
+            peerDeviceId = peerDeviceId,
+            reason = reason,
+            code = CloseReason.Codes.VIOLATED_POLICY,
+        )
     }
 
     suspend fun getPrimaryConnection(peerDeviceId: String): LiveWsV4Connection? =
@@ -1565,9 +1577,9 @@ class WsV4ClientConnector(
                     val reasonText = reason.message
                     if (isViolatedPolicy &&
                         (
-                            "401 L1_IDENTITY_MISMATCH" in reasonText ||
-                                "Peer revoked" in reasonText ||
-                                "Peer is no longer an active member" in reasonText
+                            reasonText == "401 L1_IDENTITY_MISMATCH" ||
+                                reasonText == "Peer revoked" ||
+                                reasonText == "Peer is no longer an active member"
                         )
                     ) {
                         revocationNotified = true

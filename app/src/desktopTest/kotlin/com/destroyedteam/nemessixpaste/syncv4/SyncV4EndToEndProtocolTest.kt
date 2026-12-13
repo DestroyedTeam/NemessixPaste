@@ -107,7 +107,7 @@ class SyncV4EndToEndProtocolTest {
             L1SessionRegistry(
                 crypto = crypto,
                 nowMs = clockMs,
-                onPeerSessionsEvicted = { peerId, _ -> activeWs.closePeerConnections(peerId) },
+                onPeerSessionsEvicted = { peerId, _ -> activeWs.closePeerConnections(peerId, "L1 session evicted") },
             )
         val groupService =
             DefaultSyncGroupService(
@@ -118,8 +118,8 @@ class SyncV4EndToEndProtocolTest {
                 localPlatformProvider = { platform },
                 localHardwareUuidProvider = { hardwareUuid?.encodeToByteArray() },
                 onMemberRevoked = { revokedId ->
+                    activeWs.closePeerConnectionsForRevocation(revokedId)
                     sessionRegistry.evictPeer(revokedId)
-                    activeWs.closePeerConnections(revokedId, "Member revoked")
                 },
                 nowMs = clockMs,
             )

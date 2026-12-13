@@ -237,7 +237,7 @@ class SyncV4ReliabilityV034LiveTest {
             L1SessionRegistry(
                 crypto = crypto,
                 onPeerSessionsEvicted = { peerId, _ ->
-                    activeConnections.closePeerConnections(peerId, "Peer revoked or evicted")
+                    activeConnections.closePeerConnections(peerId, "L1 session evicted")
                 },
             )
         val writtenClipboardPastes = CopyOnWriteArrayList<PasteData>()
@@ -290,8 +290,8 @@ class SyncV4ReliabilityV034LiveTest {
                 legacySyncRuntimeInfoDao = syncRuntimeInfoDao,
                 localLegacyAppInstanceIdProvider = { legacyAppInstanceId },
                 onMemberRevoked = { revokedDeviceId ->
+                    activeConnections.closePeerConnectionsForRevocation(revokedDeviceId)
                     sessionRegistry.evictPeer(revokedDeviceId)
-                    activeConnections.closePeerConnections(revokedDeviceId, "Member revoked")
                 },
                 onRosterMutated = {
                     if (::runtimeService.isInitialized) {
@@ -845,7 +845,13 @@ class SyncV4ReliabilityV034LiveTest {
                         nodeC.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expected
                 }
 
-                // Simulate cross-subnet isolation:
+                // Simulate cross-subnet firewall FIRST so no concurrent gossip/status coroutine can
+                // re-establish a direct A<->C or outbound B->C channel while we tear down existing channels.
+                nodeA.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.blockedOutboundEndpoints.add(nodeA.endpoint)
+                nodeB.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.advertiseLocalEndpoints = false
+
                 // 1) Isolate A <-> C completely (A only reaches B; C only reaches B).
                 nodeA.channelArbiter.removeCandidate(idC, nodeC.endpoint)
                 nodeA.channelArbiter.handlePrimaryFailure(idC)
@@ -857,13 +863,7 @@ class SyncV4ReliabilityV034LiveTest {
                 nodeC.activeConnections.closePeerConnections(idA, "Cross-subnet isolation")
                 nodeC.sessionRegistry.evictPeer(idA)
 
-                // 2) Simulate cross-subnet firewall:
-                //    - A <-> C cannot reach each other directly (even if gossiped via B).
-                //    - B -> C outbound is blocked; B can ONLY reach C over C's inbound WS session!
-                nodeA.blockedOutboundEndpoints.add(nodeC.endpoint)
-                nodeC.blockedOutboundEndpoints.add(nodeA.endpoint)
-                nodeB.blockedOutboundEndpoints.add(nodeC.endpoint)
-                nodeC.advertiseLocalEndpoints = false
+                // 2) Clear C's outbound endpoint from B's arbiter so B can ONLY reach C via C's inbound WS!
                 nodeB.channelArbiter.removeCandidate(idC, nodeC.endpoint)
                 nodeB.channelArbiter.handlePrimaryFailure(idC)
                 nodeB.activeConnections.closePeerConnections(idC, "Reset for inbound-only WS")
