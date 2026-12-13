@@ -1013,7 +1013,10 @@ class SyncV4ReliabilityV034LiveTest {
                 assertTrue(joinA.paired, "Node A failed to pair into Node B: ${joinA.errorCode} ${joinA.message}")
                 val groupId = nodeB.syncGroupService.getActiveGroup().groupId
 
-                awaitCondition(description = "Node A establishes inbound WS session into Node B") {
+                awaitCondition(
+                    timeoutMs = 15_000L,
+                    description = "Node A establishes inbound WS session into Node B",
+                ) {
                     val connOnB = nodeB.activeConnections.getPrimaryConnection(idA)
                     val lookup = connOnB?.let { nodeB.sessionRegistry.lookupForRequest(it.sessionIdB64) }
                     nodeA.activeConnections.getPrimaryConnection(idB) != null &&

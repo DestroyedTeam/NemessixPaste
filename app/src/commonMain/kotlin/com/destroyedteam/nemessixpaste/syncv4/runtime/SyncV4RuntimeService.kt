@@ -180,6 +180,14 @@ class SyncV4RuntimeService(
             gossipEndpointProvider?.recordAnnouncedEndpoints(peerDeviceId, listOf(endpoint))
         }
         ensurePeerConnected(peerDeviceId)
+        if (channelArbiter.activeChannels.value[peerDeviceId] == null && endpoints.isNotEmpty()) {
+            delay(250.milliseconds)
+            endpoints.distinct().forEach { endpoint ->
+                upsertCandidate(peerDeviceId, endpoint, EndpointDiscoverySource.MDNS)
+                upsertCandidate(peerDeviceId, endpoint, EndpointDiscoverySource.MANUAL)
+            }
+            ensurePeerConnected(peerDeviceId)
+        }
         broadcastRosterGossipNow()
     }
 
@@ -587,7 +595,24 @@ class SyncV4RuntimeService(
                         currentCoroutineContext().isActive &&
                         channelArbiter.activeChannels.value[peerDeviceId]?.channelGeneration == generation
                     ) {
-                        runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }
+                        val failover = runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }.getOrNull()
+                        if (failover != null) {
+                            startManagedSession(peerDeviceId, failover.endpoint, failover.channelGeneration)
+                        } else {
+                            runtimeScope.launch {
+                                delay(1_500.milliseconds)
+                                val stillActive =
+                                    runCatching { syncGroupService.getActiveMembers() }
+                                        .getOrDefault(emptyList())
+                                        .any {
+                                            it.deviceId == peerDeviceId &&
+                                                it.state == GroupMemberRecord.STATE_ACTIVE
+                                        }
+                                if (stillActive && activeConnections.getPrimaryConnection(peerDeviceId) == null) {
+                                    runCatching { ensurePeerConnected(peerDeviceId) }
+                                }
+                            }
+                        }
                     }
                 }
             managedSessions[key] = job
