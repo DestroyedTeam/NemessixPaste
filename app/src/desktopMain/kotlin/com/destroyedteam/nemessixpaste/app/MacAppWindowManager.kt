@@ -14,6 +14,7 @@ import com.destroyedteam.nemessixpaste.platform.macos.MacPasteUtils
 import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteRequestSource
 import com.destroyedteam.nemessixpaste.platform.macos.MacSearchPasteStatus
 import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInterop
+import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropPayload
 import com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropResult
 import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.mainCoroutineDispatcher
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
@@ -25,6 +26,7 @@ import com.sun.jna.Pointer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -795,10 +797,13 @@ class MacAppWindowManager(
         size: Int,
         preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
         expectedSession: MacSearchPasteSession,
-        interopPayloads: List<com.destroyedteam.nemessixpaste.platform.macos.NexusDroidInteropPayload?>? = null,
+        interopPayloads: List<NexusDroidInteropPayload?>? = null,
         interopPasteData: List<PasteData>? = null,
         interopPasteDataProviders: List<() -> PasteData?>? = null,
         onInteropDelivered: suspend (Int, PasteData?) -> Unit = { _, _ -> },
+        waitBetweenInteropDeliveries: suspend () -> Unit = {
+            delay(NEXUS_DROID_INTEROP_MULTI_DELIVERY_DELAY_MILLIS.milliseconds)
+        },
     ) {
         withCurrentSearchWindowFocusCancelled(expectedSession = expectedSession) { cancelledGeneration, target ->
             logger.info { "unActive search window" }
@@ -829,10 +834,10 @@ class MacAppWindowManager(
                 ) {
                     return@withCurrentSearchWindowFocusCancelled
                 }
-                var bridgeFailed = false
-                for (index in 0 until size) {
-                    if (!isExplicitSearchActionCurrent(cancelledGeneration)) break
-                    val targetReady =
+                runAndroidEmulatorSearchPasteSequence(
+                    size = size,
+                    isActionCurrent = { isExplicitSearchActionCurrent(cancelledGeneration) },
+                    isTargetReadyForItem = { index ->
                         withContext(ioDispatcher) {
                             if (index == 0) {
                                 MacFocusRestoreStatus.restored(
@@ -850,59 +855,43 @@ class MacAppWindowManager(
                                 )
                             }
                         }
-                    if (!targetReady || !isExplicitSearchActionCurrent(cancelledGeneration)) break
-
-                    var resolvedPasteData: PasteData? = null
-                    val payload =
+                    },
+                    resolveInteropItem = { index, bridgeFailed ->
                         withContext(ioDispatcher) {
-                            interopPayloads?.getOrNull(index)
-                                ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
-                                    resolvedPasteData = pasteData
-                                    if (!bridgeFailed) {
-                                        NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
-                                    } else {
-                                        null
+                            var resolvedPasteData: PasteData? = null
+                            val payload =
+                                interopPayloads?.getOrNull(index)
+                                    ?: interopPasteData?.getOrNull(index)?.let { pasteData ->
+                                        resolvedPasteData = pasteData
+                                        if (!bridgeFailed) {
+                                            NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                        } else {
+                                            null
+                                        }
                                     }
-                                }
-                                ?: interopPasteDataProviders?.getOrNull(index)?.invoke()?.let { pasteData ->
-                                    resolvedPasteData = pasteData
-                                    if (!bridgeFailed) {
-                                        NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
-                                    } else {
-                                        null
+                                    ?: interopPasteDataProviders?.getOrNull(index)?.invoke()?.let { pasteData ->
+                                        resolvedPasteData = pasteData
+                                        if (!bridgeFailed) {
+                                            NexusDroidInterop.payloadFor(pasteData, userDataPathProvider)
+                                        } else {
+                                            null
+                                        }
                                     }
-                                }
-                        }
-                    if (!bridgeFailed && payload != null) {
-                        val result =
-                            withContext(ioDispatcher) { NexusDroidInterop.deliver(target.processIdentifier, payload) }
-                        if (result == NexusDroidInteropResult.DELIVERED &&
-                            isExplicitSearchActionCurrent(cancelledGeneration)
-                        ) {
-                            onInteropDelivered(index, resolvedPasteData)
-                            continue
-                        }
-                        bridgeFailed = true
-                    }
-
-                    if (index > 0) delay(1000.milliseconds)
-                    if (index > 0 &&
-                        withContext(ioDispatcher) {
-                            MacAppUtils.isSearchPasteTargetCurrent(
-                                targetToken = target.token,
-                                generation = cancelledGeneration,
-                                timeoutMillis = SEARCH_TARGET_VALIDATION_TIMEOUT_MILLIS,
+                            ResolvedAndroidEmulatorInteropItem(
+                                payload = payload,
+                                pasteData = resolvedPasteData,
                             )
-                        }.not()
-                    ) {
-                        break
-                    }
-                    if (!preparePaste(index, pasteboardCommit) ||
-                        !isExplicitSearchActionCurrent(cancelledGeneration)
-                    ) {
-                        break
-                    }
-                    val pasted =
+                        }
+                    },
+                    deliverInterop = { payload ->
+                        withContext(ioDispatcher) {
+                            NexusDroidInterop.deliver(target.processIdentifier, payload)
+                        }
+                    },
+                    onInteropDelivered = onInteropDelivered,
+                    preparePaste = preparePaste,
+                    pasteboardCommit = pasteboardCommit,
+                    injectFallbackPaste = { index ->
                         if (index == 0) {
                             runDirectedSearchPaste(
                                 generation = cancelledGeneration,
@@ -928,16 +917,17 @@ class MacAppWindowManager(
                                 )
                             }
                         }
-                    if (!pasted) {
+                    },
+                    onFallbackPasteFailed = {
                         if (
                             isExplicitSearchActionCurrent(cancelledGeneration) &&
                             withContext(ioDispatcher) { !MacAppUtils.checkAccessibilityPermissions() }
                         ) {
                             onAccessibilityPasteBlocked()
                         }
-                        break
-                    }
-                }
+                    },
+                    waitBetweenInteropDeliveries = waitBetweenInteropDeliveries,
+                )
                 return@withCurrentSearchWindowFocusCancelled
             }
             runGenerationOwnedPasteSequence(
@@ -1116,44 +1106,48 @@ class MacAppWindowManager(
             searchWindowFocusCoordinator.currentGeneration() == 0L &&
             getCurrentSearchWindowInfo().show
 
-    /**
-     * The ownership check and hide are serialized with session activation, so A cannot pass its
-     * check and then hide the state after generation B has committed on another UI callback.
-     */
-    private fun hideSearchWindowIfOwned(
+    private suspend fun claimExplicitSearchDismissalIfOwned(generation: Long): Boolean =
+        hideSearchWindowIfOwned(generation, passivelyRetired = false)
+
+    private suspend fun hideSearchWindowIfOwned(
         generation: Long,
         passivelyRetired: Boolean,
-    ): Boolean =
-        synchronized(searchWindowFocusStateLock) {
-            searchWindowFocusOwnership.runIfOwned(
-                generation = generation,
-                passivelyRetired = passivelyRetired,
-                isCurrent = {
-                    MacWindowFocusGenerationSource.current() == generation &&
-                        MacWindowFocusGenerationSource.isLatestRequest(generation) &&
-                        searchWindowFocusCoordinator.currentGeneration() == 0L &&
-                        getCurrentSearchWindowInfo().show
-                },
-                action = ::hideSearchWindow,
-            )
-        }
-
-    /** Atomically claims and hides A; every blocking native completion runs later on IO. */
-    private fun claimExplicitSearchDismissalIfOwned(generation: Long): Boolean =
-        synchronized(searchWindowFocusStateLock) {
-            searchWindowFocusOwnership.runIfOwned(
-                generation = generation,
-                passivelyRetired = false,
-                isCurrent = {
-                    explicitSearchActionOwnership.isOwned(generation) &&
-                        MacWindowFocusGenerationSource.current() == generation &&
-                        MacWindowFocusGenerationSource.isLatestRequest(generation) &&
-                        searchWindowFocusCoordinator.currentGeneration() == 0L &&
-                        getCurrentSearchWindowInfo().show
-                },
-                action = ::hideSearchWindow,
-            )
-        }
+    ): Boolean {
+        // Consume ownership before AppKit can emit a focus-loss callback. Never hold a JVM
+        // ownership lock or block AWT while waiting for the AppKit main queue.
+        val presentationId =
+            synchronized(searchWindowFocusStateLock) {
+                var claimedPresentation = 0L
+                val claimed =
+                    searchWindowFocusOwnership.runIfOwned(
+                        generation = generation,
+                        passivelyRetired = passivelyRetired,
+                        isCurrent = {
+                            if (passivelyRetired) ownsPassiveLoss(generation) else ownsDismissal(generation)
+                        },
+                        action = { claimedPresentation = getCurrentSearchWindowInfo().presentationId },
+                    )
+                if (!claimed) return false
+                claimedPresentation
+            }
+        return finishMacSearchDismissal(
+            orderOut = { bubbleTitle, searchTitle ->
+                MacAppUtils.orderOutSearchWindows(
+                    generation,
+                    bubbleTitle,
+                    searchTitle,
+                    NATIVE_WINDOW_FOCUS_REQUEST_TIMEOUT_MILLIS,
+                )
+            },
+            hideIfCurrent = {
+                synchronized(searchWindowFocusStateLock) {
+                    if (!MacWindowFocusGenerationSource.isLatestRequest(generation)) return@synchronized false
+                    hideSearchWindowIfPresentation(presentationId)
+                    getCurrentSearchWindowInfo().presentationId == presentationId
+                }
+            },
+        )
+    }
 
     /**
      * Guarded macOS shelf paste verifies the captured frontmost process/window immediately before
@@ -1438,6 +1432,16 @@ internal class MacExplicitSearchActionOwnership {
     }
 }
 
+// Once ownership is consumed, cancellation must not leave a visible shelf with no focus session.
+internal suspend fun DesktopAppWindowManager.finishMacSearchDismissal(
+    orderOut: (String, String) -> Unit,
+    hideIfCurrent: () -> Boolean,
+): Boolean =
+    withContext(NonCancellable) {
+        withContext(ioDispatcher) { orderOut(bubbleWindowTitle, searchWindowTitle) }
+        hideIfCurrent()
+    }
+
 /**
  * Passive dismissal may wait briefly for an in-flight native focus request, but it must never
  * leave the shelf interaction suspended behind a wedged AppKit main queue. The visibility guard
@@ -1453,6 +1457,74 @@ internal suspend fun completeRetiredNativeFocusGenerationBounded(
     if (!isActionCurrent()) return false
     action()
     return true
+}
+
+internal const val NEXUS_DROID_INTEROP_MULTI_DELIVERY_DELAY_MILLIS: Long = 200L
+
+internal data class ResolvedAndroidEmulatorInteropItem(
+    val payload: NexusDroidInteropPayload?,
+    val pasteData: PasteData?,
+)
+
+/**
+ * Delivers one or more search-shelf items to an Android Emulator target, preferring bilateral
+ * [NexusDroidInterop] delivery and throttling between multi-select `DELIVERED` items so rapid back-
+ * to-back clipboard deliveries do not overwrite each other on the guest side. Single-item delivery
+ * (`size == 1`) incurs zero throttle delay.
+ */
+internal suspend fun runAndroidEmulatorSearchPasteSequence(
+    size: Int,
+    isActionCurrent: () -> Boolean,
+    isTargetReadyForItem: suspend (index: Int) -> Boolean,
+    resolveInteropItem: suspend (index: Int, bridgeFailed: Boolean) -> ResolvedAndroidEmulatorInteropItem,
+    deliverInterop: suspend (NexusDroidInteropPayload) -> NexusDroidInteropResult,
+    onInteropDelivered: suspend (index: Int, PasteData?) -> Unit,
+    preparePaste: suspend (Int, PasteboardCommit) -> Boolean,
+    pasteboardCommit: PasteboardCommit,
+    injectFallbackPaste: suspend (index: Int) -> Boolean,
+    onFallbackPasteFailed: suspend () -> Unit,
+    waitBetweenInteropDeliveries: suspend () -> Unit = {
+        delay(NEXUS_DROID_INTEROP_MULTI_DELIVERY_DELAY_MILLIS.milliseconds)
+    },
+    waitBetweenFallbackPastes: suspend () -> Unit = {
+        delay(1000.milliseconds)
+    },
+    isTargetCurrentAfterFallbackDelay: suspend () -> Boolean = { isTargetReadyForItem(1) },
+) {
+    var bridgeFailed = false
+    for (index in 0 until size) {
+        if (!isActionCurrent()) break
+        val targetReady = isTargetReadyForItem(index)
+        if (!targetReady || !isActionCurrent()) break
+
+        val resolvedItem = resolveInteropItem(index, bridgeFailed)
+        val payload = resolvedItem.payload
+        if (!bridgeFailed && payload != null) {
+            val result = deliverInterop(payload)
+            if (result == NexusDroidInteropResult.DELIVERED && isActionCurrent()) {
+                onInteropDelivered(index, resolvedItem.pasteData)
+                if (size > 1 && index < size - 1) {
+                    waitBetweenInteropDeliveries()
+                    if (!isActionCurrent()) break
+                }
+                continue
+            }
+            bridgeFailed = true
+        }
+
+        if (index > 0) waitBetweenFallbackPastes()
+        if (index > 0 && !isTargetCurrentAfterFallbackDelay()) {
+            break
+        }
+        if (!preparePaste(index, pasteboardCommit) || !isActionCurrent()) {
+            break
+        }
+        val pasted = injectFallbackPaste(index)
+        if (!pasted) {
+            onFallbackPasteFailed()
+            break
+        }
+    }
 }
 
 /**
@@ -1540,8 +1612,8 @@ internal fun publishPasteboardIfGenerationCurrent(
 
 /**
  * Serializes publication and consumption of the generation that owns the visible search shelf.
- * [runIfOwned] performs its final ownership check and hide action atomically relative to
- * [activate], preventing a stale A dismissal from hiding a newly committed B session.
+ * [runIfOwned] claims the presentation atomically relative to [activate]. After AppKit
+ * ordering, the caller rechecks the generation and presentation before publishing the hide.
  */
 internal class MacSearchWindowFocusOwnership {
     private var visibleGeneration: Long = 0L

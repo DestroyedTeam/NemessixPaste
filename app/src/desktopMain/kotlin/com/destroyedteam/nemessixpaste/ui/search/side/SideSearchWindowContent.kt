@@ -41,15 +41,18 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
+import com.destroyedteam.nemessixpaste.ui.isEnterOrNumpadEnterKey
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
 import com.destroyedteam.nemessixpaste.ui.model.RequestPasteListFocus
 import com.destroyedteam.nemessixpaste.ui.paste.side.SidePasteboardContentView
+import com.destroyedteam.nemessixpaste.ui.paste.side.selectedFocusPasteId
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
@@ -102,7 +105,22 @@ internal fun SideSearchWindowContent(
         viewModel.uiEvent.collect { event ->
             if (event == RequestPasteListFocus) {
                 sessionState.recall(openSessionId)
-                recallFocusRequester.requestFocus()
+                val visibleKeys =
+                    viewModel.searchListState
+                        ?.layoutInfo
+                        ?.visibleItemsInfo
+                        ?.map { it.key }
+                        ?.toSet()
+                        .orEmpty()
+                if (
+                    shouldFocusRecallContainerFallback(
+                        searchResults = searchViewModel.searchResults.value,
+                        selectedIndexes = viewModel.selectedIndexes.value,
+                        visibleItemKeys = visibleKeys,
+                    )
+                ) {
+                    recallFocusRequester.requestFocus()
+                }
             }
         }
     }
@@ -260,6 +278,9 @@ internal fun SideSearchWindowContent(
                     SidePasteboardContentView(
                         isCtrlPressed = isPrimaryModifierPressed,
                         isShiftPressed = isShiftPressed,
+                        onFallbackContainerFocus = {
+                            recallFocusRequester.requestFocus()
+                        },
                     )
                 }
 
@@ -326,6 +347,21 @@ internal fun shouldRestoreWindowsRecallContentFocus(
         isWindowFocused &&
         interactionMode == SearchShelfInteractionMode.RECALL &&
         focusedElement == FocusedElement.PASTE_LIST
+
+/**
+ * Only yank focus to the outer shelf container when the list is empty or the active selected card
+ * is not currently composed/visible. When the selected card is already mounted and visible,
+ * [SidePasteboardContentView] focuses that card directly without ping-ponging through the outer Box.
+ */
+internal fun shouldFocusRecallContainerFallback(
+    searchResults: List<PasteData>,
+    selectedIndexes: List<Int>,
+    visibleItemKeys: Set<Any>,
+): Boolean {
+    if (searchResults.isEmpty()) return true
+    val selectedId = selectedFocusPasteId(searchResults, selectedIndexes) ?: return true
+    return selectedId !in visibleItemKeys
+}
 
 internal enum class SearchNavigationDirection {
     PREVIOUS,
@@ -482,7 +518,7 @@ internal fun sideWindowKeyAction(
     return when {
         isPrimaryModifierPressed && key == Key.F -> SideWindowKeyAction.FOCUS_SEARCH
         key == Key.Escape -> SideWindowKeyAction.DISMISS
-        key == Key.Enter -> SideWindowKeyAction.PASTE_SELECTION
+        isEnterOrNumpadEnterKey(key) -> SideWindowKeyAction.PASTE_SELECTION
         key == Key.DirectionUp -> SideWindowKeyAction.SELECT_PREVIOUS
         key == Key.DirectionDown -> SideWindowKeyAction.SELECT_NEXT
         interactionMode == SearchShelfInteractionMode.RECALL && key == Key.DirectionLeft ->

@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -355,5 +356,48 @@ class PasteSelectionViewModelTest {
 
         assertSame(previous[0], selectedPasteDataSnapshot(previous, listOf(0)).single())
         assertSame(current[0], selectedPasteDataSnapshot(current, listOf(0)).single())
+    }
+
+    @Test
+    fun `non-macOS ViewModel exposes frame-1 default selection zero with zero prior subscribers`() =
+        runTest {
+            // Simulate Windows/Linux startup where results start empty and macPasteDecisionController == null,
+            // so nothing subscribes to selectedIndexes while SearchWindow is hidden.
+            resultsFlow.value = emptyList()
+            val vm = PasteSelectionViewModel(appWindowManager, pasteboardService, searchViewModel, null)
+            assertEquals(emptyList(), vm.selectedIndexes.value)
+
+            // Clipboard history loads while SearchWindow is still hidden (zero subscribers to selectedIndexes).
+            resultsFlow.value = createMockResults(5)
+
+            // Frame 1 of opening SearchWindow synchronously reads selectedIndexes.value via collectAsState().
+            assertEquals(listOf(0), vm.selectedIndexes.value)
+        }
+
+    @Test
+    fun `non-macOS ViewModel with pre-populated results immediately exposes index zero without collection`() {
+        resultsFlow.value = createMockResults(4)
+        val vm = PasteSelectionViewModel(appWindowManager, pasteboardService, searchViewModel, null)
+
+        assertEquals(listOf(0), vm.selectedIndexes.value)
+    }
+
+    @Test
+    fun `resetToTop synchronously restores index zero even before queued coroutines run`() {
+        val standardDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            resultsFlow.value = emptyList()
+            val vm = PasteSelectionViewModel(appWindowManager, pasteboardService, searchViewModel, null)
+            assertEquals(emptyList(), vm.selectedIndexes.value)
+
+            // Populate results without running StandardTestDispatcher tasks yet, then call resetToTop().
+            resultsFlow.value = createMockResults(3)
+            vm.resetToTop()
+
+            assertEquals(listOf(0), vm.selectedIndexes.value)
+        } finally {
+            Dispatchers.setMain(testDispatcher)
+        }
     }
 }

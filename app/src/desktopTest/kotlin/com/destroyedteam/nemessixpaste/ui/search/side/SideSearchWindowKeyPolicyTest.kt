@@ -2,6 +2,9 @@ package com.destroyedteam.nemessixpaste.ui.search.side
 
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import com.destroyedteam.nemessixpaste.paste.PasteCollection
+import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.ui.SearchFocusLossStartupGate
 import com.destroyedteam.nemessixpaste.ui.SearchNavigationReplayQueue
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
@@ -9,8 +12,13 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.SearchRequestFingerprint
 import com.destroyedteam.nemessixpaste.ui.reserveMacSearchFocusGeneration
 import com.destroyedteam.nemessixpaste.ui.shouldFinishDeferredSearchFocusLoss
+import com.destroyedteam.nemessixpaste.ui.shouldRequestPasteListFocusOnNavigation
+import java.awt.event.KeyEvent.KEY_LOCATION_NUMPAD
+import java.awt.event.KeyEvent.KEY_LOCATION_STANDARD
+import java.awt.event.KeyEvent.KEY_LOCATION_UNKNOWN
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
+import java.awt.event.KeyEvent.VK_ENTER
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -503,6 +511,20 @@ class SideSearchWindowKeyPolicyTest {
     }
 
     @Test
+    fun `standard keypad and unknown location Enter paste once on key down`() {
+        for (location in listOf(KEY_LOCATION_STANDARD, KEY_LOCATION_NUMPAD, KEY_LOCATION_UNKNOWN)) {
+            val key = Key(VK_ENTER, location)
+            assertEquals(SideWindowKeyAction.PASTE_SELECTION, sideWindowKeyAction(KeyEventType.KeyDown, key, false))
+            assertNull(sideWindowKeyAction(KeyEventType.KeyUp, key, false))
+            assertNull(
+                sideWindowKeyAction(KeyEventType.KeyDown, key, false, focusedElement = FocusedElement.INLINE_EDITOR),
+            )
+        }
+        // Raw macOS virtual key 76 is AWT VK_L, not the AWT Enter code.
+        assertNull(sideWindowKeyAction(KeyEventType.KeyDown, Key.L, false))
+    }
+
+    @Test
     fun `escape and enter keep direct shelf actions`() {
         assertEquals(
             SideWindowKeyAction.DISMISS,
@@ -520,6 +542,56 @@ class SideSearchWindowKeyPolicyTest {
         assertNull(searchFieldStatusKey(PasteSearchState.SEARCHING))
         assertNull(searchFieldStatusKey(PasteSearchState.LOADING_MORE))
         assertEquals("search_status_error", searchFieldStatusKey(PasteSearchState.ERROR))
+    }
+
+    @Test
+    fun `navigation does not re-emit paste list focus event when already focused in paste list`() {
+        assertFalse(
+            shouldRequestPasteListFocusOnNavigation(
+                currentFocusedElement = FocusedElement.PASTE_LIST,
+                hasDirections = true,
+            ),
+        )
+        assertFalse(
+            shouldRequestPasteListFocusOnNavigation(
+                currentFocusedElement = FocusedElement.SEARCH_INPUT,
+                hasDirections = false,
+            ),
+        )
+        assertTrue(
+            shouldRequestPasteListFocusOnNavigation(
+                currentFocusedElement = FocusedElement.SEARCH_INPUT,
+                hasDirections = true,
+            ),
+        )
+        assertTrue(
+            shouldRequestPasteListFocusOnNavigation(
+                currentFocusedElement = FocusedElement.COMMAND,
+                hasDirections = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `outer recall container only takes fallback focus when list is empty or selected card is off-screen`() {
+        val items =
+            listOf(10L, 20L, 30L).map { id ->
+                PasteData(
+                    id = id,
+                    appInstanceId = "test",
+                    pasteCollection = PasteCollection(emptyList()),
+                    pasteType = PasteType.TEXT_TYPE.type,
+                    size = 1,
+                    hash = "hash-$id",
+                )
+            }
+
+        // Empty list -> outer container must keep focus so Escape/shortcuts still work.
+        assertTrue(shouldFocusRecallContainerFallback(emptyList(), listOf(0), emptySet()))
+        // Selected card #0 (id=10) is composed & visible -> do NOT yank focus to outer Box.
+        assertFalse(shouldFocusRecallContainerFallback(items, listOf(0), setOf(10L, 20L)))
+        // Selected card #2 (id=30) was scrolled off-screen -> outer Box takes fallback focus.
+        assertTrue(shouldFocusRecallContainerFallback(items, listOf(2), setOf(10L, 20L)))
     }
 
     private fun searchInputIntent(

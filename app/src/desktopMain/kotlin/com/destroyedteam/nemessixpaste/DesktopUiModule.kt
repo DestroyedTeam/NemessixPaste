@@ -88,7 +88,7 @@ fun desktopUiModule(): Module =
                 get(),
                 get(),
                 lazyWaylandKeyboard = lazy { get<WaylandKeyboardPaste>() },
-            )
+            ).also { manager -> get<AppExitService>().beforeExitList.add { manager.close() } }
         }
         single<RatingPromptManager> { DesktopRatingPromptManager() }
         single<UserAttentionService> { DesktopUserAttentionService(get<DesktopAppWindowManager>()) }
@@ -122,7 +122,11 @@ fun desktopUiModule(): Module =
         // region UI screens & navigation
         single<DesktopScreenProvider> { DesktopScreenProvider(get(), get(), get(), get(), get(), get()) }
         single<DeviceScopeFactory> { DesktopDeviceScopeFactory() }
-        single<GlobalCopywriter> { DesktopGlobalCopywriter(get(), lazy { get() }, get()) }
+        single<GlobalCopywriter> {
+            DesktopGlobalCopywriter(get(), lazy { get() }, get()).also { owner ->
+                get<AppExitService>().beforeExitList.add { owner.close() }
+            }
+        }
         single<MenuHelper> { MenuHelper(get(), get(), get(), get(), get(), get()) }
         single<NavigationManager> { get<DesktopScreenProvider>() }
         single<ScreenProvider> { get<DesktopScreenProvider>() }
@@ -139,7 +143,11 @@ fun desktopUiModule(): Module =
                 if (source is AutoCloseable) get<AppExitService>().beforeExitList.add { source.close() }
             }
         }
-        single<ThemeDetector> { DesktopThemeDetector(get(), get(), get()) }
+        single<ThemeDetector> {
+            DesktopThemeDetector(get(), get(), get()).also { owner ->
+                get<AppExitService>().beforeExitList.add { owner.close() }
+            }
+        }
         single<ReducedMotionPreferenceReader> { DesktopReducedMotionPreferenceReader(get()) }
         single { DesktopReducedMotionDetector(get()) }
         single<UISupport> {

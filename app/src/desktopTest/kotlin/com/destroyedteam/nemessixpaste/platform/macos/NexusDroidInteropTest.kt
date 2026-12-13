@@ -4,7 +4,9 @@ import com.destroyedteam.nemessixpaste.paste.PasteCollection
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteState
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createFilesPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createHtmlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createImagesPasteItem
+import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createUrlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteItem
@@ -13,6 +15,7 @@ import com.destroyedteam.nemessixpaste.paste.sanitizeAvdName
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
 import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
+import com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
 import com.sun.jna.ptr.IntByReference
 import io.mockk.every
 import io.mockk.mockk
@@ -30,6 +33,7 @@ import java.nio.channels.ServerSocketChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
@@ -301,6 +305,337 @@ class NexusDroidInteropTest {
         assertFalse(MacFocusRestoreStatus.restored(0))
         assertFalse(MacFocusRestoreStatus.restored(3))
         assertFalse(MacFocusRestoreStatus.restored(4))
+    }
+
+    @Test
+    fun `cli candidate resolves trusted symlink to canonical binary and executes verified real path`() {
+        val root = createTempDirectory("nexus-droid-cli-symlink")
+        try {
+            val secureDirPerms = PosixFilePermissions.fromString("rwxr-xr-x")
+            Files.setPosixFilePermissions(root, secureDirPerms)
+            val tempHome = Files.createDirectories(root.resolve("home"))
+            Files.setPosixFilePermissions(tempHome, secureDirPerms)
+            val localDir = Files.createDirectories(tempHome.resolve(".local"))
+            Files.setPosixFilePermissions(localDir, secureDirPerms)
+            val localBin = Files.createDirectories(localDir.resolve("bin"))
+            Files.setPosixFilePermissions(localBin, secureDirPerms)
+
+            val trustedApp = Files.createDirectories(root.resolve("Applications/Nexus Droid.app"))
+            Files.setPosixFilePermissions(root.resolve("Applications"), secureDirPerms)
+            Files.setPosixFilePermissions(trustedApp, secureDirPerms)
+            val contentsDir = Files.createDirectories(trustedApp.resolve("Contents"))
+            Files.setPosixFilePermissions(contentsDir, secureDirPerms)
+            val resourcesDir = Files.createDirectories(contentsDir.resolve("Resources"))
+            Files.setPosixFilePermissions(resourcesDir, secureDirPerms)
+            val appBin = Files.createDirectories(resourcesDir.resolve("bin"))
+            Files.setPosixFilePermissions(appBin, secureDirPerms)
+
+            val capturedInvokedPath = root.resolve("invoked-path.txt")
+            val capturedStdin = root.resolve("stdin.json")
+            val realBinary = appBin.resolve("nexus-droid")
+            Files.writeString(
+                realBinary,
+                """
+                #!/bin/sh
+                printf '%s' "${'$'}0" > "${capturedInvokedPath.toAbsolutePath()}"
+                cat > "${capturedStdin.toAbsolutePath()}"
+                printf '{"status":"delivered"}\n'
+                """.trimIndent() + "\n",
+            )
+            Files.setPosixFilePermissions(realBinary, secureDirPerms)
+
+            val symlinkCandidate = localBin.resolve("nexus-droid")
+            Files.createSymbolicLink(symlinkCandidate, realBinary)
+
+            val resolved =
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(symlinkCandidate),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                )
+            assertEquals(realBinary.toRealPath(), resolved)
+
+            val result =
+                NexusDroidInterop.deliverViaCli(
+                    targetPid = 4242L,
+                    payload = NexusDroidInteropPayload(kind = "text", text = "hello-symlink", filePaths = emptyList()),
+                    candidates = listOf(symlinkCandidate),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                )
+            assertEquals(NexusDroidInteropResult.DELIVERED, result)
+            assertEquals(realBinary.toRealPath().toString(), Files.readString(capturedInvokedPath))
+            val deliveredJson = Json.parseToJsonElement(Files.readString(capturedStdin)).jsonObject
+            assertEquals("nexus.paste.interop.v1", deliveredJson["schema"]?.jsonPrimitive?.content)
+            assertEquals("hello-symlink", deliveredJson["text"]?.jsonPrimitive?.content)
+            assertEquals(4242, deliveredJson["targetPid"]?.jsonPrimitive?.int)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cli candidate rejects untrusted symlink target traversal broken link and unsafe permissions`() {
+        val root = createTempDirectory("nexus-droid-cli-reject")
+        try {
+            val securePerms = PosixFilePermissions.fromString("rwxr-xr-x")
+            val nonExecPerms = PosixFilePermissions.fromString("rw-r--r--")
+            val groupWritablePerms = PosixFilePermissions.fromString("rwxrwxr-x")
+            Files.setPosixFilePermissions(root, securePerms)
+
+            val tempHome = Files.createDirectories(root.resolve("home"))
+            Files.setPosixFilePermissions(tempHome, securePerms)
+            val localDir = Files.createDirectories(tempHome.resolve(".local"))
+            Files.setPosixFilePermissions(localDir, securePerms)
+            val localBin = Files.createDirectories(localDir.resolve("bin"))
+            Files.setPosixFilePermissions(localBin, securePerms)
+
+            val trustedApp = Files.createDirectories(root.resolve("Applications/Nexus Droid.app"))
+            Files.setPosixFilePermissions(root.resolve("Applications"), securePerms)
+            Files.setPosixFilePermissions(trustedApp, securePerms)
+            val trustedBin = Files.createDirectories(trustedApp.resolve("bin"))
+            Files.setPosixFilePermissions(trustedBin, securePerms)
+
+            val untrustedDir = Files.createDirectories(root.resolve("untrusted"))
+            Files.setPosixFilePermissions(untrustedDir, securePerms)
+            val untrustedBinary = untrustedDir.resolve("nexus-droid")
+            Files.writeString(untrustedBinary, "#!/bin/sh\necho '{\"status\":\"delivered\"}'\n")
+            Files.setPosixFilePermissions(untrustedBinary, securePerms)
+
+            val spoofedPrefixDir = Files.createDirectories(root.resolve("Applications/Nexus Droid.app.evil"))
+            Files.setPosixFilePermissions(spoofedPrefixDir, securePerms)
+            val spoofedBinary = spoofedPrefixDir.resolve("nexus-droid")
+            Files.writeString(spoofedBinary, "#!/bin/sh\necho '{\"status\":\"delivered\"}'\n")
+            Files.setPosixFilePermissions(spoofedBinary, securePerms)
+
+            // 1. Broken symlink -> rejected
+            val brokenLink = localBin.resolve("broken-nexus-droid")
+            Files.createSymbolicLink(brokenLink, trustedBin.resolve("does-not-exist"))
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(brokenLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 2. Direct symlink to untrusted target -> rejected
+            val untrustedLink = localBin.resolve("untrusted-nexus-droid")
+            Files.createSymbolicLink(untrustedLink, untrustedBinary)
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(untrustedLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+            assertEquals(
+                NexusDroidInteropResult.FALLBACK,
+                NexusDroidInterop.deliverViaCli(
+                    targetPid = 99L,
+                    payload = NexusDroidInteropPayload("text", "blocked", emptyList()),
+                    candidates = listOf(untrustedLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 3. Relative path-traversal symlink escaping trusted prefix -> rejected
+            val traversalLink = localBin.resolve("traversal-nexus-droid")
+            Files.createSymbolicLink(traversalLink, Path.of("../../../untrusted/nexus-droid"))
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(traversalLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 4. Sibling prefix-collision directory (`Nexus Droid.app.evil`) -> rejected
+            val spoofedLink = localBin.resolve("spoofed-nexus-droid")
+            Files.createSymbolicLink(spoofedLink, spoofedBinary)
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(spoofedLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 5. Non-executable regular file inside trusted prefix -> rejected
+            val nonExecBinary = trustedBin.resolve("non-exec-nexus-droid")
+            Files.writeString(nonExecBinary, "not executable")
+            Files.setPosixFilePermissions(nonExecBinary, nonExecPerms)
+            val nonExecLink = localBin.resolve("non-exec-link")
+            Files.createSymbolicLink(nonExecLink, nonExecBinary)
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(nonExecLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 6. Group-writable executable inside trusted prefix -> rejected
+            val writableBinary = trustedBin.resolve("writable-nexus-droid")
+            Files.writeString(writableBinary, "#!/bin/sh\nexit 0\n")
+            Files.setPosixFilePermissions(writableBinary, groupWritablePerms)
+            val writableLink = localBin.resolve("writable-link")
+            Files.createSymbolicLink(writableLink, writableBinary)
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(writableLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 7. World-writable parent directory -> rejected even for secure target binary
+            val secureTargetBinary = trustedBin.resolve("secure-nexus-droid")
+            Files.writeString(secureTargetBinary, "#!/bin/sh\nexit 0\n")
+            Files.setPosixFilePermissions(secureTargetBinary, securePerms)
+            val worldWritableDir = Files.createDirectories(localDir.resolve("world-bin"))
+            Files.setPosixFilePermissions(worldWritableDir, PosixFilePermissions.fromString("rwxrwxrwx"))
+            val worldDirLink = worldWritableDir.resolve("nexus-droid")
+            Files.createSymbolicLink(worldDirLink, secureTargetBinary)
+            assertNull(
+                NexusDroidInterop.resolveVerifiedCliBinary(
+                    candidates = listOf(worldDirLink),
+                    trustedPrefixes = listOf(trustedApp, localDir),
+                    userHome = tempHome,
+                ),
+            )
+
+            // 8. Directory mode/gid policy: allow Homebrew admin/wheel 0775, reject staff 0775 and any 0777
+            assertTrue(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_101_101, 20L))
+            assertTrue(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_111_101, 0L))
+            assertTrue(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_111_101, 80L))
+            assertFalse(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_111_101, 20L))
+            assertFalse(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_111_101, null))
+            assertFalse(NexusDroidInterop.isTrustedDirectoryModeAndGid(0b111_111_111, 80L))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `payloadFor extracts plain text fallback for pure HTML and pure RTF when PasteText is absent`() {
+        val root = createTempDirectory("nexus-droid-rich-fallback").toFile()
+        val image = root.resolve("inline.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val provider = mockk<UserDataPathProvider>(relaxed = true)
+        every { provider.resolve(any(), any(), any(), any()) } answers {
+            firstArg<okio.Path>().resolve(secondArg<String>())
+        }
+
+        fun data(vararg items: PasteItem) =
+            PasteData(
+                id = 88L,
+                appInstanceId = "interop-rich-test",
+                pasteAppearItem = items.firstOrNull(),
+                pasteCollection = PasteCollection(items.drop(1)),
+                pasteType = items.firstOrNull()?.getPasteType()?.type ?: 0,
+                size = 1L,
+                hash = "hash",
+                pasteState = PasteState.LOADED,
+            )
+
+        try {
+            // Pure HTML without PasteText sibling -> clean plain text with entities decoded
+            val htmlPayload =
+                NexusDroidInterop.payloadFor(
+                    data(createHtmlPasteItem(html = "<p>Hello <b>Nexus</b> &amp; world</p>")),
+                    provider,
+                )
+            assertEquals(
+                NexusDroidInteropPayload(
+                    kind = "text",
+                    text = "Hello Nexus & world",
+                    filePaths = emptyList(),
+                ),
+                htmlPayload,
+            )
+
+            // Pure RTF without PasteText sibling -> clean plain text without RTF control words
+            val rtfBytes = "{\\rtf1\\ansi Hello RTF}".encodeToByteArray()
+            val rtfPayload =
+                NexusDroidInterop.payloadFor(
+                    data(createRtfPasteItem(rtf = "{\\rtf1\\ansi Hello RTF}")),
+                    provider,
+                )
+            assertEquals(
+                NexusDroidInteropPayload(
+                    kind = "text",
+                    text = "Hello RTF",
+                    filePaths = emptyList(),
+                ),
+                rtfPayload,
+            )
+
+            // Verify Swing RTFEditorKit fallback path strips synthetic trailing newline even when
+            // nativeTextExtractor is installed but returns null, while preserving native newlines.
+            val savedNativeHook = DesktopRtfUtils.nativeTextExtractor
+            try {
+                DesktopRtfUtils.nativeTextExtractor = null
+                assertEquals("Hello RTF", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
+
+                DesktopRtfUtils.nativeTextExtractor = { null }
+                assertEquals("Hello RTF", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
+
+                DesktopRtfUtils.nativeTextExtractor = { "Native line\n" }
+                assertEquals("Native line\n", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
+            } finally {
+                DesktopRtfUtils.nativeTextExtractor = savedNativeHook
+            }
+
+            // Explicit PasteText sibling still wins without duplicating HTML/RTF fallback text
+            val explicitPayload =
+                NexusDroidInterop.payloadFor(
+                    data(
+                        createHtmlPasteItem(html = "<p>Rich HTML</p>"),
+                        createTextPasteItem(text = "Explicit plain text"),
+                    ),
+                    provider,
+                )
+            assertEquals("Explicit plain text", explicitPayload?.text)
+
+            // Pure HTML + image without PasteText sibling -> composite payload
+            val imageItem =
+                createImagesPasteItem(
+                    basePath = root.absolutePath,
+                    relativePathList = listOf(image.name),
+                    fileInfoTreeMap = mapOf(image.name to SingleFileInfoTree(3L, image.name)),
+                )
+            val compositeHtmlPayload =
+                NexusDroidInterop.payloadFor(
+                    data(createHtmlPasteItem(html = "<p>Rich caption</p>"), imageItem),
+                    provider,
+                )
+            assertEquals("composite", compositeHtmlPayload?.kind)
+            assertEquals("Rich caption", compositeHtmlPayload?.text)
+            assertEquals(listOf(image.absolutePath), compositeHtmlPayload?.filePaths)
+
+            // Blank HTML / image-only HTML / blank RTF without files fail closed to null
+            assertNull(
+                NexusDroidInterop.payloadFor(
+                    data(createHtmlPasteItem(html = "<p>   </p>")),
+                    provider,
+                ),
+            )
+            assertNull(
+                NexusDroidInterop.payloadFor(
+                    data(createHtmlPasteItem(html = "<p><img src='https://example.invalid/a.png'></p>")),
+                    provider,
+                ),
+            )
+            assertNull(
+                NexusDroidInterop.payloadFor(
+                    data(createRtfPasteItem(rtf = "{\\rtf1\\ansi   }")),
+                    provider,
+                ),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun withMockSocket(

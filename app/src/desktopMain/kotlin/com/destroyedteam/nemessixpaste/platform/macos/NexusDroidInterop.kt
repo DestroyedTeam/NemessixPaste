@@ -1,18 +1,27 @@
 package com.destroyedteam.nemessixpaste.platform.macos
 
+import com.destroyedteam.nemessixpaste.core.nativecore.NemessixCoreBridge
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.composite.CompositeClipboardService
 import com.destroyedteam.nemessixpaste.paste.item.PasteFiles
+import com.destroyedteam.nemessixpaste.paste.item.PasteHtml
 import com.destroyedteam.nemessixpaste.paste.item.PasteImages
+import com.destroyedteam.nemessixpaste.paste.item.PasteItem
+import com.destroyedteam.nemessixpaste.paste.item.PasteRtf
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
 import com.destroyedteam.nemessixpaste.paste.item.PasteUrl
+import com.destroyedteam.nemessixpaste.paste.item.RtfPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
+import com.destroyedteam.nemessixpaste.paste.plugin.type.DesktopRtfTypePlugin
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.macos.api.MacosApi
+import com.destroyedteam.nemessixpaste.utils.DesktopRtfUtils
+import com.destroyedteam.nemessixpaste.utils.getHtmlUtils
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -22,6 +31,8 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import javax.swing.text.DefaultStyledDocument
+import javax.swing.text.rtf.RTFEditorKit
 
 internal data class NexusDroidInteropPayload(
     val kind: String,
@@ -40,6 +51,11 @@ internal object NexusDroidInterop {
     private const val CONNECT_TIMEOUT_MILLIS = 500L
     private const val READ_TIMEOUT_MILLIS = 8_000L
     private const val MAX_RESPONSE_BYTES = 64 * 1024
+    private const val GROUP_WRITE_MASK = 0b010_000
+    private const val OTHER_WRITE_MASK = 0b000_010
+    private const val GROUP_OR_OTHER_WRITE_MASK = GROUP_WRITE_MASK or OTHER_WRITE_MASK
+    private const val MACOS_WHEEL_GID = 0L
+    private const val MACOS_ADMIN_GID = 80L
     private val json =
         Json {
             ignoreUnknownKeys = true
@@ -68,7 +84,7 @@ internal object NexusDroidInterop {
         userDataPathProvider: UserDataPathProvider,
     ): NexusDroidInteropPayload? {
         val items = pasteData.getPasteAppearItems()
-        val rawText =
+        val directText =
             buildList {
                 items.forEach { item ->
                     when (item) {
@@ -78,6 +94,12 @@ internal object NexusDroidInterop {
                     }
                 }
             }.filter(String::isNotEmpty).distinct()
+        val rawText =
+            if (directText.isNotEmpty()) {
+                directText
+            } else {
+                listOfNotNull(extractRichTextFallback(items))
+            }
         val imagePaths =
             items
                 .filterIsInstance<PasteImages>()
@@ -124,6 +146,78 @@ internal object NexusDroidInterop {
                 else -> return null
             }
         return NexusDroidInteropPayload(kind = kind, text = text, filePaths = filePaths)
+    }
+
+    private fun extractRichTextFallback(items: List<PasteItem>): String? {
+        for (item in items) {
+            when (item) {
+                is PasteHtml -> extractHtmlPlainText(item)?.let { return it }
+                is PasteRtf -> extractRtfPlainText(item)?.let { return it }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    private fun extractHtmlPlainText(item: PasteHtml): String? {
+        val plain =
+            if (NemessixCoreBridge.isAvailable) {
+                NemessixCoreBridge
+                    .analyzeHtml(item.html)
+                    .getOrNull()
+                    ?.plainText
+                    ?: getHtmlUtils().getHtmlText(item.html)
+            } else {
+                getHtmlUtils().getHtmlText(item.html)
+            }
+        return plain?.takeIf(String::isNotBlank)
+    }
+
+    private fun extractRtfPlainText(item: PasteRtf): String? {
+        if (item is RtfPasteItem) {
+            val rtfdBytes = DesktopRtfTypePlugin.resolveRtfdBytes(item)
+            if (rtfdBytes != null && NemessixCoreBridge.isAvailable) {
+                NemessixCoreBridge
+                    .analyzeFlatRtfd(rtfdBytes)
+                    .getOrNull()
+                    ?.plainText
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { return it }
+            }
+            val rtfBytes = DesktopRtfTypePlugin.resolveTransportBytes(item)
+            if (NemessixCoreBridge.isAvailable) {
+                NemessixCoreBridge
+                    .analyzeRtf(rtfBytes)
+                    .getOrNull()
+                    ?.plainText
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { return it }
+            }
+            return extractRtfPlainTextViaSharedUtils(rtfBytes)
+        }
+        val rtfBytes = item.rtf.encodeToByteArray()
+        if (NemessixCoreBridge.isAvailable) {
+            NemessixCoreBridge
+                .analyzeRtf(rtfBytes)
+                .getOrNull()
+                ?.plainText
+                ?.takeIf(String::isNotBlank)
+                ?.let { return it }
+        }
+        return extractRtfPlainTextViaSharedUtils(rtfBytes)
+    }
+
+    internal fun extractRtfPlainTextViaSharedUtils(rtfBytes: ByteArray): String? {
+        DesktopRtfUtils.nativeTextExtractor?.invoke(rtfBytes)?.let { nativeText ->
+            return nativeText.takeIf(String::isNotBlank)
+        }
+        val swingText =
+            runCatching {
+                val doc = DefaultStyledDocument()
+                RTFEditorKit().read(ByteArrayInputStream(rtfBytes), doc, 0)
+                doc.getText(0, doc.length)
+            }.getOrNull() ?: return null
+        return swingText.removeSuffix("\n").takeIf(String::isNotBlank)
     }
 
     private fun isRegularFile(path: String): Boolean =
@@ -218,76 +312,134 @@ internal object NexusDroidInterop {
                     ?.content
             }.getOrNull()
 
-    private fun deliverViaCli(
+    internal fun defaultCliCandidates(userHome: Path = Path.of(System.getProperty("user.home"))): List<Path> =
+        listOf(
+            userHome.resolve(".local/bin/nexus-droid"),
+            Path.of("/opt/homebrew/bin/nexus-droid"),
+            Path.of("/usr/local/bin/nexus-droid"),
+            Path.of("/Applications/Nexus Droid.app/Contents/Resources/bin/nexus-droid"),
+        )
+
+    internal fun defaultTrustedCliPrefixes(userHome: Path = Path.of(System.getProperty("user.home"))): List<Path> =
+        listOf(
+            Path.of("/Applications/Nexus Droid.app"),
+            userHome.resolve("Applications/Nexus Droid.app"),
+            userHome.resolve(".local"),
+            Path.of("/opt/homebrew"),
+            Path.of("/usr/local"),
+        )
+
+    internal fun resolveVerifiedCliBinary(
+        candidates: List<Path> = defaultCliCandidates(),
+        trustedPrefixes: List<Path> = defaultTrustedCliPrefixes(),
+        userHome: Path = Path.of(System.getProperty("user.home")),
+    ): Path? {
+        val userUid = readUnixUid(userHome)
+        val canonicalTrustedPrefixes =
+            trustedPrefixes.mapNotNull { prefix ->
+                runCatching { prefix.toRealPath() }.getOrNull()
+            }
+        if (canonicalTrustedPrefixes.isEmpty()) return null
+
+        return candidates.firstNotNullOfOrNull { candidate ->
+            verifyCliCandidate(
+                candidate = candidate,
+                canonicalTrustedPrefixes = canonicalTrustedPrefixes,
+                userUid = userUid,
+            )
+        }
+    }
+
+    private fun verifyCliCandidate(
+        candidate: Path,
+        canonicalTrustedPrefixes: List<Path>,
+        userUid: Long?,
+    ): Path? =
+        runCatching {
+            if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) return null
+            if (!isTrustedUnixOwner(candidate, userUid)) return null
+            val candidateParent = candidate.parent ?: return null
+            if (!isTrustedSecureDirectory(candidateParent, userUid)) return null
+
+            val realPath = candidate.toRealPath()
+            if (!Files.isRegularFile(realPath, LinkOption.NOFOLLOW_LINKS)) return null
+            if (Files.isSymbolicLink(realPath)) return null
+            if (!Files.isExecutable(realPath)) return null
+            if (!isTrustedUnixOwner(realPath, userUid)) return null
+            if (!isNotGroupOrWorldWritable(realPath)) return null
+            val realParent = realPath.parent ?: return null
+            if (!isTrustedSecureDirectory(realParent, userUid)) return null
+            val withinTrustedPrefix =
+                canonicalTrustedPrefixes.any { prefix ->
+                    realPath != prefix && realPath.startsWith(prefix)
+                }
+            if (!withinTrustedPrefix) return null
+            realPath
+        }.getOrNull()
+
+    private fun readUnixUid(path: Path): Long? =
+        runCatching {
+            (Files.getAttribute(path, "unix:uid", LinkOption.NOFOLLOW_LINKS) as Number).toLong()
+        }.getOrNull()
+
+    private fun readUnixGid(path: Path): Long? =
+        runCatching {
+            (Files.getAttribute(path, "unix:gid", LinkOption.NOFOLLOW_LINKS) as Number).toLong()
+        }.getOrNull()
+
+    private fun isTrustedUnixOwner(
+        path: Path,
+        userUid: Long?,
+    ): Boolean {
+        val uid = readUnixUid(path) ?: return false
+        return uid == 0L || (userUid != null && uid == userUid)
+    }
+
+    private fun isNotGroupOrWorldWritable(path: Path): Boolean =
+        runCatching {
+            val mode = (Files.getAttribute(path, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Number).toInt()
+            (mode and GROUP_OR_OTHER_WRITE_MASK) == 0
+        }.getOrDefault(false)
+
+    internal fun isTrustedDirectoryModeAndGid(
+        mode: Int,
+        gid: Long?,
+    ): Boolean {
+        if ((mode and OTHER_WRITE_MASK) != 0) return false
+        if ((mode and GROUP_WRITE_MASK) != 0) {
+            return gid == MACOS_WHEEL_GID || gid == MACOS_ADMIN_GID
+        }
+        return true
+    }
+
+    private fun isTrustedSecureDirectory(
+        dir: Path,
+        userUid: Long?,
+    ): Boolean {
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return false
+        if (!isTrustedUnixOwner(dir, userUid)) return false
+        val mode =
+            runCatching {
+                (Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Number).toInt()
+            }.getOrNull() ?: return false
+        return isTrustedDirectoryModeAndGid(mode, readUnixGid(dir))
+    }
+
+    internal fun deliverViaCli(
         targetPid: Long,
         payload: NexusDroidInteropPayload,
+        candidates: List<Path> = defaultCliCandidates(),
+        trustedPrefixes: List<Path> = defaultTrustedCliPrefixes(),
+        userHome: Path = Path.of(System.getProperty("user.home")),
     ): NexusDroidInteropResult {
+        val binary =
+            resolveVerifiedCliBinary(
+                candidates = candidates,
+                trustedPrefixes = trustedPrefixes,
+                userHome = userHome,
+            ) ?: return NexusDroidInteropResult.FALLBACK
         val request = requestFor(targetPid, payload)
         val encoded = (json.encodeToString(Request.serializer(), request) + "\n").toByteArray(Charsets.UTF_8)
-        val userUid =
-            runCatching {
-                (
-                    Files.getAttribute(
-                        Path.of(System.getProperty("user.home")),
-                        "unix:uid",
-                        LinkOption.NOFOLLOW_LINKS,
-                    ) as Number
-                ).toLong()
-            }.getOrNull()
-        val binary =
-            listOf("~/.local/bin/nexus-droid", "/opt/homebrew/bin/nexus-droid", "/usr/local/bin/nexus-droid")
-                .map {
-                    if (it.startsWith(
-                            "~/",
-                        )
-                    ) {
-                        Path.of(System.getProperty("user.home"), it.substring(2))
-                    } else {
-                        Path.of(it)
-                    }
-                }.firstOrNull { candidate ->
-                    runCatching {
-                        Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS) &&
-                            !Files.isSymbolicLink(candidate) &&
-                            Files.isExecutable(candidate) &&
-                            (
-                                (
-                                    Files.getAttribute(
-                                        candidate,
-                                        "unix:uid",
-                                        LinkOption.NOFOLLOW_LINKS,
-                                    ) as Number
-                                ).toLong() ==
-                                    userUid ||
-                                    (
-                                        Files.getAttribute(
-                                            candidate,
-                                            "unix:uid",
-                                            LinkOption.NOFOLLOW_LINKS,
-                                        ) as Number
-                                    ).toLong() ==
-                                    0L
-                            ) &&
-                            (
-                                (
-                                    Files.getAttribute(
-                                        candidate,
-                                        "unix:mode",
-                                        LinkOption.NOFOLLOW_LINKS,
-                                    ) as Number
-                                ).toInt() and
-                                    18
-                            ) ==
-                            0 &&
-                            candidate.parent?.let { parent ->
-                                runCatching {
-                                    (
-                                        Files.getAttribute(parent, "unix:mode", LinkOption.NOFOLLOW_LINKS) as Number
-                                    ).toInt() and 18
-                                }.getOrDefault(18) == 0
-                            } == true
-                    }.getOrDefault(false)
-                } ?: return NexusDroidInteropResult.FALLBACK
         return runCatching {
             val process =
                 ProcessBuilder(binary.toString(), "interop-deliver", "--pid", targetPid.toString(), "--stdin-json")

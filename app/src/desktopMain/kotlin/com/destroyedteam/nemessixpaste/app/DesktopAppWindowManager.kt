@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
+import com.destroyedteam.nemessixpaste.config.observeConfig
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeys
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysAction
 import com.destroyedteam.nemessixpaste.listener.ShortcutKeysListener
@@ -126,7 +127,8 @@ data class WindowInfo(
 abstract class DesktopAppWindowManager(
     val appSize: DesktopAppSize,
     private val bubbleConfigManager: Lazy<DesktopConfigManager>? = null,
-) : AppWindowManager() {
+) : AppWindowManager(),
+    AutoCloseable {
 
     companion object {
         private const val MAIN_WINDOW_TITLE: String = AppName
@@ -230,18 +232,23 @@ abstract class DesktopAppWindowManager(
 
     private val _autoBubbleEnabled =
         MutableStateFlow(
-            runCatching {
-                bubbleConfigManager
-                    ?.value
-                    ?.config
-                    ?.value
-                    ?.autoBubbleEnabled
-            }.getOrNull() ?: true,
+            bubbleConfigManager
+                ?.value
+                ?.config
+                ?.value
+                ?.autoBubbleEnabled ?: true,
         )
     val autoBubbleEnabled: StateFlow<Boolean> = _autoBubbleEnabled
 
     private val _dismissedAutoBubblePasteId = MutableStateFlow<Long?>(null)
     val dismissedAutoBubblePasteId: StateFlow<Long?> = _dismissedAutoBubblePasteId
+
+    private val bubbleSubscription =
+        bubbleConfigManager?.value?.observeConfig({ it.autoBubbleEnabled }, ::applyAutoBubbleEnabled)
+
+    override fun close() {
+        bubbleSubscription?.cancel()
+    }
 
     var bubbleComposeWindow: ComposeWindow? = null
         set(value) {
@@ -251,6 +258,7 @@ abstract class DesktopAppWindowManager(
             }
         }
 
+    @Synchronized
     fun showBubbleWindow(
         pasteId: Long,
         initialTab: BubbleWindowTab = BubbleWindowTab.EDIT,
@@ -294,20 +302,23 @@ abstract class DesktopAppWindowManager(
     }
 
     fun toggleAutoBubble() {
-        val next = !_autoBubbleEnabled.value
-        _autoBubbleEnabled.value = next
-        _dismissedAutoBubblePasteId.value = null
-        bubbleConfigManager?.value?.updateConfig("autoBubbleEnabled", next)
-        val synced =
-            bubbleConfigManager
-                ?.value
-                ?.config
-                ?.value
-                ?.autoBubbleEnabled ?: next
-        _autoBubbleEnabled.value = synced
-        if (!synced && _bubbleWindowInfo.value.autoTriggered) {
-            hideBubbleWindow()
+        setAutoBubbleEnabled(!_autoBubbleEnabled.value)
+    }
+
+    fun setAutoBubbleEnabled(enabled: Boolean) {
+        val manager = bubbleConfigManager?.value
+        if (manager == null) {
+            applyAutoBubbleEnabled(enabled)
+        } else {
+            manager.updateConfig("autoBubbleEnabled", enabled)
         }
+    }
+
+    @Synchronized
+    private fun applyAutoBubbleEnabled(enabled: Boolean) {
+        _autoBubbleEnabled.value = enabled
+        _dismissedAutoBubblePasteId.value = null
+        if (!enabled && _bubbleWindowInfo.value.autoTriggered) hideBubbleWindow()
     }
 
     fun isBubbleWindowVisible(): Boolean = _bubbleWindowInfo.value.show
@@ -415,27 +426,16 @@ abstract class DesktopAppWindowManager(
      * Use this for passive focus loss, previews, application shutdown, or a transition to another
      * NemessixPaste window. User-initiated dismissal must use [dismissSearchWindow].
      */
+    @Synchronized
     fun hideSearchWindow() {
-        _searchWindowInfo.value = _searchWindowInfo.value.copy(show = false)
-        _realizedSearchBounds.value = null
         hideBubbleWindow()
+        _searchWindowInfo.update { it.copy(show = false) }
+        _realizedSearchBounds.value = null
     }
 
+    @Synchronized
     internal fun hideSearchWindowIfPresentation(presentationId: Long) {
-        var hidden = false
-        _searchWindowInfo.update { current ->
-            if (current.presentationId == presentationId) {
-                hidden = true
-                current.copy(show = false)
-            } else {
-                hidden = false
-                current
-            }
-        }
-        if (hidden) {
-            _realizedSearchBounds.value = null
-            hideBubbleWindow()
-        }
+        if (_searchWindowInfo.value.presentationId == presentationId) hideSearchWindow()
     }
 
     /**
@@ -486,23 +486,11 @@ abstract class DesktopAppWindowManager(
             dismissSearchWindow()
         } else {
             saveCurrentActiveAppInfo()
-            val state = appSize.getSearchWindowState(false)
-            val monitorTopY = appSize.lastSearchUsableTopY
-            val usableBounds = RealizedWindowBounds.fromRectangle(appSize.lastSearchUsableBounds)
-            _realizedSearchBounds.value = null
-            _searchWindowInfo.update { current ->
-                current.copy(
-                    show = true,
-                    state = state,
-                    trigger = windowTrigger,
-                    presentationId = current.presentationId + 1L,
-                    monitorTopY = monitorTopY,
-                    monitorUsableBounds = usableBounds,
-                )
-            }
+            showSearchWindow(windowTrigger)
         }
     }
 
+    @Synchronized
     fun showSearchWindow(windowTrigger: WindowTrigger) {
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
@@ -525,6 +513,7 @@ abstract class DesktopAppWindowManager(
         }
     }
 
+    @Synchronized
     fun showSearchWindowPreview() {
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)

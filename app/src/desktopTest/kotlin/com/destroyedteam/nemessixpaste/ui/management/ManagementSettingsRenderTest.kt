@@ -48,6 +48,38 @@ import kotlin.test.*
 @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
 class ManagementSettingsRenderTest {
     @Test
+    fun appearanceHeightFitsThePreferenceRowAtNormalAndDoubleTextSize() {
+        for (scale in listOf(1f, 2f)) {
+            for (value in listOf(324, 420)) {
+                edt {
+                    Scene(
+                        ImageComposeScene(420, 140, Density(1f, scale)) {
+                            MaterialTheme {
+                                ManagementTheme("macos") {
+                                    ManagementPreferenceRow(id = "height", label = "Height") {
+                                        SearchWindowHeightSlider(value.toFloat(), {}, {})
+                                    }
+                                }
+                            }
+                        },
+                    ).use { scene ->
+                        settle(scene)
+                        val number =
+                            nodes(scene).single {
+                                it.config
+                                    .getOrNull(SemanticsProperties.Text)
+                                    ?.singleOrNull()
+                                    ?.text == value.toString()
+                            }
+                        assertTrue(number.boundsInRoot.right <= node(scene, "height").boundsInRoot.right - 18f)
+                        assertNoClippedText(scene)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun productionIntegrationPaneCapturesRealProxyControlsInBothThemes() {
         val repo =
             generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
@@ -494,6 +526,7 @@ class ManagementSettingsRenderTest {
             }
 
         override fun close() {
+            copywriter.close()
             application.close()
             directory.deleteRecursively()
         }

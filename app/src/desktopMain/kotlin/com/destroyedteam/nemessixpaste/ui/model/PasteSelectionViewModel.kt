@@ -1,6 +1,9 @@
 package com.destroyedteam.nemessixpaste.ui.model
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
@@ -9,13 +12,12 @@ import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -29,6 +31,8 @@ class PasteSelectionViewModel(
     /** Set by SidePasteboardContentView so [resetToTop] can scroll the shelf back to index 0. */
     var searchListState: LazyListState? = null
 
+    private val selectionLock = Any()
+
     private val _focusedElement: MutableStateFlow<FocusedElement> =
         MutableStateFlow(FocusedElement.PASTE_LIST)
 
@@ -36,32 +40,62 @@ class PasteSelectionViewModel(
 
     private val _selectedIndexes = MutableStateFlow(listOf(0))
 
-    val selectedIndexes: StateFlow<List<Int>> =
-        combine(
-            searchViewModel.searchResults,
-            _selectedIndexes,
-        ) { results, indexes ->
-            normalizeSelectedIndexes(indexes, results.size)
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size),
+    // Monotonic epoch incremented only by explicit navigation/reset actions so passive list
+    // mutations (wheel pagination growth or background head insertions while scrolled away) do
+    // not re-trigger the shelf scroll coordinator and yank the viewport back to index 0.
+    private var _selectionScrollEpoch by mutableIntStateOf(0)
+    internal val selectionScrollEpoch: Int
+        get() = _selectionScrollEpoch
+
+    // Kept eagerly and synchronously normalized across macOS, Windows, and Linux so Frame 1 of an
+    // opening SearchWindow always observes listOf(0) when searchResults is non-empty, even when
+    // no prior collector (such as macOS's paste decision controller) was subscribed while hidden.
+    private val _normalizedSelectedIndexes =
+        MutableStateFlow(
+            normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size),
         )
+
+    val selectedIndexes: StateFlow<List<Int>> = _normalizedSelectedIndexes.asStateFlow()
 
     private val _uiEvent = MutableSharedFlow<UIEvent>()
     val uiEvent = _uiEvent.asSharedFlow()
 
     init {
-        // Keep the private navigation source normalized as results are deleted, replaced, or
-        // temporarily emptied. Normalizing only the public derived flow would look correct until
-        // pagination made a formerly out-of-range stale index valid again and moved selection.
-        viewModelScope.launch {
-            searchViewModel.searchResults.collect { results ->
-                val normalized = normalizeSelectedIndexes(_selectedIndexes.value, results.size)
-                if (normalized != _selectedIndexes.value) {
-                    _selectedIndexes.value = normalized
-                }
+        // Keep both the private navigation source and public normalized flow up to date as results
+        // arrive, shrink, or empty while the shelf is hidden. Normalizing only on collection would
+        // leave a 1-frame empty window on Windows/Linux and could let pagination resurrect a stale
+        // out-of-range index.
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            searchViewModel.searchResults.collect {
+                syncSelectionForLatestResults()
             }
+        }
+    }
+
+    private fun syncSelectionForLatestResults() {
+        synchronized(selectionLock) {
+            val resultSize = searchViewModel.searchResults.value.size
+            val normalized = normalizeSelectedIndexes(_selectedIndexes.value, resultSize)
+            if (normalized != _selectedIndexes.value) {
+                _selectedIndexes.value = normalized
+            }
+            if (normalized != _normalizedSelectedIndexes.value) {
+                _normalizedSelectedIndexes.value = normalized
+            }
+        }
+    }
+
+    private fun updateRawSelection(transform: (currentNormalized: List<Int>, resultSize: Int) -> List<Int>?) {
+        synchronized(selectionLock) {
+            val resultSize = searchViewModel.searchResults.value.size
+            val currentNormalized = normalizeSelectedIndexes(_selectedIndexes.value, resultSize)
+            val nextRaw = transform(currentNormalized, resultSize) ?: return
+            _selectedIndexes.value = nextRaw
+            val nextNormalized = normalizeSelectedIndexes(nextRaw, resultSize)
+            if (nextNormalized != _normalizedSelectedIndexes.value) {
+                _normalizedSelectedIndexes.value = nextNormalized
+            }
+            _selectionScrollEpoch++
         }
     }
 
@@ -76,21 +110,23 @@ class PasteSelectionViewModel(
     }
 
     fun selectPrev() {
-        val indexes =
-            normalizeSelectedIndexes(
-                indexes = _selectedIndexes.value,
-                resultSize = searchViewModel.searchResults.value.size,
-            )
-        if (indexes.isEmpty()) return
-        _selectedIndexes.value = listOf((indexes.min() - 1).coerceAtLeast(0))
+        updateRawSelection { indexes, _ ->
+            if (indexes.isEmpty()) {
+                null
+            } else {
+                listOf((indexes.min() - 1).coerceAtLeast(0))
+            }
+        }
     }
 
     fun selectNext() {
-        val resultSize = searchViewModel.searchResults.value.size
-        if (resultSize == 0) return
-        val indexes = normalizeSelectedIndexes(_selectedIndexes.value, resultSize)
-        if (indexes.isEmpty()) return
-        _selectedIndexes.value = listOf((indexes.max() + 1).coerceAtMost(resultSize - 1))
+        updateRawSelection { indexes, resultSize ->
+            if (resultSize == 0 || indexes.isEmpty()) {
+                null
+            } else {
+                listOf((indexes.max() + 1).coerceAtMost(resultSize - 1))
+            }
+        }
     }
 
     fun setFocusedElement(focusedElement: FocusedElement) {
@@ -106,7 +142,7 @@ class PasteSelectionViewModel(
     }
 
     fun initSelectIndex() {
-        _selectedIndexes.value = listOf(0)
+        updateRawSelection { _, _ -> listOf(0) }
     }
 
     /**
@@ -121,7 +157,7 @@ class PasteSelectionViewModel(
      * its next measure pass.
      */
     fun resetToTop() {
-        _selectedIndexes.value = listOf(0)
+        updateRawSelection { _, _ -> listOf(0) }
         searchListState?.requestScrollToItem(0)
     }
 
@@ -129,13 +165,8 @@ class PasteSelectionViewModel(
         selectedIndex: Int,
         isShiftPressed: Boolean = false,
     ) {
-        _selectedIndexes.value =
+        updateRawSelection { list, _ ->
             if (isShiftPressed) {
-                val list =
-                    normalizeSelectedIndexes(
-                        indexes = _selectedIndexes.value,
-                        resultSize = searchViewModel.searchResults.value.size,
-                    )
                 when {
                     selectedIndex in list -> {
                         if (list.size > 1) {
@@ -149,16 +180,26 @@ class PasteSelectionViewModel(
             } else {
                 listOf(selectedIndex)
             }
+        }
         requestPasteListFocus()
     }
 
     internal fun currentSelectionIndexes(): List<Int> =
-        normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size)
+        synchronized(selectionLock) {
+            normalizeSelectedIndexes(_selectedIndexes.value, searchViewModel.searchResults.value.size)
+        }
 
     fun createPasteAction(): suspend () -> Unit {
         val resultsSnapshot = searchViewModel.searchResults.value
-        val normalizedIndexes = normalizeSelectedIndexes(_selectedIndexes.value, resultsSnapshot.size)
-        _selectedIndexes.value = normalizedIndexes
+        val normalizedIndexes =
+            synchronized(selectionLock) {
+                normalizeSelectedIndexes(_selectedIndexes.value, resultsSnapshot.size).also { normalized ->
+                    _selectedIndexes.value = normalized
+                    if (normalized != _normalizedSelectedIndexes.value) {
+                        _normalizedSelectedIndexes.value = normalized
+                    }
+                }
+            }
         val pasteDataList = selectedPasteDataSnapshot(resultsSnapshot, normalizedIndexes)
         if (pasteDataList.isEmpty()) return {}
         return createPasteAction(pasteDataList)
