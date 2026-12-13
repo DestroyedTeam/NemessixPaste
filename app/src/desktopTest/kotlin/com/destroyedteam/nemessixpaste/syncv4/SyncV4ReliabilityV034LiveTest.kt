@@ -15,6 +15,12 @@ import com.destroyedteam.nemessixpaste.db.sync.SqlSyncRuntimeInfoDao
 import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
 import com.destroyedteam.nemessixpaste.db.syncgroup.PasteEventIndexRecord
 import com.destroyedteam.nemessixpaste.db.syncgroup.SqlSyncGroupDao
+import com.destroyedteam.nemessixpaste.db.task.BaseExtraInfo
+import com.destroyedteam.nemessixpaste.db.task.PasteTask
+import com.destroyedteam.nemessixpaste.db.task.PullExtraInfo
+import com.destroyedteam.nemessixpaste.db.task.TaskType
+import com.destroyedteam.nemessixpaste.dto.pull.PullFileRequest
+import com.destroyedteam.nemessixpaste.net.clientapi.PullClientApi
 import com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult
 import com.destroyedteam.nemessixpaste.net.readV4PullFileChunk
 import com.destroyedteam.nemessixpaste.net.readV4PullIcon
@@ -27,6 +33,7 @@ import com.destroyedteam.nemessixpaste.net.ws.WS_MAX_PAYLOAD_SIZE
 import com.destroyedteam.nemessixpaste.net.ws.WS_V4_BINARY_SLICE_BYTES
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ClientConnector
+import com.destroyedteam.nemessixpaste.net.ws.WsV4FrameType
 import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.net.ws.wsV4Routing
 import com.destroyedteam.nemessixpaste.paste.DesktopCacheManager
@@ -35,12 +42,15 @@ import com.destroyedteam.nemessixpaste.paste.PasteCollection
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
 import com.destroyedteam.nemessixpaste.paste.PasteState
+import com.destroyedteam.nemessixpaste.paste.PasteSyncProcessManager
 import com.destroyedteam.nemessixpaste.paste.PasteType
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
+import com.destroyedteam.nemessixpaste.paste.bindItems
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper
 import com.destroyedteam.nemessixpaste.paste.item.DefaultPasteItemReader
 import com.destroyedteam.nemessixpaste.paste.item.FilesPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.PasteText
+import com.destroyedteam.nemessixpaste.paste.item.bindItem
 import com.destroyedteam.nemessixpaste.path.FakeAppPathProvider
 import com.destroyedteam.nemessixpaste.path.PlatformUserDataPathProvider
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
@@ -49,31 +59,48 @@ import com.destroyedteam.nemessixpaste.presist.SingleFileInfoTree
 import com.destroyedteam.nemessixpaste.secure.DesktopSyncSecretBox
 import com.destroyedteam.nemessixpaste.secure.GeneralSecureStore
 import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
+import com.destroyedteam.nemessixpaste.sound.SoundService
 import com.destroyedteam.nemessixpaste.sync.FilePullResult
+import com.destroyedteam.nemessixpaste.sync.FilePullService
 import com.destroyedteam.nemessixpaste.sync.PastePullService
 import com.destroyedteam.nemessixpaste.sync.PushSessionManager
 import com.destroyedteam.nemessixpaste.sync.SyncHandler
+import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.syncv4.dedup.CausalEchoGuard
 import com.destroyedteam.nemessixpaste.syncv4.dedup.SyncEventDedupGate
 import com.destroyedteam.nemessixpaste.syncv4.dedup.WatermarkAdvanceOutcome
 import com.destroyedteam.nemessixpaste.syncv4.discovery.GossipEndpointProvider
 import com.destroyedteam.nemessixpaste.syncv4.group.DefaultSyncGroupService
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1HandshakeRequest
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1HandshakeResponse
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1HttpCryptoHelper
+import com.destroyedteam.nemessixpaste.syncv4.l1.L1HttpHeaders
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionLookup
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
 import com.destroyedteam.nemessixpaste.syncv4.l1.SyncV4HttpClient
 import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
+import com.destroyedteam.nemessixpaste.syncv4.model.UuidV7
 import com.destroyedteam.nemessixpaste.syncv4.pairing.DefaultPairingV4Coordinator
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4ErrorBody
+import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4HelloRequest
 import com.destroyedteam.nemessixpaste.syncv4.pairing.PairingV4RateLimiter
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
 import com.destroyedteam.nemessixpaste.syncv4.runtime.SyncV4PeerOrchestrator
 import com.destroyedteam.nemessixpaste.syncv4.runtime.SyncV4RuntimeService
 import com.destroyedteam.nemessixpaste.syncv4.transport.SyncV4PastePipeline
+import com.destroyedteam.nemessixpaste.task.PasteTaskResult
+import com.destroyedteam.nemessixpaste.task.PullFileTaskExecutor
+import com.destroyedteam.nemessixpaste.task.PullIconTaskExecutor
+import com.destroyedteam.nemessixpaste.task.SuccessPasteTaskResult
 import com.destroyedteam.nemessixpaste.task.TaskSubmitter
 import com.destroyedteam.nemessixpaste.utils.CryptographyUtils
+import com.destroyedteam.nemessixpaste.utils.getCodecsUtils
 import com.destroyedteam.nemessixpaste.utils.getDateUtils
 import com.destroyedteam.nemessixpaste.utils.getJsonUtils
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.install
 import io.ktor.server.engine.EmbeddedServer
@@ -81,7 +108,16 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -108,6 +144,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -130,6 +167,7 @@ import io.ktor.server.websocket.WebSockets as ServerWebSockets
 class SyncV4ReliabilityV034LiveTest {
 
     private val crypto = DesktopSyncV4CryptoGateway()
+    private val codecs = getCodecsUtils()
     private val dateUtils = getDateUtils()
     private val jsonUtils = getJsonUtils()
     private val json =
@@ -263,13 +301,31 @@ class SyncV4ReliabilityV034LiveTest {
                     writtenClipboardPastes.add(data)
                     Result.success(Unit)
                 }
+                coEvery { it.tryWriteRemotePasteboardWithFile(any()) } coAnswers {
+                    val pasteId = firstArg<Long>()
+                    database.pasteDatabaseQueries.updatePasteDataStateToLoadedIfLoading(pasteId)
+                    pasteDao.getLoadedPasteDataBlock(pasteId)?.let { loaded ->
+                        writtenClipboardPastes.add(loaded)
+                    }
+                    Result.success(Unit)
+                }
             }
         val pastePullService = mockk<PastePullService>(relaxed = true)
         val pasteReleaseService =
             mockk<PasteReleaseService>(relaxed = true).also {
-                coEvery { it.releaseRemotePasteData(any(), any()) } answers {
+                coEvery { it.releaseRemotePasteData(any(), any()) } coAnswers {
                     val data = firstArg<PasteData>()
-                    runBlocking { pasteDao.createPasteData(data, PasteState.LOADING) }
+                    val createdId = pasteDao.createPasteData(data, PasteState.LOADING)
+                    if (data.isFileType()) {
+                        val coordinate = data.getPasteCoordinate(createdId)
+                        val boundData =
+                            data.copy(
+                                id = createdId,
+                                pasteAppearItem = data.pasteAppearItem?.bindItem(coordinate, false),
+                                pasteCollection = data.pasteCollection.bindItems(coordinate, false),
+                            )
+                        pasteDao.updateFilePath(boundData)
+                    }
                     Result.success(Unit)
                 }
             }
@@ -278,6 +334,8 @@ class SyncV4ReliabilityV034LiveTest {
         lateinit var peerOrchestrator: SyncV4PeerOrchestrator
         lateinit var pairingCoordinator: DefaultPairingV4Coordinator
         lateinit var pastePipeline: SyncV4PastePipeline
+        lateinit var pullFileTaskExecutor: PullFileTaskExecutor
+        lateinit var pullIconTaskExecutor: PullIconTaskExecutor
 
         val syncGroupService: DefaultSyncGroupService =
             DefaultSyncGroupService(
@@ -339,13 +397,7 @@ class SyncV4ReliabilityV034LiveTest {
                 crypto = crypto,
                 syncGroupService = syncGroupService,
                 sessionRegistry = sessionRegistry,
-            ).apply {
-                onLocalDeviceRevoked = { peerDeviceId, reason ->
-                    if (::runtimeService.isInitialized) {
-                        runtimeService.handleLocalDeviceRevoked(peerDeviceId, reason)
-                    }
-                }
-            }
+            )
 
         val wsHttpClient =
             HttpClient(CIO) {
@@ -438,9 +490,29 @@ class SyncV4ReliabilityV034LiveTest {
                     pullFileChunkViaWsFn = { peerId, chunkIdx, reqJson ->
                         runtimeService.pullFileChunkOverWs(peerId, chunkIdx, reqJson)
                     },
-                    pullIconViaWsFn = { peerId, source ->
-                        runtimeService.pullIconOverWs(peerId, source)
+                    pullIconViaWsFn = { peerId, source, originDeviceId ->
+                        runtimeService.pullIconOverWs(peerId, source, originDeviceId)
                     },
+                )
+
+            pullFileTaskExecutor =
+                PullFileTaskExecutor(
+                    filePullService = mockk<FilePullService>(relaxed = true),
+                    pasteDao = pasteDao,
+                    pasteSyncProcessManager = mockk<PasteSyncProcessManager<Long>>(relaxed = true),
+                    pasteboardService = pasteboardService,
+                    soundService = mockk<SoundService>(relaxed = true),
+                    userDataPathProvider = userDataPathProvider,
+                    syncV4PastePipeline = pastePipeline,
+                )
+
+            pullIconTaskExecutor =
+                PullIconTaskExecutor(
+                    pasteDao = pasteDao,
+                    userDataPathProvider = userDataPathProvider,
+                    pullClientApi = mockk<PullClientApi>(relaxed = true),
+                    syncManager = mockk<SyncManager>(relaxed = true),
+                    syncV4PastePipeline = pastePipeline,
                 )
 
             runtimeService =
@@ -463,17 +535,25 @@ class SyncV4ReliabilityV034LiveTest {
                     onBuildCatchupRequest = {
                         pastePipeline.buildCatchupRequestPayload()
                     },
-                    onBuildCatchupEnvelopes = { peerId, req ->
-                        pastePipeline.buildCatchupEnvelopesForPeer(peerId, req)
+                    onBuildCatchupPage = { peerId, req ->
+                        pastePipeline.buildCatchupPageForPeer(peerId, req)
                     },
                     onEnvelopeAcceptedForRelay = { sourcePeerId, env ->
                         pastePipeline.relayAcceptedEnvelopeIfEnabled(sourcePeerId, env)
                     },
-                    onPullFile = { _, requestJson, chunkIndex ->
-                        readV4PullFileChunk(cacheManager, requestJson, chunkIndex)
+                    onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                        readV4PullFileChunk(
+                            cacheManager,
+                            pasteDao,
+                            syncGroupDao,
+                            pastePipeline,
+                            peerDeviceId,
+                            requestJson,
+                            chunkIndex,
+                        )
                     },
-                    onPullIcon = { _, source ->
-                        readV4PullIcon(appInfo, userDataPathProvider, source)
+                    onPullIcon = { _, source, originDeviceId ->
+                        readV4PullIcon(appInfo, userDataPathProvider, source, originDeviceId)
                     },
                 )
 
@@ -567,11 +647,33 @@ class SyncV4ReliabilityV034LiveTest {
                             onReceivePasteEnvelope = { peerId, env ->
                                 pastePipeline.receiveAndPersistV4Envelope(peerId, env)
                             },
-                            onPullFile = { _, requestJson, chunkIndex ->
-                                readV4PullFileChunk(cacheManager, requestJson, chunkIndex)
+                            onPullPasteBatch = { peerDeviceId, createTime, limit ->
+                                val clamped = limit.coerceIn(1L, 50L)
+                                val memberJoinedAtMs = pastePipeline.resolveMemberJoinedAtMsForPeer(peerDeviceId)
+                                if (memberJoinedAtMs <= 0L) {
+                                    "[]".encodeToByteArray()
+                                } else {
+                                    val effectiveAfter = maxOf(createTime ?: 0L, memberJoinedAtMs - 1L)
+                                    val list =
+                                        pasteDao
+                                            .getRecentPasteDataAfterCreateTime(effectiveAfter, clamped)
+                                            .filter { it.createTime >= memberJoinedAtMs }
+                                    jsonUtils.JSON.encodeToString(list).encodeToByteArray()
+                                }
                             },
-                            onPullIcon = { _, source ->
-                                readV4PullIcon(appInfo, userDataPathProvider, source)
+                            onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                                readV4PullFileChunk(
+                                    cacheManager,
+                                    pasteDao,
+                                    syncGroupDao,
+                                    pastePipeline,
+                                    peerDeviceId,
+                                    requestJson,
+                                    chunkIndex,
+                                )
+                            },
+                            onPullIcon = { _, source, originDeviceId ->
+                                readV4PullIcon(appInfo, userDataPathProvider, source, originDeviceId)
                             },
                             onLegacyUpgradeRequest = { ip, req ->
                                 peerOrchestrator.handleIncomingLegacyUpgradeRequest(ip, req)
@@ -599,17 +701,25 @@ class SyncV4ReliabilityV034LiveTest {
                             onBuildCatchupRequest = {
                                 pastePipeline.buildCatchupRequestPayload()
                             },
-                            onBuildCatchupEnvelopes = { peerId, req ->
-                                pastePipeline.buildCatchupEnvelopesForPeer(peerId, req)
+                            onBuildCatchupPage = { peerId, req ->
+                                pastePipeline.buildCatchupPageForPeer(peerId, req)
                             },
                             onEnvelopeAcceptedForRelay = { sourcePeerId, env ->
                                 pastePipeline.relayAcceptedEnvelopeIfEnabled(sourcePeerId, env)
                             },
-                            onPullFile = { _, requestJson, chunkIndex ->
-                                readV4PullFileChunk(cacheManager, requestJson, chunkIndex)
+                            onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                                readV4PullFileChunk(
+                                    cacheManager,
+                                    pasteDao,
+                                    syncGroupDao,
+                                    pastePipeline,
+                                    peerDeviceId,
+                                    requestJson,
+                                    chunkIndex,
+                                )
                             },
-                            onPullIcon = { _, source ->
-                                readV4PullIcon(appInfo, userDataPathProvider, source)
+                            onPullIcon = { _, source, originDeviceId ->
+                                readV4PullIcon(appInfo, userDataPathProvider, source, originDeviceId)
                             },
                         )
                     }
@@ -638,11 +748,42 @@ class SyncV4ReliabilityV034LiveTest {
             return assertNotNull(pasteDao.getNoDeletePasteData(id))
         }
 
-        fun persistedPasteTexts(): List<String> =
+        fun persistedPasteTexts(limit: Long = 200L): List<String> =
             database.pasteDatabaseQueries
-                .getPasteDataListLimit(100L, PasteData::mapper)
+                .getPasteDataListLimit(limit, PasteData::mapper)
                 .executeAsList()
                 .mapNotNull { it.getPasteItem(PasteText::class)?.text }
+
+        suspend fun executePullFileTask(
+            localPasteId: Long,
+            remotePasteId: Long,
+        ): PasteTaskResult {
+            val now = System.currentTimeMillis()
+            return pullFileTaskExecutor.doExecuteTask(
+                PasteTask(
+                    taskId = localPasteId,
+                    pasteDataId = localPasteId,
+                    taskType = TaskType.PULL_FILE_TASK,
+                    createTime = now,
+                    modifyTime = now,
+                    extraInfo = jsonUtils.JSON.encodeToString(PullExtraInfo(id = remotePasteId)),
+                ),
+            )
+        }
+
+        suspend fun executePullIconTask(localPasteId: Long): PasteTaskResult {
+            val now = System.currentTimeMillis()
+            return pullIconTaskExecutor.doExecuteTask(
+                PasteTask(
+                    taskId = localPasteId,
+                    pasteDataId = localPasteId,
+                    taskType = TaskType.PULL_ICON_TASK,
+                    createTime = now,
+                    modifyTime = now,
+                    extraInfo = jsonUtils.JSON.encodeToString(BaseExtraInfo()),
+                ),
+            )
+        }
 
         suspend fun start() {
             syncGroupService.ensureInitialized()
@@ -1376,6 +1517,995 @@ class SyncV4ReliabilityV034LiveTest {
                 nodeA.stop()
                 nodeB.stop()
                 nodeC.stop()
+            }
+        }
+
+    @Test
+    fun `three-node two-hop file and icon relay defers until LOADED and resolves divergent PasteData ids`() =
+        runBlocking {
+            val nodeA =
+                LiveV4Node(
+                    name = "NodeA",
+                    legacyAppInstanceId = "legacy-v034-filerelay-a",
+                    enableClipboardRelay = false,
+                    gossipIntervalMs = 60_000L,
+                )
+            val nodeB =
+                LiveV4Node(
+                    name = "NodeB",
+                    legacyAppInstanceId = "legacy-v034-filerelay-b",
+                    enableClipboardRelay = true,
+                    gossipIntervalMs = 60_000L,
+                )
+            val nodeC =
+                LiveV4Node(
+                    name = "NodeC",
+                    legacyAppInstanceId = "legacy-v034-filerelay-c",
+                    enableClipboardRelay = false,
+                    gossipIntervalMs = 60_000L,
+                    initialAdvertiseLocalEndpoints = false,
+                )
+            val tempSourceDir = Files.createTempDirectory("nemessixpaste-v034-2hop-file-src-").toFile()
+            try {
+                nodeA.start()
+                nodeB.start()
+                nodeC.start()
+
+                val idA = nodeA.syncGroupService.getLocalIdentity().deviceId
+                val idB = nodeB.syncGroupService.getLocalIdentity().deviceId
+                val idC = nodeC.syncGroupService.getLocalIdentity().deviceId
+
+                // Cross-subnet isolation BEFORE pairing: A <-> C completely isolated, and B cannot dial C outbound.
+                nodeA.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.blockedOutboundEndpoints.add(nodeA.endpoint)
+                nodeB.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.advertiseLocalEndpoints = false
+
+                val winA = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(
+                    nodeB.pairingCoordinator.joinPeer(pin = winA.pin, targetEndpoint = nodeA.endpoint).paired,
+                )
+                val winB = nodeB.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(
+                    nodeC.pairingCoordinator.joinPeer(pin = winB.pin, targetEndpoint = nodeB.endpoint).paired,
+                )
+                val groupId = nodeA.syncGroupService.getActiveGroup().groupId
+
+                awaitCondition(description = "A, B, and C converge to 3 active SyncGroup members") {
+                    nodeB.runtimeService.broadcastRosterGossipNow()
+                    val expected = setOf(idA, idB, idC)
+                    nodeA.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expected &&
+                        nodeB.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expected &&
+                        nodeC.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expected
+                }
+
+                awaitCondition(timeoutMs = 15_000L, description = "C establishes inbound WS session into B") {
+                    val connOnB = nodeB.activeConnections.getPrimaryConnection(idC)
+                    val lookup = connOnB?.let { nodeB.sessionRegistry.lookupForRequest(it.sessionIdB64) }
+                    nodeC.activeConnections.getPrimaryConnection(idB) != null &&
+                        lookup is L1SessionLookup.Active &&
+                        !lookup.entry.isInitiator
+                }
+                assertNull(nodeA.runtimeService.resolveActivePeerChannel(idC))
+                assertNull(nodeC.runtimeService.resolveActivePeerChannel(idA))
+                assertNull(nodeB.runtimeService.resolveActivePeerChannel(idC))
+
+                // Seed 5 dummy local text pastes on B so B's PasteDataEntity ids 1..5 are already occupied,
+                // guaranteeing A's file paste (id = 1) and B's persisted file row (id = 6) NEVER collide!
+                val dummyBaseTime = System.currentTimeMillis()
+                val dummyIdsOnB =
+                    (1..5).map { idx ->
+                        nodeB
+                            .createLocalTextPaste(
+                                text = "b-dummy-pre-file-$idx",
+                                createTime = dummyBaseTime + idx * 10L,
+                            ).id
+                    }
+                assertEquals(listOf(1L, 2L, 3L, 4L, 5L), dummyIdsOnB)
+
+                // Create a real 64 KiB PNG/binary file + app icon ("com.test.RelayApp") on Node A.
+                val fileSize = 64 * 1024
+                val pngHeader =
+                    byteArrayOf(
+                        0x89.toByte(),
+                        'P'.code.toByte(),
+                        'N'.code.toByte(),
+                        'G'.code.toByte(),
+                        0x0D,
+                        0x0A,
+                        0x1A,
+                        0x0A,
+                    )
+                val fileBytes =
+                    ByteArray(fileSize) { idx ->
+                        if (idx < pngHeader.size) pngHeader[idx] else ((idx * 29 + 11) and 0xFF).toByte()
+                    }
+                val fileSha256 = crypto.sha256Bytes(fileBytes).getOrThrow()
+                val fileName = "relay-64k.png"
+                File(tempSourceDir, fileName).writeBytes(fileBytes)
+
+                val iconSource = "com.test.RelayApp"
+                val iconBytes =
+                    ByteArray(8 * 1024) { idx ->
+                        if (idx < pngHeader.size) pngHeader[idx] else ((idx * 19 + 5) and 0xFF).toByte()
+                    }
+                val iconPathOnA = nodeA.userDataPathProvider.resolveIconPath(nodeA.appInfo.appInstanceId, iconSource)
+                iconPathOnA.toFile().apply {
+                    parentFile?.mkdirs()
+                    writeBytes(iconBytes)
+                }
+
+                val fileItem: FilesPasteItem =
+                    CreatePasteItemHelper.createFilesPasteItem(
+                        basePath = tempSourceDir.absolutePath,
+                        relativePathList = listOf(fileName),
+                        fileInfoTreeMap =
+                            mapOf(
+                                fileName to
+                                    SingleFileInfoTree(
+                                        size = fileBytes.size.toLong(),
+                                        hash = fileSha256,
+                                    ),
+                            ),
+                    )
+                val fileCreateTime = System.currentTimeMillis()
+                val filePasteIdOnA =
+                    nodeA.pasteDao.createPasteData(
+                        PasteData(
+                            hash = fileSha256,
+                            appInstanceId = nodeA.appInfo.appInstanceId,
+                            pasteAppearItem = fileItem,
+                            pasteType = PasteType.FILE_TYPE.type,
+                            pasteCollection = PasteCollection(emptyList()),
+                            source = iconSource,
+                            size = fileBytes.size.toLong(),
+                            createTime = fileCreateTime,
+                            pasteState = PasteState.LOADED,
+                        ),
+                        PasteState.LOADED,
+                    )
+                assertEquals(1L, filePasteIdOnA, "Node A file paste must have local id=1")
+                val persistedFilePasteOnA = assertNotNull(nodeA.pasteDao.getNoDeletePasteData(filePasteIdOnA))
+                assertNotNull(nodeA.cacheManager.getFilesIndex(filePasteIdOnA))
+
+                // Dispatch A -> B. While B is still PasteState.LOADING, B must NOT relay LAZY_PULL to C (PR50-P0-04).
+                val dispatchOut = nodeA.pastePipeline.dispatchLocalPasteToV4Group(persistedFilePasteOnA)
+                assertTrue(dispatchOut[idB] is SuccessResult, "Dispatching file paste from A to B must succeed")
+
+                awaitCondition(description = "Node B receives LAZY_PENDING file event from Node A") {
+                    nodeB.syncGroupDao
+                        .getRecentPasteEventsByGroupId(groupId, 20L)
+                        .any { it.transferState == PasteEventIndexRecord.TRANSFER_STATE_LAZY_PENDING }
+                }
+                val bEventBefore =
+                    nodeB.syncGroupDao
+                        .getRecentPasteEventsByGroupId(groupId, 20L)
+                        .first { it.transferState == PasteEventIndexRecord.TRANSFER_STATE_LAZY_PENDING }
+                val filePasteIdOnB = assertNotNull(bEventBefore.pasteDataId)
+                assertEquals(6L, filePasteIdOnB, "Node B file row must get id=6 (divergent from A's id=1)")
+                assertNotEquals(filePasteIdOnA, filePasteIdOnB)
+                assertEquals(PasteState.LOADING, nodeB.pasteDao.getNoDeletePasteData(filePasteIdOnB)?.pasteState)
+
+                delay(500L)
+                assertTrue(
+                    nodeB.sentEnvelopes.isEmpty(),
+                    "Relay node B must NOT forward LAZY_PULL envelope while file row is PasteState.LOADING",
+                )
+                assertTrue(
+                    nodeC.syncGroupDao.getRecentPasteEventsByGroupId(groupId, 20L).isEmpty(),
+                    "Isolated node C must receive 0 premature LAZY_PULL envelopes while B is LOADING",
+                )
+
+                // Run real PullIconTaskExecutor + PullFileTaskExecutor on B:
+                // B pulls icon into icons/<idA>/com.test.RelayApp.png, pulls 64 KiB file, verifies SHA-256,
+                // transitions PasteState.LOADING -> LOADED, and calls onLocalFilePasteLoaded(6L) -> relays to C!
+                val bIconResult = nodeB.executePullIconTask(filePasteIdOnB)
+                assertTrue(bIconResult is SuccessPasteTaskResult, "B PullIconTaskExecutor failed: $bIconResult")
+                val iconOnBFile = nodeB.userDataPathProvider.resolveIconPath(idA, iconSource).toFile()
+                assertTrue(iconOnBFile.exists() && iconBytes.contentEquals(iconOnBFile.readBytes()))
+
+                val bPullResult =
+                    nodeB.executePullFileTask(
+                        localPasteId = filePasteIdOnB,
+                        remotePasteId = filePasteIdOnA,
+                    )
+                assertTrue(bPullResult is SuccessPasteTaskResult, "B PullFileTaskExecutor failed: $bPullResult")
+                assertEquals(PasteState.LOADED, nodeB.pasteDao.getNoDeletePasteData(filePasteIdOnB)?.pasteState)
+                assertEquals(
+                    PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                    nodeB.syncGroupDao.getPasteEventByPasteDataId(filePasteIdOnB)?.transferState,
+                )
+
+                // Remove A's source dir before C pulls from B so B's CacheManager can only serve B's id=6 cache!
+                tempSourceDir.deleteRecursively()
+
+                // C receives relayed LAZY_PULL envelope from B over inbound WS and pulls chunks + icon from B.
+                awaitCondition(timeoutMs = 10_000L, description = "Node C receives deferred relayed LAZY_PULL from B") {
+                    nodeC.syncGroupDao
+                        .getRecentPasteEventsByGroupId(groupId, 20L)
+                        .any { it.transferState == PasteEventIndexRecord.TRANSFER_STATE_LAZY_PENDING }
+                }
+                val cEventBefore =
+                    nodeC.syncGroupDao
+                        .getRecentPasteEventsByGroupId(groupId, 20L)
+                        .first { it.transferState == PasteEventIndexRecord.TRANSFER_STATE_LAZY_PENDING }
+                assertEquals(idA, cEventBefore.originDeviceId)
+                assertEquals(bEventBefore.originSeq, cEventBefore.originSeq)
+                assertEquals(bEventBefore.eventId, cEventBefore.eventId)
+                val filePasteIdOnC = assertNotNull(cEventBefore.pasteDataId)
+                val filePasteOnC = assertNotNull(nodeC.pasteDao.getNoDeletePasteData(filePasteIdOnC))
+                assertEquals(idB, filePasteOnC.appInstanceId)
+
+                val cPullResult =
+                    nodeC.executePullFileTask(
+                        localPasteId = filePasteIdOnC,
+                        remotePasteId = filePasteIdOnA,
+                    )
+                assertTrue(cPullResult is SuccessPasteTaskResult, "C 2-hop PullFileTaskExecutor failed: $cPullResult")
+                assertEquals(PasteState.LOADED, nodeC.pasteDao.getNoDeletePasteData(filePasteIdOnC)?.pasteState)
+                assertEquals(
+                    PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                    nodeC.syncGroupDao.getPasteEventByPasteDataId(filePasteIdOnC)?.transferState,
+                )
+
+                val ymdOnC = dateUtils.getYMD(dateUtils.epochMillisecondsToLocalDateTime(filePasteOnC.createTime))
+                val pulledFileOnC =
+                    nodeC.userDataPathProvider
+                        .resolve(appFileType = AppFileType.FILE)
+                        .resolve(idB)
+                        .resolve(ymdOnC)
+                        .resolve(filePasteIdOnC.toString())
+                        .resolve(fileName)
+                        .toFile()
+                assertTrue(pulledFileOnC.exists(), "2-hop relayed file must exist on Node C disk")
+                val cFileBytes = pulledFileOnC.readBytes()
+                assertEquals(fileSize, cFileBytes.size)
+                assertTrue(fileBytes.contentEquals(cFileBytes), "2-hop relayed file bytes must match A byte-for-byte")
+                assertEquals(fileSha256, crypto.sha256Bytes(cFileBytes).getOrThrow())
+
+                // Verify C pulls A's icon from B via originDeviceId = idA (PR50-P1-02).
+                val cIconResult = nodeC.executePullIconTask(filePasteIdOnC)
+                assertTrue(cIconResult is SuccessPasteTaskResult, "C 2-hop PullIconTaskExecutor failed: $cIconResult")
+                val iconOnCFile = nodeC.userDataPathProvider.resolveIconPath(idB, iconSource).toFile()
+                assertTrue(iconOnCFile.exists(), "2-hop relayed icon must exist on Node C disk")
+                val cIconBytes = iconOnCFile.readBytes()
+                assertEquals(iconBytes.size, cIconBytes.size)
+                assertTrue(iconBytes.contentEquals(cIconBytes), "2-hop relayed icon bytes must match A byte-for-byte")
+            } finally {
+                tempSourceDir.deleteRecursively()
+                nodeA.stop()
+                nodeB.stop()
+                nodeC.stop()
+            }
+        }
+
+    @Test
+    fun `pre-join 65-item history never leaks and offline catchup paginates all 55 post-join LOADED pastes`() =
+        runBlocking {
+            val sharedBTempRoot = Files.createTempDirectory("nemessixpaste-v034-b-paged-catchup-")
+            val sharedBAppPaths = FakeAppPathProvider()
+            val sharedBSecureIO = MemorySecureIO()
+            val tempFileDir = Files.createTempDirectory("nemessixpaste-v034-prejoin-files-").toFile()
+            val nodeA =
+                LiveV4Node(
+                    name = "NodeA",
+                    legacyAppInstanceId = "legacy-v034-paged-a",
+                    gossipIntervalMs = 60_000L,
+                )
+            var nodeB: LiveV4Node? =
+                LiveV4Node(
+                    name = "NodeB",
+                    legacyAppInstanceId = "legacy-v034-paged-b",
+                    tempRoot = sharedBTempRoot,
+                    appPathProvider = sharedBAppPaths,
+                    secureIO = sharedBSecureIO,
+                    gossipIntervalMs = 60_000L,
+                )
+            var nodeB2: LiveV4Node? = null
+            try {
+                val initialB = assertNotNull(nodeB)
+                nodeA.start()
+                initialB.start()
+
+                val idA = nodeA.syncGroupService.getLocalIdentity().deviceId
+                val idB = initialB.syncGroupService.getLocalIdentity().deviceId
+                val groupId = nodeA.syncGroupService.getActiveGroup().groupId
+
+                // Seed 65 pre-join pastes on A (58 LOADED including 1 file, 5 DELETED, 2 LOADING)
+                // indexed in PasteEventIndexEntity with originSeq = 1..65 and createdAt < joinTime.
+                val preJoinBaseMs = System.currentTimeMillis() - 5_000L
+                val preJoinFileBytes = ByteArray(4 * 1024) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+                val preJoinFileSha = crypto.sha256Bytes(preJoinFileBytes).getOrThrow()
+                val preJoinFileName = "prejoin-secret.bin"
+                File(tempFileDir, preJoinFileName).writeBytes(preJoinFileBytes)
+                val preJoinFileItem =
+                    CreatePasteItemHelper.createFilesPasteItem(
+                        basePath = tempFileDir.absolutePath,
+                        relativePathList = listOf(preJoinFileName),
+                        fileInfoTreeMap =
+                            mapOf(
+                                preJoinFileName to
+                                    SingleFileInfoTree(
+                                        size = preJoinFileBytes.size.toLong(),
+                                        hash = preJoinFileSha,
+                                    ),
+                            ),
+                    )
+                val preJoinFileTs = preJoinBaseMs + 10L
+                val preJoinFileIdOnA =
+                    nodeA.pasteDao.createPasteData(
+                        PasteData(
+                            hash = preJoinFileSha,
+                            appInstanceId = nodeA.appInfo.appInstanceId,
+                            pasteAppearItem = preJoinFileItem,
+                            pasteType = PasteType.FILE_TYPE.type,
+                            pasteCollection = PasteCollection(emptyList()),
+                            size = preJoinFileBytes.size.toLong(),
+                            createTime = preJoinFileTs,
+                            pasteState = PasteState.LOADED,
+                        ),
+                        PasteState.LOADED,
+                    )
+                assertNotNull(nodeA.cacheManager.getFilesIndex(preJoinFileIdOnA))
+                val preJoinSeq1 = nodeA.syncGroupDao.allocateNextOriginSeq(groupId, idA, preJoinFileTs)
+                assertEquals(1L, preJoinSeq1)
+                val preJoinFileEventId = UuidV7.generate(preJoinFileTs)
+                nodeA.syncGroupDao.upsertPasteEventIndex(
+                    PasteEventIndexRecord(
+                        groupId = groupId,
+                        originDeviceId = idA,
+                        eventId = preJoinFileEventId,
+                        originSeq = preJoinSeq1,
+                        contentSha256 = preJoinFileSha,
+                        canonicalImageSha256 = null,
+                        pasteDataId = preJoinFileIdOnA,
+                        transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                        manifestJson = null,
+                        createdAt = preJoinFileTs,
+                    ),
+                )
+
+                for (i in 2..65) {
+                    val ts = preJoinBaseMs + i * 10L
+                    val textItem = CreatePasteItemHelper.createTextPasteItem(text = "prejoin-history-$i")
+                    val initialState = if (i in 7..8) PasteState.LOADING else PasteState.LOADED
+                    val rowId =
+                        nodeA.pasteDao.createPasteData(
+                            PasteData(
+                                hash = textItem.hash,
+                                appInstanceId = nodeA.appInfo.appInstanceId,
+                                pasteAppearItem = textItem,
+                                pasteType = PasteType.TEXT_TYPE.type,
+                                pasteCollection = PasteCollection(emptyList()),
+                                size = textItem.size,
+                                createTime = ts,
+                                pasteState = initialState,
+                            ),
+                            initialState,
+                        )
+                    if (i in 2..6) {
+                        nodeA.pasteDao.updatePasteState(rowId, PasteState.DELETED)
+                    }
+                    val seq = nodeA.syncGroupDao.allocateNextOriginSeq(groupId, idA, ts)
+                    assertEquals(i.toLong(), seq)
+                    nodeA.syncGroupDao.upsertPasteEventIndex(
+                        PasteEventIndexRecord(
+                            groupId = groupId,
+                            originDeviceId = idA,
+                            eventId = UuidV7.generate(ts),
+                            originSeq = seq,
+                            contentSha256 = textItem.hash,
+                            canonicalImageSha256 = null,
+                            pasteDataId = rowId,
+                            transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                            manifestJson = null,
+                            createdAt = ts,
+                        ),
+                    )
+                }
+
+                // Advance >= 5ms so local monotonic memberJoinedAtMs on A is strictly > all 65 pre-join timestamps.
+                delay(25L)
+
+                val winA = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                val joinB = initialB.pairingCoordinator.joinPeer(pin = winA.pin, targetEndpoint = nodeA.endpoint)
+                assertTrue(joinB.paired, "Node B failed to pair into Node A: ${joinB.errorCode} ${joinB.message}")
+
+                awaitCondition(description = "A and B converge to 2 active members and persist endpoint health") {
+                    nodeA.syncGroupService.getActiveMembers().size == 2 &&
+                        initialB.syncGroupService.getActiveMembers().size == 2 &&
+                        nodeA.activeConnections.getPrimaryConnection(idB) != null &&
+                        initialB.activeConnections.getPrimaryConnection(idA) != null &&
+                        initialB.syncGroupDao.getAllEndpointHealth().any {
+                            it.deviceId == idA && it.endpoint == nodeA.endpoint
+                        }
+                }
+
+                // Allow initial WS catch-up round-trip to settle; verify 0 pre-join leaks!
+                delay(500L)
+                assertTrue(
+                    initialB.persistedPasteTexts(limit = 250L).isEmpty(),
+                    "Newly joined B must receive 0 of the 65 pre-join pastes via catch-up",
+                )
+                assertEquals(0, initialB.writtenClipboardPastes.size)
+
+                // Verify GET /sync/v4/pull/pasteBatch also enforces memberJoinedAtMs backward secrecy (0 leaks).
+                val batchRespDefault =
+                    initialB.httpClient
+                        .pullPasteBatch(
+                            peerDeviceId = idA,
+                            endpoint = nodeA.endpoint,
+                            channelGeneration = 1L,
+                            query = "limit=50",
+                        ).getOrThrow()
+                assertEquals(200, batchRespDefault.statusCode)
+                val batchDefaultList = jsonUtils.JSON.decodeFromString<List<PasteData>>(batchRespDefault.bodyAsText())
+                assertTrue(batchDefaultList.isEmpty(), "pullPasteBatch(limit=50) must return 0 pre-join pastes")
+
+                val batchRespFromZero =
+                    initialB.httpClient
+                        .pullPasteBatch(
+                            peerDeviceId = idA,
+                            endpoint = nodeA.endpoint,
+                            channelGeneration = 1L,
+                            query = "createTime=0&limit=50",
+                        ).getOrThrow()
+                assertEquals(200, batchRespFromZero.statusCode)
+                val batchFromZeroList = jsonUtils.JSON.decodeFromString<List<PasteData>>(batchRespFromZero.bodyAsText())
+                assertTrue(
+                    batchFromZeroList.isEmpty(),
+                    "pullPasteBatch(createTime=0&limit=50) must return 0 pre-join pastes",
+                )
+
+                // Verify B trying to pull A's pre-join file is denied (HTTP 404 & WS null / NOT_FOUND).
+                val preJoinPullReqJson =
+                    jsonUtils.JSON.encodeToString(
+                        PullFileRequest(
+                            id = preJoinFileIdOnA,
+                            chunkIndex = 0,
+                            originDeviceId = idA,
+                            originSeq = 1L,
+                            eventId = preJoinFileEventId,
+                        ),
+                    )
+                val preJoinHttpFileResp =
+                    initialB.httpClient
+                        .pullFileChunk(
+                            peerDeviceId = idA,
+                            endpoint = nodeA.endpoint,
+                            channelGeneration = 1L,
+                            chunkIndex = 0,
+                            requestJson = preJoinPullReqJson,
+                        ).getOrThrow()
+                assertEquals(404, preJoinHttpFileResp.statusCode, "HTTP pull of pre-join file must fail closed (404)")
+                val preJoinWsFileBytes =
+                    initialB.runtimeService
+                        .pullFileChunkOverWs(
+                            peerDeviceId = idA,
+                            chunkIndex = 0,
+                            requestJson = preJoinPullReqJson,
+                        ).getOrThrow()
+                assertNull(preJoinWsFileBytes, "WS pull of pre-join file must fail closed (NOT_FOUND)")
+
+                // Take B offline while preserving its SQLite DB and keys.
+                initialB.stop(deleteStorage = false)
+                nodeB = null
+                awaitCondition(timeoutMs = 5_000L, description = "Node A observes Node B disconnect") {
+                    nodeA.activeConnections.getPrimaryConnection(idB) == null
+                }
+
+                // While B is offline, dispatch 55 new LOADED pastes on A (originSeq = 66..120, > 50 page cap)
+                // PLUS 1 PasteState.LOADING placeholder file paste on A (originSeq = 121).
+                val postJoinBaseMs = System.currentTimeMillis() + 10L
+                val postJoinExpectedTexts = (1..55).map { idx -> "postjoin-paged-$idx" }
+                postJoinExpectedTexts.forEachIndexed { idx, text ->
+                    val paste = nodeA.createLocalTextPaste(text = text, createTime = postJoinBaseMs + idx * 5L)
+                    nodeA.pastePipeline.dispatchLocalPasteToV4Group(paste)
+                }
+
+                val loadingPlaceholderSha = crypto.sha256Bytes("loading-placeholder".encodeToByteArray()).getOrThrow()
+                val loadingPlaceholderItem =
+                    CreatePasteItemHelper.createFilesPasteItem(
+                        basePath = tempFileDir.absolutePath,
+                        relativePathList = listOf("offline-loading-placeholder.bin"),
+                        fileInfoTreeMap =
+                            mapOf(
+                                "offline-loading-placeholder.bin" to
+                                    SingleFileInfoTree(
+                                        size = 2048L,
+                                        hash = loadingPlaceholderSha,
+                                    ),
+                            ),
+                    )
+                val loadingTs = System.currentTimeMillis() + 500L
+                val loadingIdOnA =
+                    nodeA.pasteDao.createPasteData(
+                        PasteData(
+                            hash = loadingPlaceholderSha,
+                            appInstanceId = nodeA.appInfo.appInstanceId,
+                            pasteAppearItem = loadingPlaceholderItem,
+                            pasteType = PasteType.FILE_TYPE.type,
+                            pasteCollection = PasteCollection(emptyList()),
+                            size = 2048L,
+                            createTime = loadingTs,
+                            pasteState = PasteState.LOADING,
+                        ),
+                        PasteState.LOADING,
+                    )
+                val loadingSeq = nodeA.syncGroupDao.allocateNextOriginSeq(groupId, idA, loadingTs)
+                assertEquals(121L, loadingSeq)
+                nodeA.syncGroupDao.upsertPasteEventIndex(
+                    PasteEventIndexRecord(
+                        groupId = groupId,
+                        originDeviceId = idA,
+                        eventId = UuidV7.generate(loadingTs),
+                        originSeq = loadingSeq,
+                        contentSha256 = loadingPlaceholderSha,
+                        canonicalImageSha256 = null,
+                        pasteDataId = loadingIdOnA,
+                        transferState = PasteEventIndexRecord.TRANSFER_STATE_LAZY_PENDING,
+                        manifestJson = null,
+                        createdAt = loadingTs,
+                    ),
+                )
+
+                val postJoinIndexed =
+                    nodeA.syncGroupDao.getPasteEventsForOriginAboveSeq(
+                        groupId = groupId,
+                        originDeviceId = idA,
+                        afterSeq = 65L,
+                        limit = 100L,
+                    )
+                assertEquals((66L..121L).toList(), postJoinIndexed.map { it.originSeq })
+
+                // Restart B (nodeB2) on the same SQLite DB; let it auto-reconnect and auto-paginate (page 1 -> page 2).
+                val restartedB =
+                    LiveV4Node(
+                        name = "NodeB",
+                        legacyAppInstanceId = "legacy-v034-paged-b",
+                        tempRoot = sharedBTempRoot,
+                        appPathProvider = sharedBAppPaths,
+                        secureIO = sharedBSecureIO,
+                        gossipIntervalMs = 60_000L,
+                    )
+                nodeB2 = restartedB
+                restartedB.start()
+
+                awaitCondition(
+                    timeoutMs = 15_000L,
+                    description = "Node B2 auto-paginates PASTE_CATCHUP_REQ and receives all 55/55 post-join pastes",
+                ) {
+                    val textsOnB2 = restartedB.persistedPasteTexts(limit = 250L)
+                    restartedB.activeConnections.getPrimaryConnection(idA) != null &&
+                        postJoinExpectedTexts.all { it in textsOnB2 }
+                }
+
+                delay(500L)
+                val allRowsOnB2 =
+                    restartedB.database.pasteDatabaseQueries
+                        .getPasteDataListLimit(250L, PasteData::mapper)
+                        .executeAsList()
+                val finalTextsOnB2 = restartedB.persistedPasteTexts(limit = 250L)
+
+                assertEquals(55, finalTextsOnB2.size, "B2 must receive all 55 post-join pastes with 0 duplicates")
+                postJoinExpectedTexts.forEach { expected ->
+                    assertEquals(1, finalTextsOnB2.count { it == expected }, "Expected '$expected' 1x on B2")
+                }
+                assertTrue(
+                    finalTextsOnB2.none { it.startsWith("prejoin-") },
+                    "0 pre-join pastes may leak during paginated catch-up",
+                )
+                assertEquals(55, allRowsOnB2.size, "0 LOADING placeholder rows may leak to B2")
+                assertTrue(allRowsOnB2.all { it.pasteState == PasteState.LOADED && !it.isFileType() })
+                assertNull(restartedB.syncGroupDao.getPasteEventByOriginSeq(groupId, idA, 121L))
+                assertEquals(55, restartedB.writtenClipboardPastes.size)
+            } finally {
+                tempFileDir.deleteRecursively()
+                nodeB?.stop(deleteStorage = false)
+                nodeB2?.stop(deleteStorage = true)
+                nodeA.stop(deleteStorage = true)
+                runCatching { sharedBTempRoot.toFile().deleteRecursively() }
+                deleteFakeAppPaths(sharedBAppPaths)
+            }
+        }
+
+    @Test
+    fun `unauthenticated HTTP 401 WS close and unsigned pairing errors never rotate identity or wipe group`() =
+        runBlocking {
+            val nodeA =
+                LiveV4Node(
+                    name = "NodeA",
+                    legacyAppInstanceId = "legacy-v034-sec-a",
+                    gossipIntervalMs = 60_000L,
+                )
+            val nodeB =
+                LiveV4Node(
+                    name = "NodeB",
+                    legacyAppInstanceId = "legacy-v034-sec-b",
+                    gossipIntervalMs = 60_000L,
+                )
+            var rogueHttpServer: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+            var rogueWsServer: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+            var roguePairingServer: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
+            try {
+                nodeA.start()
+                nodeB.start()
+
+                val idA = nodeA.syncGroupService.getLocalIdentity().deviceId
+                val idB = nodeB.syncGroupService.getLocalIdentity().deviceId
+
+                val winA = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
+                assertTrue(nodeB.pairingCoordinator.joinPeer(pin = winA.pin, targetEndpoint = nodeA.endpoint).paired)
+                val groupId = nodeA.syncGroupService.getActiveGroup().groupId
+                val expectedMembers = setOf(idA, idB)
+
+                awaitCondition(description = "A and B converge to 2 active members") {
+                    nodeA.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expectedMembers &&
+                        nodeB.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expectedMembers &&
+                        nodeB.activeConnections.getPrimaryConnection(idA) != null
+                }
+
+                // Seed local history on B to verify preservation across both attacks and positive control.
+                val seededTextsOnB = listOf("b-sec-keep-1", "b-sec-keep-2")
+                val seededIdsOnB = seededTextsOnB.map { text -> nodeB.createLocalTextPaste(text).id }
+
+                suspend fun assertNodeBIntact(context: String) {
+                    assertEquals(idB, nodeB.syncGroupService.getLocalIdentity().deviceId, "$context: deviceId changed")
+                    assertEquals(groupId, nodeB.syncGroupService.getActiveGroup().groupId, "$context: groupId changed")
+                    assertEquals(
+                        expectedMembers,
+                        nodeB.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId },
+                        "$context: active members changed",
+                    )
+                }
+
+                // -----------------------------------------------------------------
+                // Attack 1: Unauthenticated HTTP 401 L1_IDENTITY_MISMATCH (no MAC)
+                // -----------------------------------------------------------------
+                val rogueHttpPort = allocateLoopbackPort()
+                val rogueHttpEndpoint = "127.0.0.1:$rogueHttpPort"
+                val handshakeMode = AtomicInteger(0)
+                val httpServer =
+                    embeddedServer(Netty, host = "127.0.0.1", port = rogueHttpPort) {
+                        routing {
+                            post("/sync/v4/session/handshake") {
+                                val raw = call.receiveText()
+                                val req = runCatching { json.decodeFromString<L1HandshakeRequest>(raw) }.getOrNull()
+                                if (handshakeMode.get() == 1 && req?.step == 1 && !req.msg1B64.isNullOrBlank()) {
+                                    val aGroup = nodeA.syncGroupService.getActiveGroup()
+                                    val aId = nodeA.syncGroupService.getLocalIdentity()
+                                    val heads =
+                                        runCatching { json.decodeFromString<List<String>>(aGroup.headHashesJson) }
+                                            .getOrDefault(emptyList())
+                                    val step1 =
+                                        crypto
+                                            .l1ResponderStep1(
+                                                buildJsonObject {
+                                                    put("localSignSecretB64", aId.signSecretKeyB64)
+                                                    put("localKxSecretB64", aId.kxSecretKeyB64)
+                                                    put("groupId", aGroup.groupId)
+                                                    put("channelGeneration", req.channelGeneration ?: 1L)
+                                                    put("activeKeyEpoch", aGroup.activeKeyEpoch)
+                                                    put("headHashes", buildJsonArray { heads.forEach { add(it) } })
+                                                    put("msg1B64", req.msg1B64)
+                                                }.toString(),
+                                            ).getOrThrow()
+                                    crypto.handleClose(step1["handle"]!!.jsonPrimitive.long)
+                                    call.respondText(
+                                        text =
+                                            json.encodeToString(
+                                                L1HandshakeResponse(
+                                                    ok = true,
+                                                    handshakeId = "rogue-hs-step1",
+                                                    msg2B64 = step1["msg2B64"]!!.jsonPrimitive.content,
+                                                    channelGeneration = req.channelGeneration ?: 1L,
+                                                ),
+                                            ),
+                                        contentType = ContentType.Application.Json,
+                                        status = HttpStatusCode.OK,
+                                    )
+                                } else {
+                                    call.response.headers.append(L1HttpHeaders.ERROR_CODE, "L1_IDENTITY_MISMATCH")
+                                    call.respondText(
+                                        text =
+                                            json.encodeToString(
+                                                L1HandshakeResponse(
+                                                    ok = false,
+                                                    errorCode = "L1_IDENTITY_MISMATCH",
+                                                    message = "Peer is no longer an active member",
+                                                ),
+                                            ),
+                                        contentType = ContentType.Application.Json,
+                                        status = HttpStatusCode.Unauthorized,
+                                    )
+                                }
+                            }
+                            post("/sync/v4/paste") {
+                                call.response.headers.append(L1HttpHeaders.ERROR_CODE, "L1_IDENTITY_MISMATCH")
+                                call.respondText(
+                                    text = "Peer is no longer an active member",
+                                    contentType = ContentType.Text.Plain,
+                                    status = HttpStatusCode.Unauthorized,
+                                )
+                            }
+                        }
+                    }
+                rogueHttpServer = httpServer
+                httpServer.start(wait = false)
+                awaitCondition(timeoutMs = 5_000L, description = "Rogue HTTP server listening") {
+                    runCatching { Socket("127.0.0.1", rogueHttpPort).use { true } }.getOrDefault(false)
+                }
+
+                // 1a) Step-1 HTTP 401 L1_IDENTITY_MISMATCH during performHandshake
+                handshakeMode.set(0)
+                assertTrue(nodeB.httpClient.performHandshake(rogueHttpEndpoint, channelGeneration = 81L).isFailure)
+                assertNodeBIntact("Attack 1a (performHandshake step 1 401)")
+
+                // 1b) Step-2 HTTP 401 L1_IDENTITY_MISMATCH during performHandshake
+                handshakeMode.set(1)
+                assertTrue(nodeB.httpClient.performHandshake(rogueHttpEndpoint, channelGeneration = 82L).isFailure)
+                assertNodeBIntact("Attack 1b (performHandshake step 2 401)")
+
+                // 1c) Plaintext HTTP 401 L1_IDENTITY_MISMATCH (no X-NP-Resp-Mac) during sendEncryptedRequest
+                nodeB.httpClient.performHandshake(nodeA.endpoint, channelGeneration = 1L).getOrThrow()
+                val encReqAttempt =
+                    nodeB.httpClient.sendEncryptedRequest(
+                        peerDeviceId = idA,
+                        endpoint = rogueHttpEndpoint,
+                        method = "POST",
+                        path = "/sync/v4/paste",
+                        bodyBytes = "{}".encodeToByteArray(),
+                        channelGeneration = 1L,
+                    )
+                assertTrue(encReqAttempt.isFailure)
+                assertNodeBIntact("Attack 1c (sendEncryptedRequest unauthenticated 401)")
+
+                // -----------------------------------------------------------------
+                // Attack 2: Plaintext WS Close(1008 VIOLATED_POLICY)
+                // -----------------------------------------------------------------
+                val rogueWsPort = allocateLoopbackPort()
+                val rogueWsEndpoint = "127.0.0.1:$rogueWsPort"
+                val wsAttackCounter = AtomicInteger(0)
+                val wsServer =
+                    embeddedServer(Netty, host = "127.0.0.1", port = rogueWsPort) {
+                        install(ServerWebSockets) {
+                            pingPeriodMillis = 30_000
+                            timeoutMillis = 15_000
+                            maxFrameSize = WS_MAX_FRAME_SIZE
+                        }
+                        routing {
+                            webSocket("/ws/sync/v4") {
+                                val mode = wsAttackCounter.incrementAndGet()
+                                if (mode == 1) {
+                                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "401 L1_IDENTITY_MISMATCH"))
+                                    return@webSocket
+                                }
+                                val gen = call.request.queryParameters["channelGeneration"]?.toLongOrNull() ?: 1L
+                                val msg1Frame = (incoming.receiveCatching().getOrNull() as? Frame.Binary)?.readBytes()
+                                if (msg1Frame == null || msg1Frame.isEmpty()) {
+                                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Peer revoked"))
+                                    return@webSocket
+                                }
+                                val aGroup = nodeA.syncGroupService.getActiveGroup()
+                                val aId = nodeA.syncGroupService.getLocalIdentity()
+                                val heads =
+                                    runCatching { json.decodeFromString<List<String>>(aGroup.headHashesJson) }
+                                        .getOrDefault(emptyList())
+                                val step1 =
+                                    crypto
+                                        .l1ResponderStep1(
+                                            buildJsonObject {
+                                                put("localSignSecretB64", aId.signSecretKeyB64)
+                                                put("localKxSecretB64", aId.kxSecretKeyB64)
+                                                put("groupId", aGroup.groupId)
+                                                put("channelGeneration", gen)
+                                                put("activeKeyEpoch", aGroup.activeKeyEpoch)
+                                                put("headHashes", buildJsonArray { heads.forEach { add(it) } })
+                                                put(
+                                                    "msg1B64",
+                                                    codecs.base64Encode(msg1Frame.copyOfRange(1, msg1Frame.size)),
+                                                )
+                                            }.toString(),
+                                        ).getOrThrow()
+                                val respHandle = step1["handle"]!!.jsonPrimitive.long
+                                val msg2Bytes = codecs.base64Decode(step1["msg2B64"]!!.jsonPrimitive.content)
+                                send(Frame.Binary(true, byteArrayOf(WsV4FrameType.HANDSHAKE_MSG2) + msg2Bytes))
+
+                                val msg3Frame = (incoming.receiveCatching().getOrNull() as? Frame.Binary)?.readBytes()
+                                if (msg3Frame != null && msg3Frame.size > 1) {
+                                    val step2 =
+                                        crypto
+                                            .l1ResponderStep2(
+                                                buildJsonObject {
+                                                    put("handle", respHandle)
+                                                    put(
+                                                        "msg3B64",
+                                                        codecs.base64Encode(msg3Frame.copyOfRange(1, msg3Frame.size)),
+                                                    )
+                                                    put(
+                                                        "peers",
+                                                        L1HttpCryptoHelper.buildPeersJsonArray(
+                                                            nodeA.syncGroupService.getActiveMembers(),
+                                                        ),
+                                                    )
+                                                }.toString(),
+                                            ).getOrThrow()
+                                    val sessHandle = step2["sessionHandle"]!!.jsonPrimitive.long
+                                    crypto.handleClose(sessHandle)
+                                } else {
+                                    crypto.handleClose(respHandle)
+                                }
+                                incoming.receiveCatching()
+                                val closeMsg = if (mode == 2) "Peer revoked" else "401 L1_IDENTITY_MISMATCH"
+                                close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, closeMsg))
+                            }
+                        }
+                    }
+                rogueWsServer = wsServer
+                wsServer.start(wait = false)
+                awaitCondition(timeoutMs = 5_000L, description = "Rogue WS server listening") {
+                    runCatching { Socket("127.0.0.1", rogueWsPort).use { true } }.getOrDefault(false)
+                }
+
+                for (i in 1..3) {
+                    nodeB.wsConnector.runManagedSession(
+                        endpoint = rogueWsEndpoint,
+                        channelGeneration = 900L + i,
+                        activeConnections = WsV4ActiveConnections(),
+                        dedupGate = nodeB.dedupGate,
+                        channelArbiter = null,
+                        gossipEndpointProvider = null,
+                        localEndpointsProvider = { emptyList() },
+                        onReceivePasteEnvelope = { _, _ ->
+                            error("Rogue WS session must not deliver paste envelopes")
+                        },
+                    )
+                    assertNodeBIntact("Attack 2.$i (WS Close VIOLATED_POLICY)")
+                }
+
+                // -----------------------------------------------------------------
+                // Attack 3: Unsigned legacyRevocation & forged CODE_DEVICE_REVOKED
+                // -----------------------------------------------------------------
+                val attackerKeys = crypto.generateIdentity().getOrThrow()
+                val forgedRevocationSigB64 =
+                    crypto
+                        .ed25519Sign(
+                            attackerKeys["signSecretKeyB64"]!!.jsonPrimitive.content,
+                            codecs.base64Encode("forged-spake-transcript-binding".encodeToByteArray()),
+                        ).getOrThrow()
+                val verifyAttackMode = AtomicInteger(0)
+                val roguePairingPort = allocateLoopbackPort()
+                val roguePairingEndpoint = "127.0.0.1:$roguePairingPort"
+                val pairingServer =
+                    embeddedServer(Netty, host = "127.0.0.1", port = roguePairingPort) {
+                        routing {
+                            get("/sync/v4/pairing/info") {
+                                val resp = nodeA.pairingCoordinator.handleInfo()
+                                call.respondText(
+                                    text = resp.bodyJson,
+                                    contentType = ContentType.Application.Json,
+                                    status = HttpStatusCode.fromValue(resp.httpStatus),
+                                )
+                            }
+                            post("/sync/v4/pairing/hello") {
+                                val req = json.decodeFromString<PairingV4HelloRequest>(call.receiveText())
+                                val rogueClientIp = "198.51.100.${10 + verifyAttackMode.get()}"
+                                val resp = nodeA.pairingCoordinator.handleHello(rogueClientIp, req)
+                                call.respondText(
+                                    text = resp.bodyJson,
+                                    contentType = ContentType.Application.Json,
+                                    status = HttpStatusCode.fromValue(resp.httpStatus),
+                                )
+                            }
+                            post("/sync/v4/pairing/verify") {
+                                call.receiveText()
+                                val errBody =
+                                    when (verifyAttackMode.get()) {
+                                        0 ->
+                                            PairingV4ErrorBody(
+                                                errorCode = "PAIRING_ROSTER_COMMIT_FAILED",
+                                                message = "cannot re-add permanently revoked deviceId",
+                                            )
+                                        1 ->
+                                            PairingV4ErrorBody(
+                                                errorCode = DefaultPairingV4Coordinator.CODE_DEVICE_REVOKED,
+                                                message = "Device identity was revoked",
+                                                revocationSignatureB64 = null,
+                                            )
+                                        else ->
+                                            PairingV4ErrorBody(
+                                                errorCode = DefaultPairingV4Coordinator.CODE_DEVICE_REVOKED,
+                                                message = "Device identity was revoked",
+                                                revocationSignatureB64 = forgedRevocationSigB64,
+                                            )
+                                    }
+                                call.respondText(
+                                    text = json.encodeToString(errBody),
+                                    contentType = ContentType.Application.Json,
+                                    status = HttpStatusCode.Conflict,
+                                )
+                            }
+                        }
+                    }
+                roguePairingServer = pairingServer
+                pairingServer.start(wait = false)
+                awaitCondition(timeoutMs = 5_000L, description = "Rogue pairing server listening") {
+                    runCatching { Socket("127.0.0.1", roguePairingPort).use { true } }.getOrDefault(false)
+                }
+
+                // 3a) Old unsigned PAIRING_ROSTER_COMMIT_FAILED ("cannot re-add permanently revoked deviceId")
+                verifyAttackMode.set(0)
+                val win3a = nodeA.pairingCoordinator.refreshCode(role = GroupMemberRecord.ROLE_ADMIN)
+                val out3a = nodeB.pairingCoordinator.joinPeer(pin = win3a.pin, targetEndpoint = roguePairingEndpoint)
+                assertFalse(out3a.paired)
+                assertEquals("PAIRING_ROSTER_COMMIT_FAILED", out3a.errorCode)
+                assertNodeBIntact("Attack 3a (unsigned legacyRevocation string)")
+
+                // 3b-1) PAIRING_DEVICE_REVOKED missing revocationSignatureB64
+                verifyAttackMode.set(1)
+                val win3b1 = nodeA.pairingCoordinator.refreshCode(role = GroupMemberRecord.ROLE_ADMIN)
+                val out3b1 = nodeB.pairingCoordinator.joinPeer(pin = win3b1.pin, targetEndpoint = roguePairingEndpoint)
+                assertFalse(out3b1.paired)
+                assertEquals(DefaultPairingV4Coordinator.CODE_VERIFY_FAILED, out3b1.errorCode)
+                assertNodeBIntact("Attack 3b-1 (missing revocationSignatureB64)")
+
+                // 3b-2) PAIRING_DEVICE_REVOKED with forged revocationSignatureB64
+                verifyAttackMode.set(2)
+                val win3b2 = nodeA.pairingCoordinator.refreshCode(role = GroupMemberRecord.ROLE_ADMIN)
+                val out3b2 = nodeB.pairingCoordinator.joinPeer(pin = win3b2.pin, targetEndpoint = roguePairingEndpoint)
+                assertFalse(out3b2.paired)
+                assertEquals(DefaultPairingV4Coordinator.CODE_VERIFY_FAILED, out3b2.errorCode)
+                assertNodeBIntact("Attack 3b-2 (forged revocationSignatureB64)")
+                nodeA.pairingCoordinator.closeWorkbench()
+
+                // -----------------------------------------------------------------
+                // Positive Control: Real Admin signed REVOKE_MEMBER + signed CODE_DEVICE_REVOKED
+                // -----------------------------------------------------------------
+                nodeB.runtimeService.stop()
+                nodeB.syncGroupDao.deleteEndpointsByDeviceId(idA)
+                nodeB.channelArbiter.clearAllState()
+                nodeA.channelArbiter.removeCandidate(idB, nodeB.endpoint)
+                nodeA.channelArbiter.handlePrimaryFailure(idB)
+                nodeA.activeConnections.closePeerConnections(idB, "B offline before real revoke")
+                nodeA.sessionRegistry.evictPeer(idB)
+
+                nodeA.syncGroupService.revokeMember(idB, "USER_REMOVED").getOrThrow()
+                assertEquals(GroupMemberRecord.STATE_REVOKED, nodeA.syncGroupDao.getMember(groupId, idB)?.state)
+
+                nodeB.runtimeService.start()
+                assertEquals(idB, nodeB.syncGroupService.getLocalIdentity().deviceId)
+                val realInvite =
+                    assertNotNull(
+                        nodeA.pairingCoordinator
+                            .openWorkbench(role = GroupMemberRecord.ROLE_ADMIN, unattended = true)
+                            .inviteUri,
+                    )
+                val positiveRejoin = nodeB.pairingCoordinator.joinPeer(inviteUri = realInvite)
+                assertTrue(
+                    positiveRejoin.paired,
+                    "Signed CODE_DEVICE_REVOKED rejoin failed: ${positiveRejoin.errorCode} ${positiveRejoin.message}",
+                )
+                val rotatedBId1 = nodeB.syncGroupService.getLocalIdentity().deviceId
+                assertNotEquals(idB, rotatedBId1, "Real signed CODE_DEVICE_REVOKED must rotate B's deviceId")
+                seededIdsOnB.forEach { assertNotNull(nodeB.pasteDao.getNoDeletePasteData(it)) }
+                assertTrue(nodeB.persistedPasteTexts().containsAll(seededTextsOnB))
+
+                // Also verify signed REVOKE_MEMBER roster gossip cleanly rotates B while preserving 100% history.
+                nodeB.runtimeService.stop()
+                nodeA.syncGroupService.revokeMember(rotatedBId1, "USER_REMOVED").getOrThrow()
+                nodeB.syncGroupService
+                    .ingestRemoteRosterEvents(nodeA.syncGroupService.getAllRosterEventsJson())
+                    .getOrThrow()
+                val rotatedBId2 = nodeB.syncGroupService.getLocalIdentity().deviceId
+                assertNotEquals(rotatedBId1, rotatedBId2, "Signed REVOKE_MEMBER gossip must rotate B's deviceId")
+                seededIdsOnB.forEach { assertNotNull(nodeB.pasteDao.getNoDeletePasteData(it)) }
+                assertTrue(nodeB.persistedPasteTexts().containsAll(seededTextsOnB))
+            } finally {
+                runCatching { roguePairingServer?.stop(100, 500) }
+                runCatching { rogueWsServer?.stop(100, 500) }
+                runCatching { rogueHttpServer?.stop(100, 500) }
+                nodeA.stop()
+                nodeB.stop()
             }
         }
 }

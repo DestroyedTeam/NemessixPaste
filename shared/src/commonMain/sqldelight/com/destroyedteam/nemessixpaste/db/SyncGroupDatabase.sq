@@ -492,10 +492,31 @@ WHERE pasteDataId = :pasteDataId
 ORDER BY createdAt DESC
 LIMIT 1;
 
+getPasteEventByOriginSeq:
+SELECT * FROM PasteEventIndexEntity
+WHERE groupId = :groupId
+  AND originDeviceId = :originDeviceId
+  AND originSeq = :originSeq
+ORDER BY createdAt DESC
+LIMIT 1;
+
 getPasteEventsForOriginAboveSeq:
 SELECT * FROM PasteEventIndexEntity
 WHERE groupId = ? AND originDeviceId = ? AND originSeq > ?
 ORDER BY originSeq ASC LIMIT ?;
+
+getCatchupPasteEventsForOrigin:
+SELECT pe.*
+FROM PasteEventIndexEntity pe
+INNER JOIN PasteDataEntity pd ON pd.id = pe.pasteDataId
+WHERE pe.groupId = :groupId
+  AND pe.originDeviceId = :originDeviceId
+  AND pe.originSeq > :afterSeq
+  AND pe.createdAt >= :minCreatedAt
+  AND pe.pasteDataId IS NOT NULL
+  AND pd.pasteState = 1
+ORDER BY pe.originSeq ASC
+LIMIT :limit;
 
 getRecentPasteEventsByGroupId:
 SELECT * FROM PasteEventIndexEntity

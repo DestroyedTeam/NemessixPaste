@@ -305,6 +305,7 @@ class DefaultSyncGroupService(
     private val mutex = Mutex()
     var onLocalIdentityRotated: (suspend (oldDeviceId: String, newDeviceId: String) -> Unit)? = null
     private var cachedIdentity: LocalV4Identity? = null
+    private var lastEventReceivedAtMs: Long = 0L
     private val gskVault = GskGraceVault()
     private val activeChannelsMap = LinkedHashMap<String, ActivePeerChannel>()
 
@@ -435,6 +436,7 @@ class DefaultSyncGroupService(
                 now = now,
             )
         val memberRecords = mapCompiledMembers(groupId, compiled, emptyMap(), now)
+        val receivedAtMs = nextMonotonicReceivedAtMs(groupId, now)
         val eventRecords =
             listOf(
                 GroupRosterEventRecord(
@@ -442,7 +444,7 @@ class DefaultSyncGroupService(
                     groupId = groupId,
                     height = 1L,
                     eventBytes = genesisEventJson.encodeToByteArray(),
-                    receivedAt = now,
+                    receivedAt = receivedAtMs,
                 ),
             )
 
@@ -521,9 +523,20 @@ class DefaultSyncGroupService(
 
     override suspend fun renameGroup(newName: String): Result<Unit> =
         runCatching {
+            require(newName.length <= MAX_RAW_GROUP_NAME_CHARS) {
+                "Group name raw input must not exceed $MAX_RAW_GROUP_NAME_CHARS characters"
+            }
+            require(newName.none(::isForbiddenGroupNameChar)) {
+                "Group name must not contain control or bidirectional override characters"
+            }
             val trimmed = newName.trim()
+            require(!hasUnpairedSurrogate(trimmed)) {
+                "Group name contains invalid unpaired UTF-16 surrogate"
+            }
             // Rust counts Unicode scalar values, so a surrogate pair counts once.
-            require(trimmed.count { !it.isLowSurrogate() } in 1..64) { "Group name must be 1..64 characters" }
+            require(trimmed.count { !it.isLowSurrogate() } in 1..MAX_GROUP_NAME_SCALARS) {
+                "Group name must be 1..$MAX_GROUP_NAME_SCALARS characters"
+            }
             val updatedRecord =
                 mutex.withLock {
                     val group = requireActiveGroupLocked()
@@ -531,6 +544,9 @@ class DefaultSyncGroupService(
                     val identity = getOrCreateIdentityLocked()
                     val events = loadRosterEventObjectsLocked(group.groupId)
                     val before = compileEventsOrThrow(events, emptyMap())
+                    check(before.compileStatus == SyncGroupRecord.STATUS_CONVERGED) {
+                        "Cannot rename SyncGroup while roster status is ${before.compileStatus}"
+                    }
                     val parents = before.headHashes.distinct().sorted()
                     val now = nowMs()
                     val event =
@@ -1199,11 +1215,16 @@ class DefaultSyncGroupService(
                     )
                     activeChannelsMap.remove(dropDeviceId)
 
+                    val existingReceivedAtById =
+                        syncGroupDao
+                            .getRosterEventsByGroupId(group.groupId)
+                            .associate { it.eventId to it.receivedAt }
+                    val receivedAtMs = nextMonotonicReceivedAtMs(group.groupId, now)
                     val sealedVault = sealVaultLocked(identity)
                     val updatedGroup =
                         buildGroupRecord(
                             compiled = compiledResolved,
-                            groupNameOverride = group.groupName,
+                            groupNameOverride = compiledResolved.groupName,
                             localDeviceId = identity.deviceId,
                             activeGskEnc = sealedVault,
                             groupHintKeyEnc = group.groupHintKeyEnc,
@@ -1213,12 +1234,13 @@ class DefaultSyncGroupService(
                     val updatedMembers = mapCompiledMembers(group.groupId, compiledResolved, existingMembers, now)
                     val survivingRecords =
                         survivingEvents.map { ev ->
+                            val evId = ev["eventId"]!!.jsonPrimitive.content
                             GroupRosterEventRecord(
-                                eventId = ev["eventId"]!!.jsonPrimitive.content,
+                                eventId = evId,
                                 groupId = group.groupId,
                                 height = ev["height"]!!.jsonPrimitive.long,
                                 eventBytes = ev.toString().encodeToByteArray(),
-                                receivedAt = now,
+                                receivedAt = existingReceivedAtById[evId]?.takeIf { it > 0L } ?: receivedAtMs,
                             )
                         }
                     syncGroupDao.replaceActiveGroupAtomically(updatedGroup, updatedMembers, survivingRecords)
@@ -1448,16 +1470,22 @@ class DefaultSyncGroupService(
                                 groupHintKeyEnc = localGroup.groupHintKeyEnc,
                                 now = now,
                             )
+                        val existingWinnerReceivedAtById =
+                            syncGroupDao
+                                .getRosterEventsByGroupId(compiledWinner.groupId)
+                                .associate { it.eventId to it.receivedAt }
+                        val receivedAtMs = nextMonotonicReceivedAtMs(compiledWinner.groupId, now)
                         val memberRecords =
                             mapCompiledMembers(compiledWinner.groupId, compiledWinner, emptyMap(), now)
                         val eventRecords =
                             winnerEvents.map { ev ->
+                                val evId = ev["eventId"]!!.jsonPrimitive.content
                                 GroupRosterEventRecord(
-                                    eventId = ev["eventId"]!!.jsonPrimitive.content,
+                                    eventId = evId,
                                     groupId = compiledWinner.groupId,
                                     height = ev["height"]!!.jsonPrimitive.long,
                                     eventBytes = ev.toString().encodeToByteArray(),
-                                    receivedAt = now,
+                                    receivedAt = existingWinnerReceivedAtById[evId]?.takeIf { it > 0L } ?: receivedAtMs,
                                 )
                             }
                         syncGroupDao.replaceActiveGroupAtomically(newGroupRecord, memberRecords, eventRecords)
@@ -1667,15 +1695,21 @@ class DefaultSyncGroupService(
                         groupHintKeyEnc = sealedHintKey,
                         now = now,
                     )
+                val existingReceivedAtById =
+                    syncGroupDao
+                        .getRosterEventsByGroupId(compiled.groupId)
+                        .associate { it.eventId to it.receivedAt }
+                val receivedAtMs = nextMonotonicReceivedAtMs(compiled.groupId, now)
                 val memberRecords = mapCompiledMembers(compiled.groupId, compiled, emptyMap(), now)
                 val eventRecords =
                     eventObjects.map { ev ->
+                        val evId = ev["eventId"]!!.jsonPrimitive.content
                         GroupRosterEventRecord(
-                            eventId = ev["eventId"]!!.jsonPrimitive.content,
+                            eventId = evId,
                             groupId = compiled.groupId,
                             height = ev["height"]!!.jsonPrimitive.long,
                             eventBytes = ev.toString().encodeToByteArray(),
-                            receivedAt = now,
+                            receivedAt = existingReceivedAtById[evId]?.takeIf { it > 0L } ?: receivedAtMs,
                         )
                     }
                 syncGroupDao.replaceActiveGroupAtomically(newGroupRecord, memberRecords, eventRecords)
@@ -1857,6 +1891,7 @@ class DefaultSyncGroupService(
                                 member
                             }
                         }
+                    val receivedAtMs = nextMonotonicReceivedAtMs(group.groupId, now)
                     val newEventRecords =
                         listOf(
                             GroupRosterEventRecord(
@@ -1864,7 +1899,7 @@ class DefaultSyncGroupService(
                                 groupId = group.groupId,
                                 height = builtEvent["height"]!!.jsonPrimitive.long,
                                 eventBytes = builtEvent.toString().encodeToByteArray(),
-                                receivedAt = now,
+                                receivedAt = receivedAtMs,
                             ),
                         )
                     syncGroupDao.commitGroupUpdateAndMarkLegacyMigrated(
@@ -2057,7 +2092,8 @@ class DefaultSyncGroupService(
             syncGroupDao.getActiveSyncGroup()?.let { publishSnapshotLocked(it) }
         }
         logger.info {
-            "Recorded pending 1-click legacy upgrade prompt for legacyAppInstanceId=$legacyAppInstanceId peer=$peerDeviceId"
+            "Recorded pending 1-click legacy upgrade prompt for " +
+                "legacyAppInstanceId=$legacyAppInstanceId peer=$peerDeviceId"
         }
     }
 
@@ -2151,6 +2187,48 @@ class DefaultSyncGroupService(
                     ).getOrThrow()
             resp["coSignatureB64"]!!.jsonPrimitive.content
         }
+
+    private suspend fun nextMonotonicReceivedAtMs(
+        groupId: String,
+        floorMs: Long = 0L,
+    ): Long {
+        val maxExistingReceivedAtMs =
+            if (groupId.isNotBlank()) {
+                syncGroupDao
+                    .getRosterEventsByGroupId(groupId)
+                    .maxOfOrNull { it.receivedAt }
+                    ?: 0L
+            } else {
+                0L
+            }
+        val next = maxOf(lastEventReceivedAtMs, nowMs(), maxExistingReceivedAtMs, floorMs, 1L)
+        lastEventReceivedAtMs = next
+        return next
+    }
+
+    private fun isForbiddenGroupNameChar(c: Char): Boolean =
+        c.isISOControl() ||
+            c in '\u202A'..'\u202E' ||
+            c in '\u2066'..'\u2069' ||
+            c == '\u200E' ||
+            c == '\u200F' ||
+            c == '\u061C'
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c.isHighSurrogate()) {
+                if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) return true
+                i += 2
+            } else if (c.isLowSurrogate()) {
+                return true
+            } else {
+                i++
+            }
+        }
+        return false
+    }
 
     private suspend fun requireActiveGroupLocked(): SyncGroupRecord =
         syncGroupDao.getActiveSyncGroup()
@@ -2381,6 +2459,7 @@ class DefaultSyncGroupService(
                 groupHintKeyEnc = existingGroup.groupHintKeyEnc,
                 now = now,
             )
+        val receivedAtMs = nextMonotonicReceivedAtMs(existingGroup.groupId, now)
         val existingMembers = syncGroupDao.getMembersByGroupId(existingGroup.groupId).associateBy { it.deviceId }
         val updatedMembers = mapCompiledMembers(existingGroup.groupId, compiled, existingMembers, now)
         val newEventRecords =
@@ -2390,7 +2469,7 @@ class DefaultSyncGroupService(
                     groupId = existingGroup.groupId,
                     height = ev["height"]!!.jsonPrimitive.long,
                     eventBytes = ev.toString().encodeToByteArray(),
-                    receivedAt = now,
+                    receivedAt = receivedAtMs,
                 )
             }
         syncGroupDao.commitCompiledRosterAtomically(updatedGroup, updatedMembers, newEventRecords)
@@ -2922,6 +3001,8 @@ class DefaultSyncGroupService(
         private const val JOIN_INTENT_DOMAIN = "NemessixPaste-JoinIntent-v4"
         private const val UPGRADE_JOIN_INTENT_TTL_MS = 300_000L
         private const val LEGACY_UPGRADE_APPROVAL_TTL_MS = 300_000L
+        private const val MAX_RAW_GROUP_NAME_CHARS = 256
+        private const val MAX_GROUP_NAME_SCALARS = 64
 
         internal fun ByteArray.toUnsignedJsonArray(): JsonArray =
             buildJsonArray {

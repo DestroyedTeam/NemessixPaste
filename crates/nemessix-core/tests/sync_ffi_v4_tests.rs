@@ -211,6 +211,82 @@ fn rename_group_ffi_round_trip() {
 }
 
 #[test]
+fn rename_group_ffi_sanitizes_control_bidi_and_oversized_raw_inputs() {
+    let _guard = test_lock();
+    let admin = DeviceIdentity::from_seeds([3; 32], [13; 32]);
+    let gid = "npg_rename_sanitize_ffi";
+    let wrapped = call(nemessix_core_sync_wrap_gsk_batch, json!({
+        "groupId": gid, "newKeyEpoch": 1, "eventHeight": 1, "parentEventIds": [],
+        "actorDeviceId": admin.device_id(),
+        "recipients": [{"deviceId": admin.device_id(), "kxPubB64": b64(admin.kx_public())}]
+    }));
+    let sign = |height: u64, parents: Value, op: Value| {
+        let response = call(nemessix_core_sync_build_and_sign_roster_event, json!({
+            "groupId": gid, "height": height, "parentEventIds": parents,
+            "actorDeviceId": admin.device_id(), "actorSignSecretB64": b64(admin.sign_secret()),
+            "displayTimestampMs": height, "op": op
+        }));
+        assert_eq!(response["ok"], true, "{response}");
+        response["data"]["event"].clone()
+    };
+    let genesis = sign(1, json!([]), json!({
+        "type": "GENESIS", "groupName": "Initial", "creatorDisplayName": "Admin",
+        "creatorPlatform": "MACOS", "creatorSignPub": admin.sign_public(),
+        "creatorKxPub": admin.kx_public(), "keyRotation": wrapped["data"]["keyRotation"]
+    }));
+    let rename = |name: &str| sign(2, json!([genesis["eventId"]]), json!({
+        "type": "RENAME_GROUP", "newGroupName": name
+    }));
+
+    let oversized_spaces = format!("{}Valid", " ".repeat(257));
+    let oversized_raw_padded = format!("{}Valid", " ".repeat(252));
+    let oversized_cjk = "\u{540C}".repeat(65);
+    for invalid in [
+        "Line1\nLine2",
+        "Bell\u{0007}Alert",
+        "Carriage\rReturn",
+        "Escape\u{001B}[2J",
+        "Bidi\u{202E}txt.exe",
+        "\u{202A}Embed\u{202C}",
+        "\u{2066}Isolate\u{2069}",
+        "\u{200E}LrmName",
+        "\u{200F}RlmName",
+        "\u{061C}AlmName",
+        oversized_spaces.as_str(),
+        oversized_raw_padded.as_str(),
+        oversized_cjk.as_str(),
+    ] {
+        let failed = call(
+            nemessix_core_sync_compile_roster,
+            json!({"events": [genesis, rename(invalid)]}),
+        );
+        assert_eq!(failed["ok"], false, "expected rejection for {invalid:?}: {failed}");
+        assert!(
+            failed["error"].as_str().unwrap().contains("InvalidGroupName"),
+            "unexpected error for {invalid:?}: {failed}"
+        );
+    }
+
+    let cjk_single = "\u{540C}";
+    let cjk_mixed = "  \u{540C}\u{6B65}\u{7EC4} Studio \u{1F989}  ";
+    let cjk_64 = "\u{540C}\u{6B65}\u{7EC4}\u{7BA1}".repeat(16);
+    let exact_raw_256 = format!("{}Valid", " ".repeat(251));
+    for (raw, expected) in [
+        (cjk_single, cjk_single),
+        (cjk_mixed, "\u{540C}\u{6B65}\u{7EC4} Studio \u{1F989}"),
+        (cjk_64.as_str(), cjk_64.as_str()),
+        (exact_raw_256.as_str(), "Valid"),
+    ] {
+        let compiled = call(
+            nemessix_core_sync_compile_roster,
+            json!({"events": [genesis, rename(raw)]}),
+        );
+        assert_eq!(compiled["ok"], true, "expected success for {raw:?}: {compiled}");
+        assert_eq!(compiled["data"]["groupName"], expected, "{compiled}");
+    }
+}
+
+#[test]
 fn token_machine_preserves_domain_errors_inside_success_envelope() {
     let _guard = test_lock();
     let created = call(nemessix_core_sync_token_machine_create, json!({

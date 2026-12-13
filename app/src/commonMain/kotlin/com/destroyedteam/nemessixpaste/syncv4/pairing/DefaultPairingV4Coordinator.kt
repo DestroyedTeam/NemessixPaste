@@ -837,13 +837,13 @@ class DefaultPairingV4Coordinator(
                 _state.update {
                     it.copy(
                         remainingPinAttempts = outcome.remainingPinAttempts,
-                        lastErrorCode = "PAIRING_VERIFY_FAILED",
+                        lastErrorCode = CODE_VERIFY_FAILED,
                         lastErrorMessage = "Pairing code verification failed",
                     )
                 }
                 return errorResponse(
                     401,
-                    "PAIRING_VERIFY_FAILED",
+                    CODE_VERIFY_FAILED,
                     "SPAKE2 confirmation or JoinIntent verification failed",
                     retryAfterMs = outcome.sourceRetryAfterMs,
                     remainingPinAttempts = outcome.remainingPinAttempts,
@@ -1655,28 +1655,23 @@ class DefaultPairingV4Coordinator(
             val verifyBody = verifyHttp.bodyAsText()
             if (!verifyHttp.status.isSuccess()) {
                 val errBody = runCatching { json.decodeFromString<PairingV4ErrorBody>(verifyBody) }.getOrNull()
-                val legacyRevocation =
-                    errBody?.errorCode == "PAIRING_ROSTER_COMMIT_FAILED" &&
-                        errBody.message.contains("cannot re-add permanently revoked deviceId")
-                if (errBody != null && (errBody.errorCode == CODE_DEVICE_REVOKED || legacyRevocation)) {
-                    // Bind the new 409 response to this handshake before rotating a persistent identity.
-                    if (!legacyRevocation) {
-                        val signature = errBody.revocationSignatureB64
-                        val verified =
-                            signature != null &&
-                                crypto
-                                    .ed25519Verify(
-                                        hello.aSignPubB64,
-                                        revocationMessageB64(initiatorTranscriptHashB64, localIdentity.deviceId),
-                                        signature,
-                                    ).getOrDefault(false)
-                        if (!verified) {
-                            return failJoinOutcome(
-                                "PAIRING_VERIFY_FAILED",
-                                "Invalid revocation notice",
-                                localIdentity.deviceId,
-                            )
-                        }
+                if (errBody?.errorCode == CODE_DEVICE_REVOKED) {
+                    // Bind the 409 response to this handshake before rotating a persistent identity.
+                    val signature = errBody.revocationSignatureB64?.takeIf { it.isNotBlank() }
+                    val verified =
+                        signature != null &&
+                            crypto
+                                .ed25519Verify(
+                                    hello.aSignPubB64,
+                                    revocationMessageB64(initiatorTranscriptHashB64, localIdentity.deviceId),
+                                    signature,
+                                ).getOrDefault(false)
+                    if (!verified) {
+                        return failJoinOutcome(
+                            CODE_VERIFY_FAILED,
+                            "Invalid revocation notice",
+                            localIdentity.deviceId,
+                        )
                     }
                     // Revocation in another group must never replace an independent multi-device roster.
                     if (localMemberCount > 1 && localGroup?.groupId != hello.aGroupId) {
@@ -1701,7 +1696,7 @@ class DefaultPairingV4Coordinator(
                 return PairingV4JoinOutcome(
                     paired = false,
                     localDeviceId = localIdentity.deviceId,
-                    errorCode = errBody?.errorCode ?: "PAIRING_VERIFY_FAILED",
+                    errorCode = errBody?.errorCode ?: CODE_VERIFY_FAILED,
                     message = redactForLog(errBody?.message ?: "Pairing /verify failed (${verifyHttp.status.value})"),
                 )
             }
@@ -2108,6 +2103,7 @@ class DefaultPairingV4Coordinator(
         private const val MERGE_SESSION_TTL_MS: Long = 300_000L
         private const val MAX_AUTHENTICATED_MERGE_SESSIONS: Int = 16
         const val CODE_COOKIE_REQUIRED: String = "PAIRING_COOKIE_REQUIRED"
+        const val CODE_VERIFY_FAILED: String = "PAIRING_VERIFY_FAILED"
         const val CODE_DEVICE_REVOKED = "PAIRING_DEVICE_REVOKED"
         const val CODE_GROUP_MERGE_REQUIRED: String = "GROUP_MERGE_REQUIRED"
         const val CODE_MERGE_AWAITING_PEER_APPROVAL: String = "PAIRING_MERGE_AWAITING_PEER_APPROVAL"
@@ -2119,7 +2115,7 @@ class DefaultPairingV4Coordinator(
 
         private val TERMINAL_JOIN_ERROR_CODES =
             setOf(
-                "PAIRING_VERIFY_FAILED",
+                CODE_VERIFY_FAILED,
                 "PAIRING_REJECTED",
                 "PAIRING_APPROVAL_TIMEOUT",
                 "PAIRING_APPROVAL_BUSY",

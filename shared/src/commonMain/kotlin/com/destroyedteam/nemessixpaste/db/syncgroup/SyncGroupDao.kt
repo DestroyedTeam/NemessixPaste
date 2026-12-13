@@ -180,12 +180,28 @@ interface SyncGroupDao {
 
     suspend fun getPasteEventByPasteDataId(pasteDataId: Long): PasteEventIndexRecord?
 
+    suspend fun getPasteEventByOriginSeq(
+        groupId: String,
+        originDeviceId: String,
+        originSeq: Long,
+    ): PasteEventIndexRecord? = null
+
     suspend fun getPasteEventsForOriginAboveSeq(
         groupId: String,
         originDeviceId: String,
         afterSeq: Long,
         limit: Long = 50L,
     ): List<PasteEventIndexRecord> = emptyList()
+
+    suspend fun getCatchupPasteEventsForOrigin(
+        groupId: String,
+        originDeviceId: String,
+        afterSeq: Long,
+        minCreatedAt: Long,
+        limit: Long,
+    ): List<PasteEventIndexRecord> =
+        getPasteEventsForOriginAboveSeq(groupId, originDeviceId, afterSeq, limit)
+            .filter { it.pasteDataId != null && it.createdAt >= minCreatedAt }
 
     suspend fun getRecentPasteEventsByGroupId(
         groupId: String,

@@ -4,6 +4,7 @@ import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
 import com.destroyedteam.nemessixpaste.net.NetworkStateMonitor
 import com.destroyedteam.nemessixpaste.net.routing.SyncV4PasteReceiveOutcome
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
+import com.destroyedteam.nemessixpaste.net.ws.WsV4CatchupPage
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ClientConnector
 import com.destroyedteam.nemessixpaste.net.ws.WsV4EndpointAnnouncePayload
 import com.destroyedteam.nemessixpaste.net.ws.WsV4FileChunkReqPayload
@@ -37,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -47,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -78,14 +81,24 @@ class SyncV4RuntimeService(
     private val onBuildCatchupEnvelopes: (
         suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> List<SyncEventEnvelope>
     )? = null,
+    private val onBuildCatchupPage: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+    )? = null,
     private val onEnvelopeAcceptedForRelay: (
         suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
     )? = null,
     private val onPullFile: (suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray?)? =
         null,
-    private val onPullIcon: (suspend (peerDeviceId: String, source: String) -> ByteArray?)? = null,
+    private val onPullIcon: (
+        suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray?
+    )? = null,
     private val onLocalIdentityReady: (() -> Unit)? = null,
 ) {
+    private data class PeerReconnectState(
+        var consecutiveQuickExits: Int = 0,
+        var reconnectJob: Job? = null,
+    )
+
     private val logger = KotlinLogging.logger {}
     private val json =
         Json {
@@ -93,13 +106,13 @@ class SyncV4RuntimeService(
             encodeDefaults = true
         }
     private val sessionMutex = Mutex()
-    private val revocationMutex = Mutex()
+    private val reconnectMutex = Mutex()
     private val peerConnectMutexGuard = Mutex()
     private val peerConnectMutexes = HashMap<String, Mutex>()
     private val gossipedEndpointsMutex = Mutex()
     private val gossipedEndpointsByPeer = HashMap<String, MutableSet<String>>()
     private val managedSessions = mutableMapOf<String, Job>()
-    private var lastRevocationRotationAtMs: Long = 0L
+    private val peerReconnectStates = HashMap<String, PeerReconnectState>()
     private var scope: CoroutineScope? = null
 
     fun start() {
@@ -179,6 +192,7 @@ class SyncV4RuntimeService(
         previous.cancel()
         networkStateMonitor?.stop()
         runBlocking {
+            cancelAllReconnectJobs(clearState = true)
             sessionMutex.withLock {
                 managedSessions.values.forEach { it.cancel() }
                 managedSessions.clear()
@@ -195,6 +209,7 @@ class SyncV4RuntimeService(
         peerDeviceId: String,
         endpoints: List<String>,
     ) {
+        resetPeerReconnectBackoff(peerDeviceId)
         endpoints.distinct().forEach { endpoint ->
             upsertCandidate(peerDeviceId, endpoint, EndpointDiscoverySource.MANUAL)
             gossipEndpointProvider?.recordAnnouncedEndpoints(peerDeviceId, listOf(endpoint))
@@ -358,32 +373,6 @@ class SyncV4RuntimeService(
         return sendOverHttp(replacement.endpoint to replacement.channelGeneration)
     }
 
-    suspend fun handleLocalDeviceRevoked(
-        peerDeviceId: String,
-        reason: String = "REVOKED",
-    ) {
-        revocationMutex.withLock {
-            val now = nowMs()
-            if (lastRevocationRotationAtMs > 0L && now - lastRevocationRotationAtMs < REVOCATION_DEBOUNCE_MS) {
-                return
-            }
-            val localId = runCatching { localDeviceId() }.getOrNull() ?: return
-            if (peerDeviceId == localId) return
-            val activeMembers = runCatching { syncGroupService.getActiveMembers() }.getOrDefault(emptyList())
-            if (activeMembers.size <= 1) return
-            if (activeMembers.none { it.deviceId == peerDeviceId }) return
-            lastRevocationRotationAtMs = now
-            syncGroupService
-                .resetMembershipAndRotateIdentity(reason)
-                .onFailure { err ->
-                    lastRevocationRotationAtMs = 0L
-                    logger.warn(err) {
-                        "Failed resetting membership after revocation by $peerDeviceId ($reason)"
-                    }
-                }
-        }
-    }
-
     suspend fun handleLocalIdentityRotated(
         oldDeviceId: String,
         newDeviceId: String,
@@ -391,15 +380,18 @@ class SyncV4RuntimeService(
         logger.info {
             "SyncGroup v4 local identity rotated ($oldDeviceId -> $newDeviceId); resetting live sessions and channels"
         }
-        sessionMutex.withLock {
-            managedSessions.values.forEach { it.cancel() }
-            managedSessions.clear()
+        withContext(NonCancellable) {
+            cancelAllReconnectJobs(clearState = true)
+            sessionMutex.withLock {
+                managedSessions.values.forEach { it.cancel() }
+                managedSessions.clear()
+            }
+            gossipedEndpointsMutex.withLock { gossipedEndpointsByPeer.clear() }
+            runCatching { activeConnections.closeAll("Local identity rotated") }
+            runCatching { sessionRegistry.closeAll() }
+            runCatching { channelArbiter.clearAllState() }
+            runCatching { onLocalIdentityReady?.invoke() }
         }
-        gossipedEndpointsMutex.withLock { gossipedEndpointsByPeer.clear() }
-        runCatching { activeConnections.closeAll("Local identity rotated") }
-        runCatching { sessionRegistry.closeAll() }
-        runCatching { channelArbiter.clearAllState() }
-        runCatching { onLocalIdentityReady?.invoke() }
     }
 
     suspend fun pullFileChunkOverWs(
@@ -421,6 +413,7 @@ class SyncV4RuntimeService(
             pending.register(
                 requestId = requestId,
                 peerDeviceId = peerDeviceId,
+                connectionId = liveConn.sessionIdB64,
                 maxBytes = MAX_WS_FILE_CHUNK_BYTES,
             )
         return try {
@@ -461,6 +454,7 @@ class SyncV4RuntimeService(
     suspend fun pullIconOverWs(
         peerDeviceId: String,
         source: String,
+        originDeviceId: String? = null,
     ): Result<ByteArray?> {
         val pending =
             pendingPullRequests
@@ -476,6 +470,7 @@ class SyncV4RuntimeService(
             pending.register(
                 requestId = requestId,
                 peerDeviceId = peerDeviceId,
+                connectionId = liveConn.sessionIdB64,
                 maxBytes = MAX_WS_ICON_BYTES,
             )
         return try {
@@ -492,6 +487,7 @@ class SyncV4RuntimeService(
                                 WsV4IconReqPayload(
                                     requestId = requestId,
                                     source = source,
+                                    originDeviceId = originDeviceId,
                                 ),
                             ).encodeToByteArray(),
                 )
@@ -543,6 +539,7 @@ class SyncV4RuntimeService(
                 gossipedEndpointsByPeer.getOrPut(discovered.deviceId) { LinkedHashSet() }.add(discovered.endpoint)
             }
         if (isNewEndpoint) {
+            resetPeerReconnectBackoff(discovered.deviceId)
             scope?.launch {
                 runCatching { gossipSinglePeerEndpoint(discovered.deviceId, discovered.endpoint) }
             }
@@ -622,12 +619,14 @@ class SyncV4RuntimeService(
         ready: CompletableDeferred<com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionEntry>? = null,
     ) {
         val runtimeScope = scope ?: return
+        cancelPeerReconnectJob(peerDeviceId)
         val key = "$peerDeviceId:$generation"
         sessionMutex.withLock {
             if (managedSessions[key]?.isActive == true) return
             val job =
                 runtimeScope.launch {
-                    var revokedDetected = false
+                    val sessionStartedAtMs = nowMs()
+                    var handshakeCompletedAtMs = 0L
                     var sessionResult: Result<Unit> = Result.success(Unit)
                     try {
                         sessionResult =
@@ -646,28 +645,44 @@ class SyncV4RuntimeService(
                                         runtimeScope.launch { runCatching { ensurePeerConnected(deviceId) } }
                                     }
                                 },
-                                onHandshakeComplete = { entry -> ready?.complete(entry) },
+                                onHandshakeComplete = { entry ->
+                                    handshakeCompletedAtMs = nowMs()
+                                    ready?.complete(entry)
+                                },
                                 pendingPullRequests = pendingPullRequests,
                                 onBuildCatchupRequest = onBuildCatchupRequest,
                                 onBuildCatchupEnvelopes = onBuildCatchupEnvelopes,
+                                onBuildCatchupPage = onBuildCatchupPage,
                                 onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
                                 onPullFile = onPullFile,
                                 onPullIcon = onPullIcon,
-                                onLocalDeviceRevoked = { peerId, reason ->
-                                    revokedDetected = true
-                                    handleLocalDeviceRevoked(peerId, reason)
-                                },
                             )
                     } finally {
-                        ready?.completeExceptionally(IllegalStateException("WS v4 session ended before handshake"))
-                        sessionMutex.withLock { managedSessions.remove(key) }
+                        withContext(NonCancellable) {
+                            ready?.completeExceptionally(IllegalStateException("WS v4 session ended before handshake"))
+                            sessionMutex.withLock { managedSessions.remove(key) }
+                        }
                     }
                     if (activeConnections.getPrimaryConnection(peerDeviceId) == null) {
                         pendingPullRequests?.failPeer(peerDeviceId, "WS v4 session closed")
                     }
+                    val endedAtMs = nowMs()
+                    val activeDurationMs =
+                        if (handshakeCompletedAtMs > 0L) {
+                            (endedAtMs - handshakeCompletedAtMs).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                    val sessionHealthy =
+                        handshakeCompletedAtMs > 0L &&
+                            activeDurationMs >= HEALTHY_SESSION_MIN_DURATION_MS &&
+                            (endedAtMs - sessionStartedAtMs) >= HEALTHY_SESSION_MIN_DURATION_MS
+                    if (sessionHealthy) {
+                        resetPeerReconnectBackoff(peerDeviceId)
+                    }
                     val stillCurrentGeneration =
                         channelArbiter.activeChannels.value[peerDeviceId]?.channelGeneration == generation
-                    if (!revokedDetected && currentCoroutineContext().isActive && stillCurrentGeneration) {
+                    if (currentCoroutineContext().isActive && stillCurrentGeneration) {
                         val failover =
                             if (sessionResult.isFailure) {
                                 runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }.getOrNull()
@@ -677,29 +692,93 @@ class SyncV4RuntimeService(
                         if (failover != null) {
                             startManagedSession(peerDeviceId, failover.endpoint, failover.channelGeneration)
                         } else {
-                            runtimeScope.launch {
-                                delay(1_500.milliseconds)
-                                val stillActive =
-                                    runCatching { syncGroupService.getActiveMembers() }
-                                        .getOrDefault(emptyList())
-                                        .any {
-                                            it.deviceId == peerDeviceId &&
-                                                it.state == GroupMemberRecord.STATE_ACTIVE
-                                        }
-                                val currentChannel = channelArbiter.activeChannels.value[peerDeviceId]
-                                val currentGenStillMatches =
-                                    currentChannel == null || currentChannel.channelGeneration == generation
-                                if (stillActive &&
-                                    currentGenStillMatches &&
-                                    activeConnections.getPrimaryConnection(peerDeviceId) == null
-                                ) {
-                                    runCatching { ensurePeerConnected(peerDeviceId) }
-                                }
-                            }
+                            val delayMs = computeNextReconnectDelayMs(peerDeviceId, sessionHealthy)
+                            schedulePeerReconnect(
+                                runtimeScope = runtimeScope,
+                                peerDeviceId = peerDeviceId,
+                                generation = generation,
+                                delayMs = delayMs,
+                            )
                         }
                     }
                 }
             managedSessions[key] = job
+        }
+    }
+
+    private suspend fun resetPeerReconnectBackoff(peerDeviceId: String) {
+        reconnectMutex.withLock {
+            val state = peerReconnectStates[peerDeviceId] ?: return@withLock
+            state.consecutiveQuickExits = 0
+            state.reconnectJob?.cancel()
+            state.reconnectJob = null
+        }
+    }
+
+    private suspend fun cancelPeerReconnectJob(peerDeviceId: String) {
+        reconnectMutex.withLock {
+            val state = peerReconnectStates[peerDeviceId] ?: return@withLock
+            state.reconnectJob?.cancel()
+            state.reconnectJob = null
+        }
+    }
+
+    private suspend fun cancelAllReconnectJobs(clearState: Boolean = true) {
+        reconnectMutex.withLock {
+            peerReconnectStates.values.forEach { it.reconnectJob?.cancel() }
+            if (clearState) {
+                peerReconnectStates.clear()
+            } else {
+                peerReconnectStates.values.forEach { it.reconnectJob = null }
+            }
+        }
+    }
+
+    private suspend fun computeNextReconnectDelayMs(
+        peerDeviceId: String,
+        sessionHealthy: Boolean,
+    ): Long =
+        reconnectMutex.withLock {
+            val state = peerReconnectStates.getOrPut(peerDeviceId) { PeerReconnectState() }
+            if (sessionHealthy) {
+                state.consecutiveQuickExits = 0
+                RECONNECT_BACKOFF_DELAYS_MS.first()
+            } else {
+                state.consecutiveQuickExits += 1
+                val idx = (state.consecutiveQuickExits - 1).coerceIn(0, RECONNECT_BACKOFF_DELAYS_MS.lastIndex)
+                RECONNECT_BACKOFF_DELAYS_MS[idx]
+            }
+        }
+
+    private suspend fun schedulePeerReconnect(
+        runtimeScope: CoroutineScope,
+        peerDeviceId: String,
+        generation: Long,
+        delayMs: Long,
+    ) {
+        reconnectMutex.withLock {
+            val state = peerReconnectStates.getOrPut(peerDeviceId) { PeerReconnectState() }
+            state.reconnectJob?.cancel()
+            state.reconnectJob =
+                runtimeScope.launch {
+                    delay(delayMs.milliseconds)
+                    val stillActive =
+                        runCatching { syncGroupService.getActiveMembers() }
+                            .getOrDefault(emptyList())
+                            .any {
+                                it.deviceId == peerDeviceId &&
+                                    it.state == GroupMemberRecord.STATE_ACTIVE
+                            }
+                    val currentChannel = channelArbiter.activeChannels.value[peerDeviceId]
+                    val currentGenStillMatches =
+                        currentChannel == null || currentChannel.channelGeneration == generation
+                    if (stillActive &&
+                        currentGenStillMatches &&
+                        activeConnections.getPrimaryConnection(peerDeviceId) == null
+                    ) {
+                        runCatching { ensurePeerConnected(peerDeviceId) }
+                    }
+                }
         }
     }
 
@@ -773,7 +852,9 @@ class SyncV4RuntimeService(
     }
 
     companion object {
-        private const val REVOCATION_DEBOUNCE_MS: Long = 5_000L
+        private const val HEALTHY_SESSION_MIN_DURATION_MS: Long = 15_000L
+        private val RECONNECT_BACKOFF_DELAYS_MS: LongArray =
+            longArrayOf(1_500L, 3_000L, 6_000L, 15_000L, 30_000L)
         private const val WS_PULL_TIMEOUT_MS: Long = 30_000L
         private const val MAX_WS_FILE_CHUNK_BYTES: Int = 2 * 1024 * 1024
         private const val MAX_WS_ICON_BYTES: Int = 2 * 1024 * 1024

@@ -188,7 +188,8 @@ class SqlSyncGroupDao(
                     )
                     val marked = queries.change().executeAsOne() > 0
                     check(marked) {
-                        "Failed to mark peerDeviceId=$peerDeviceId as migratedToV4 for legacyAppInstanceId=$legacyAppInstanceId"
+                        "Failed to mark peerDeviceId=$peerDeviceId as migratedToV4 " +
+                            "for legacyAppInstanceId=$legacyAppInstanceId"
                     }
                 }
             }
@@ -511,7 +512,8 @@ class SqlSyncGroupDao(
             "OriginWatermarkRecord.highSeq must be >= 0, got ${watermark.highSeq}"
         }
         require(watermark.seenBitmap.size == OriginWatermarkRecord.BITMAP_BYTES) {
-            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, got ${watermark.seenBitmap.size}"
+            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, " +
+                "got ${watermark.seenBitmap.size}"
         }
         withContext(ioDispatcher) {
             writeMutex.withLock {
@@ -652,6 +654,21 @@ class SqlSyncGroupDao(
             queries.getPasteEventByPasteDataId(pasteDataId, PasteEventIndexRecord::mapper).executeAsOneOrNull()
         }
 
+    override suspend fun getPasteEventByOriginSeq(
+        groupId: String,
+        originDeviceId: String,
+        originSeq: Long,
+    ): PasteEventIndexRecord? =
+        withContext(ioDispatcher) {
+            queries
+                .getPasteEventByOriginSeq(
+                    groupId,
+                    originDeviceId,
+                    originSeq,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsOneOrNull()
+        }
+
     override suspend fun getPasteEventsForOriginAboveSeq(
         groupId: String,
         originDeviceId: String,
@@ -664,6 +681,25 @@ class SqlSyncGroupDao(
                     groupId,
                     originDeviceId,
                     afterSeq,
+                    limit,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsList()
+        }
+
+    override suspend fun getCatchupPasteEventsForOrigin(
+        groupId: String,
+        originDeviceId: String,
+        afterSeq: Long,
+        minCreatedAt: Long,
+        limit: Long,
+    ): List<PasteEventIndexRecord> =
+        withContext(ioDispatcher) {
+            queries
+                .getCatchupPasteEventsForOrigin(
+                    groupId,
+                    originDeviceId,
+                    afterSeq,
+                    minCreatedAt,
                     limit,
                     PasteEventIndexRecord::mapper,
                 ).executeAsList()

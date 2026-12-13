@@ -13,6 +13,7 @@ import com.destroyedteam.nemessixpaste.net.clientapi.SuccessResult
 import com.destroyedteam.nemessixpaste.net.clientapi.createFailureResult
 import com.destroyedteam.nemessixpaste.net.routing.SyncV4PasteReceiveOutcome
 import com.destroyedteam.nemessixpaste.net.routing.bindAuthenticatedRemoteIdentity
+import com.destroyedteam.nemessixpaste.net.ws.WsV4CatchupPage
 import com.destroyedteam.nemessixpaste.net.ws.WsV4OriginWatermarkEntry
 import com.destroyedteam.nemessixpaste.net.ws.WsV4PasteCatchupReqPayload
 import com.destroyedteam.nemessixpaste.paste.PasteData
@@ -52,6 +53,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -90,7 +93,7 @@ import okio.use
 class SyncV4PastePipeline(
     private val crypto: SyncV4CryptoGateway,
     private val syncGroupService: SyncGroupService,
-    private val syncGroupDao: SyncGroupDao,
+    internal val syncGroupDao: SyncGroupDao,
     private val httpClient: SyncV4HttpClient,
     private val pasteDao: PasteDao,
     private val pasteReleaseService: PasteReleaseService,
@@ -105,7 +108,9 @@ class SyncV4PastePipeline(
     private val pullFileChunkViaWsFn: (
         suspend (peerDeviceId: String, chunkIndex: Int, requestJson: String) -> Result<ByteArray?>
     )? = null,
-    private val pullIconViaWsFn: (suspend (peerDeviceId: String, source: String) -> Result<ByteArray?>)? = null,
+    private val pullIconViaWsFn: (
+        suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> Result<ByteArray?>
+    )? = null,
     private val isClipboardRelayEnabled: () -> Boolean = {
         runCatching { pasteboardService.configManager.getCurrentConfig().enableClipboardRelay }.getOrDefault(false)
     },
@@ -116,6 +121,17 @@ class SyncV4PastePipeline(
     private val dateUtils = getDateUtils()
     private val fileUtils = getFileUtils()
     private val jsonUtils = getJsonUtils()
+    private val pendingFileEventMetaMutex = Mutex()
+    private val pendingFileEventMeta = LinkedHashMap<Long, PendingFileEventMeta>()
+    private val pendingLazyRelaysMutex = Mutex()
+    private val pendingLazyRelays = LinkedHashMap<Long, Pair<String, SyncEventEnvelope>>()
+
+    private data class PendingFileEventMeta(
+        val originDeviceId: String,
+        val originSeq: Long,
+        val eventId: String,
+        val manifestJson: String?,
+    )
 
     private data class ManifestFileEntry(
         val relativePath: String,
@@ -304,10 +320,24 @@ class SyncV4PastePipeline(
     suspend fun buildCatchupEnvelopesForPeer(
         peerDeviceId: String,
         request: WsV4PasteCatchupReqPayload,
-    ): List<SyncEventEnvelope> {
-        val group = runCatching { syncGroupService.getActiveGroup() }.getOrNull() ?: return emptyList()
-        if (peerDeviceId == group.localDeviceId) return emptyList()
-        if (request.groupId != group.groupId || !appControl.isSendEnabled()) return emptyList()
+    ): List<SyncEventEnvelope> = buildCatchupPageForPeer(peerDeviceId, request).envelopes
+
+    /**
+     * Paginated variant of catch-up replay with SQL pushdown (`createdAt >= memberJoinedAtMs`,
+     * `pasteDataId IS NOT NULL`, `pasteState == LOADED`), strict fail-closed backward secrecy,
+     * and accurate `hasMore` detection across all served origins.
+     */
+    suspend fun buildCatchupPageForPeer(
+        peerDeviceId: String,
+        request: WsV4PasteCatchupReqPayload,
+    ): WsV4CatchupPage {
+        val group =
+            runCatching { syncGroupService.getActiveGroup() }.getOrNull()
+                ?: return WsV4CatchupPage(emptyList(), hasMore = false)
+        if (peerDeviceId == group.localDeviceId) return WsV4CatchupPage(emptyList(), hasMore = false)
+        if (request.groupId != group.groupId || !appControl.isSendEnabled()) {
+            return WsV4CatchupPage(emptyList(), hasMore = false)
+        }
 
         val activeMembers = runCatching { syncGroupService.getActiveMembers() }.getOrDefault(emptyList())
         val targetMember =
@@ -315,17 +345,19 @@ class SyncV4PastePipeline(
                 member.deviceId == peerDeviceId &&
                     member.state == GroupMemberRecord.STATE_ACTIVE &&
                     member.allowSend
-            } ?: return emptyList()
+            } ?: return WsV4CatchupPage(emptyList(), hasMore = false)
 
-        // Enforce backward secrecy: never re-seal historical pastes created before this member joined
-        // the SyncGroup (e.g., secrets exchanged while a previously revoked device was out of the group).
+        // Enforce strict fail-closed backward secrecy using local monotonic addEvent.receivedAt.
         val memberJoinedAtMs = resolveMemberJoinedAtMs(group.groupId, targetMember)
+        if (memberJoinedAtMs <= 0L) {
+            return WsV4CatchupPage(emptyList(), hasMore = false)
+        }
 
         val gskB64 =
             runCatching { syncGroupService.getCurrentActiveGskB64() }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
-                ?: return emptyList()
+                ?: return WsV4CatchupPage(emptyList(), hasMore = false)
 
         val maxEvents = request.maxEvents.coerceIn(1, MAX_CATCHUP_EVENTS)
         val originsToServe =
@@ -345,9 +377,9 @@ class SyncV4PastePipeline(
 
         val peerWatermarks = request.watermarks.associateBy { it.originDeviceId }
         val result = mutableListOf<SyncEventEnvelope>()
+        var hasMore = false
 
         for (originId in originsToServe) {
-            if (result.size >= maxEvents) break
             val wm = peerWatermarks[originId]
             val bitmap =
                 wm?.let { entry ->
@@ -357,25 +389,31 @@ class SyncV4PastePipeline(
                 }
             val remaining = maxEvents - result.size
             val afterSeq = computeCatchupAfterSeq(wm, bitmap)
+            val needed = if (remaining > 0) remaining.toLong() + 1L else 1L
             val queryLimit =
                 if (wm != null && wm.highSeq > afterSeq) {
-                    (wm.highSeq - afterSeq + remaining.toLong()).coerceAtMost(MAX_CATCHUP_QUERY_LIMIT)
+                    (wm.highSeq - afterSeq + needed).coerceAtMost(MAX_CATCHUP_QUERY_LIMIT)
                 } else {
-                    remaining.toLong()
+                    needed.coerceAtMost(MAX_CATCHUP_QUERY_LIMIT)
                 }
             val candidates =
-                syncGroupDao.getPasteEventsForOriginAboveSeq(
+                syncGroupDao.getCatchupPasteEventsForOrigin(
                     groupId = group.groupId,
                     originDeviceId = originId,
                     afterSeq = afterSeq,
+                    minCreatedAt = memberJoinedAtMs,
                     limit = queryLimit,
                 )
             for (record in candidates) {
-                if (result.size >= maxEvents) break
-                if (memberJoinedAtMs > 0L && record.createdAt < memberJoinedAtMs) continue
+                if (record.createdAt < memberJoinedAtMs) continue
                 if (isSeqSeenInWatermark(record.originSeq, wm, bitmap)) continue
                 val pasteDataId = record.pasteDataId ?: continue
                 val pasteData = pasteDao.getNoDeletePasteData(pasteDataId) ?: continue
+                if (pasteData.pasteState != PasteState.LOADED) continue
+                if (result.size >= maxEvents) {
+                    hasMore = true
+                    break
+                }
                 val hopPath =
                     if (originId == group.localDeviceId) {
                         listOf(group.localDeviceId)
@@ -404,8 +442,25 @@ class SyncV4PastePipeline(
                     }.getOrNull() ?: continue
                 result.add(sealed.envelope)
             }
+            if (hasMore) break
         }
-        return result
+        return WsV4CatchupPage(envelopes = result, hasMore = hasMore)
+    }
+
+    /**
+     * Resolves the strictly local, monotonic timestamp at which [peerDeviceId] joined the active
+     * SyncGroup (`GroupRosterEventEntity.receivedAt`). Fail-closed: returns `0L` if unknown.
+     */
+    suspend fun resolveMemberJoinedAtMsForPeer(peerDeviceId: String): Long {
+        val group = runCatching { syncGroupService.getActiveGroup() }.getOrNull() ?: return 0L
+        if (peerDeviceId == group.localDeviceId) return 0L
+        val member =
+            runCatching { syncGroupService.getActiveMembers() }
+                .getOrDefault(emptyList())
+                .firstOrNull {
+                    it.deviceId == peerDeviceId && it.state == GroupMemberRecord.STATE_ACTIVE
+                } ?: return 0L
+        return resolveMemberJoinedAtMs(group.groupId, member)
     }
 
     private suspend fun resolveMemberJoinedAtMs(
@@ -413,24 +468,38 @@ class SyncV4PastePipeline(
         member: GroupMemberRecord,
     ): Long {
         val addEvent =
-            runCatching {
-                syncGroupDao.getRosterEventsByGroupId(groupId).firstOrNull { it.eventId == member.addEventId }
-            }.getOrNull()
-        val signedTs =
-            addEvent?.let { ev ->
-                runCatching {
-                    val obj = jsonUtils.JSON.parseToJsonElement(ev.eventBytes.decodeToString()).jsonObject
-                    obj["displayTimestampMs"]?.jsonPrimitive?.longOrNull
-                        ?: obj["display_timestamp_ms"]?.jsonPrimitive?.longOrNull
-                }.getOrNull()
+            runCatching { syncGroupDao.getRosterEventById(member.addEventId) }
+                .getOrNull()
+                ?.takeIf { it.groupId == groupId }
+        return addEvent?.receivedAt?.takeIf { it > 0L } ?: 0L
+    }
+
+    /**
+     * Triggered after a remote file paste transitions to [PasteState.LOADED] so any deferred
+     * `LAZY_PULL` relay for [pasteDataId] is now safely forwarded once file bytes are on disk.
+     */
+    suspend fun onLocalFilePasteLoaded(pasteDataId: Long) {
+        if (pasteDataId <= 0L) return
+        val localPaste = runCatching { pasteDao.getNoDeletePasteData(pasteDataId) }.getOrNull() ?: return
+        if (localPaste.pasteState != PasteState.LOADED) return
+        val pending = pendingLazyRelaysMutex.withLock { pendingLazyRelays.remove(pasteDataId) } ?: return
+        runCatching {
+            relayAcceptedEnvelopeIfEnabled(pending.first, pending.second)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            logger.warn(err) {
+                "Failed deferred relay of LAZY_PULL event=${pending.second.eventId} for pasteId=$pasteDataId"
             }
-        return signedTs ?: addEvent?.receivedAt ?: member.updatedAt
+        }
     }
 
     /**
      * Forwards an accepted L2-encrypted [envelope] to other eligible ACTIVE group members when
      * clipboard relay is enabled, preserving ciphertext/wrapped-CEK untouched and enforcing
      * loop-free `hopPath` validation via `crypto.validateHopPath` (max 2 hops).
+     *
+     * For [TransferMode.LAZY_PULL] envelopes, defers relaying until the local file paste reaches
+     * [PasteState.LOADED] so downstream peers never pull incomplete 0-byte placeholders.
      */
     suspend fun relayAcceptedEnvelopeIfEnabled(
         sourcePeerDeviceId: String,
@@ -458,6 +527,39 @@ class SyncV4PastePipeline(
         val isValid = hopValidation["valid"]?.jsonPrimitive?.booleanOrNull == true
         val verdict = hopValidation["verdict"]?.jsonPrimitive?.contentOrNull
         if (!isValid || verdict != "Eligible") return
+
+        if (envelope.transferMode == TransferMode.LAZY_PULL) {
+            val eventRecord =
+                syncGroupDao.getPasteEventByKey(
+                    groupId = group.groupId,
+                    originDeviceId = envelope.originDeviceId,
+                    eventId = envelope.eventId,
+                )
+            val localPasteId =
+                eventRecord?.pasteDataId
+                    ?: findPendingLocalPasteIdByEvent(envelope.originDeviceId, envelope.eventId)
+                    ?: return
+            val localPaste = pasteDao.getNoDeletePasteData(localPasteId) ?: return
+            if (localPaste.pasteState != PasteState.LOADED) {
+                pendingLazyRelaysMutex.withLock {
+                    pendingLazyRelays.remove(localPasteId)
+                    while (pendingLazyRelays.size >= MAX_PENDING_LAZY_RELAYS) {
+                        val oldestKey = pendingLazyRelays.keys.firstOrNull() ?: break
+                        pendingLazyRelays.remove(oldestKey)
+                    }
+                    pendingLazyRelays[localPasteId] = sourcePeerDeviceId to envelope
+                }
+                val rechecked = pasteDao.getNoDeletePasteData(localPasteId)
+                if (rechecked?.pasteState != PasteState.LOADED) {
+                    return
+                }
+                val stillOwned =
+                    pendingLazyRelaysMutex.withLock {
+                        pendingLazyRelays.remove(localPasteId) != null
+                    }
+                if (!stillOwned) return
+            }
+        }
 
         val targets =
             runCatching { syncGroupService.getActiveMembers() }
@@ -526,6 +628,16 @@ class SyncV4PastePipeline(
             // write to the OS clipboard via tryWritePasteboard(localOnly=true) without calling
             // tryWriteRemotePasteboard (which would insert a duplicate row).
             val localId = pasteDao.createPasteData(boundPasteData, PasteState.LOADED)
+            recordPendingFileEventMeta(
+                localPasteId = localId,
+                meta =
+                    PendingFileEventMeta(
+                        originDeviceId = envelope.originDeviceId,
+                        originSeq = envelope.originSeq,
+                        eventId = envelope.eventId,
+                        manifestJson = null,
+                    ),
+            )
             val persistedPasteData = boundPasteData.copy(id = localId, pasteState = PasteState.LOADED)
             val listeningEnabled =
                 runCatching { pasteboardService.configManager.getCurrentConfig().enablePasteboardListening }
@@ -557,6 +669,18 @@ class SyncV4PastePipeline(
                 }
             pasteReleaseService.releaseRemotePasteData(boundPasteData) { _ -> }.getOrThrow()
             val localId = resolveCreatedRemoteLocalPasteId(peerDeviceId, boundPasteData, existingMatchingIds)
+            if (localId != null) {
+                recordPendingFileEventMeta(
+                    localPasteId = localId,
+                    meta =
+                        PendingFileEventMeta(
+                            originDeviceId = envelope.originDeviceId,
+                            originSeq = envelope.originSeq,
+                            eventId = envelope.eventId,
+                            manifestJson = manifestJson,
+                        ),
+                )
+            }
             pastePullService.updateMaxCreateTime(peerDeviceId, boundPasteData.createTime)
             appControl.completeReceiveOperation()
             SyncV4PasteReceiveOutcome(
@@ -621,6 +745,12 @@ class SyncV4PastePipeline(
                 pullChunks.copyOf()
             }
 
+        val initialEventRecord = syncGroupDao.getPasteEventByPasteDataId(pasteData.id)
+        val pendingMeta = getPendingFileEventMeta(pasteData.id)
+        val pullOriginDeviceId = initialEventRecord?.originDeviceId ?: pendingMeta?.originDeviceId
+        val pullOriginSeq = initialEventRecord?.originSeq ?: pendingMeta?.originSeq
+        val pullEventId = initialEventRecord?.eventId ?: pendingMeta?.eventId
+
         val failedChunks = mutableMapOf<Int, FailureResult>()
         for (chunkIndex in 0 until chunkCount) {
             if (effectivePullChunks[chunkIndex] == 1) continue
@@ -635,7 +765,13 @@ class SyncV4PastePipeline(
                 }
             val requestJson =
                 jsonUtils.JSON.encodeToString(
-                    PullFileRequest(id = remotePasteId, chunkIndex = chunkIndex),
+                    PullFileRequest(
+                        id = remotePasteId,
+                        chunkIndex = chunkIndex,
+                        originDeviceId = pullOriginDeviceId,
+                        originSeq = pullOriginSeq,
+                        eventId = pullEventId,
+                    ),
                 )
             val pullOutcome =
                 runCatching {
@@ -663,6 +799,7 @@ class SyncV4PastePipeline(
         }
 
         val eventRecord = syncGroupDao.getPasteEventByPasteDataId(pasteData.id)
+        val resolvedManifestJson = eventRecord?.manifestJson ?: pendingMeta?.manifestJson
 
         if (effectivePullChunks.contains(0)) {
             if (eventRecord != null && effectivePullChunks.contains(1)) {
@@ -684,7 +821,7 @@ class SyncV4PastePipeline(
                 pasteFiles = pasteFiles,
                 dateString = dateString,
                 renameMap = renameMap,
-                manifestJson = eventRecord?.manifestJson,
+                manifestJson = resolvedManifestJson,
             )
         if (verificationError != null) {
             logger.error { "v4 file manifest verification failed for pasteId=${pasteData.id}: $verificationError" }
@@ -723,8 +860,17 @@ class SyncV4PastePipeline(
         peerDeviceId: String,
         source: String,
         iconPath: Path,
+        pasteDataId: Long? = null,
+        originDeviceId: String? = null,
     ): Boolean =
         runCatching {
+            val rawOriginId =
+                originDeviceId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: pasteDataId?.let { id ->
+                        syncGroupDao.getPasteEventByPasteDataId(id)?.originDeviceId
+                            ?: getPendingFileEventMeta(id)?.originDeviceId
+                    }
+            val resolvedOriginId = rawOriginId?.trim()?.takeIf { it.isNotBlank() }
             val targetChannel = resolvePeerChannel(peerDeviceId)
             val iconBytes: ByteArray? =
                 if (targetChannel != null) {
@@ -735,6 +881,7 @@ class SyncV4PastePipeline(
                                 endpoint = targetChannel.first,
                                 channelGeneration = targetChannel.second,
                                 source = source,
+                                originDeviceId = resolvedOriginId,
                             )
                         } catch (ce: CancellationException) {
                             throw ce
@@ -755,11 +902,11 @@ class SyncV4PastePipeline(
                         logger.debug(httpErr) {
                             "HTTP v4 icon pull failed for source=$source peer=$peerDeviceId; falling back to live WS"
                         }
-                        wsPull(peerDeviceId, source).getOrThrow()
+                        wsPull(peerDeviceId, source, resolvedOriginId).getOrThrow()
                     }
                 } else {
                     val wsPull = pullIconViaWsFn ?: return@runCatching false
-                    wsPull(peerDeviceId, source).getOrThrow()
+                    wsPull(peerDeviceId, source, resolvedOriginId).getOrThrow()
                 }
             if (iconBytes == null || iconBytes.isEmpty()) {
                 return@runCatching false
@@ -1361,6 +1508,35 @@ class SyncV4PastePipeline(
             }
         }.getOrNull()
 
+    private suspend fun recordPendingFileEventMeta(
+        localPasteId: Long,
+        meta: PendingFileEventMeta,
+    ) {
+        if (localPasteId <= 0L) return
+        pendingFileEventMetaMutex.withLock {
+            pendingFileEventMeta.remove(localPasteId)
+            while (pendingFileEventMeta.size >= MAX_PENDING_FILE_EVENT_META) {
+                val oldestKey = pendingFileEventMeta.keys.firstOrNull() ?: break
+                pendingFileEventMeta.remove(oldestKey)
+            }
+            pendingFileEventMeta[localPasteId] = meta
+        }
+    }
+
+    private suspend fun getPendingFileEventMeta(localPasteId: Long): PendingFileEventMeta? =
+        pendingFileEventMetaMutex.withLock { pendingFileEventMeta[localPasteId] }
+
+    private suspend fun findPendingLocalPasteIdByEvent(
+        originDeviceId: String,
+        eventId: String,
+    ): Long? =
+        pendingFileEventMetaMutex.withLock {
+            pendingFileEventMeta.entries
+                .firstOrNull { (_, meta) ->
+                    meta.originDeviceId == originDeviceId && meta.eventId == eventId
+                }?.key
+        }
+
     companion object {
         private const val V4_DEVICE_ID_PREFIX = "npd_"
         private const val EXTRA_INFO_V4_FILE_SHA256 = "v4FileSha256"
@@ -1371,5 +1547,7 @@ class SyncV4PastePipeline(
         private const val WATERMARK_WINDOW_BITS = 256
         private const val WATERMARK_BITMAP_BYTES = 32
         private const val MAX_CATCHUP_QUERY_LIMIT = 310L
+        private const val MAX_PENDING_FILE_EVENT_META = 256
+        private const val MAX_PENDING_LAZY_RELAYS = 256
     }
 }

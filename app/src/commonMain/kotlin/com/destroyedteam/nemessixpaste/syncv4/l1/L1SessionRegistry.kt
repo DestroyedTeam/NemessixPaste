@@ -65,9 +65,16 @@ class L1SessionRegistry(
         var replacedHandle: Long? = null
         mutex.withLock {
             val prev = bySessionId.put(entry.sessionIdB64, entry)
-            if (prev != null && prev.handle != entry.handle) {
-                replacedHandle = prev.handle
-                sessionIdsByPeer[prev.peerDeviceId]?.remove(prev.sessionIdB64)
+            if (prev != null) {
+                if (prev.peerDeviceId != entry.peerDeviceId) {
+                    sessionIdsByPeer[prev.peerDeviceId]?.remove(prev.sessionIdB64)
+                    if (sessionIdsByPeer[prev.peerDeviceId]?.isEmpty() == true) {
+                        sessionIdsByPeer.remove(prev.peerDeviceId)
+                    }
+                }
+                if (prev.handle != entry.handle) {
+                    replacedHandle = prev.handle
+                }
             }
             sessionIdsByPeer.getOrPut(entry.peerDeviceId) { LinkedHashSet() }.add(entry.sessionIdB64)
         }
@@ -202,6 +209,11 @@ class L1SessionRegistry(
         return true
     }
 
+    /**
+     * Atomically removes [sessionIdB64] and closes its native Rust handle at most once.
+     * Idempotent and safe when invoked concurrently from WebSocket `finally` teardown and
+     * L1 HTTP dead-handle (`unknown sync handle`) retry recovery.
+     */
     suspend fun removeSession(sessionIdB64: String): Boolean {
         val removed =
             mutex.withLock {

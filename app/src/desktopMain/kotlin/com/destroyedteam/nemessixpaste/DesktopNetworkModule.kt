@@ -11,6 +11,8 @@ import com.destroyedteam.nemessixpaste.cli.devCliEndpointPointerPath
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.config.ReadWriteConfig
 import com.destroyedteam.nemessixpaste.core.nativecore.DesktopSyncV4CryptoGateway
+import com.destroyedteam.nemessixpaste.db.paste.PasteDao
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.image.DesktopFaviconLoader
 import com.destroyedteam.nemessixpaste.image.FaviconLoader
 import com.destroyedteam.nemessixpaste.mcp.DesktopMcpServer
@@ -471,11 +473,7 @@ fun desktopNetworkModule(
                 crypto = get(),
                 syncGroupService = get(),
                 sessionRegistry = get(),
-            ).apply {
-                onLocalDeviceRevoked = { peerDeviceId, reason ->
-                    get<SyncV4RuntimeService>().handleLocalDeviceRevoked(peerDeviceId, reason)
-                }
-            }
+            )
         }
         single<ChannelTransport> { get<SyncV4HttpClient>() }
         single<PeerChannelArbiterService> {
@@ -541,8 +539,8 @@ fun desktopNetworkModule(
                 pullFileChunkViaWsFn = { peerDeviceId, chunkIndex, requestJson ->
                     get<SyncV4RuntimeService>().pullFileChunkOverWs(peerDeviceId, chunkIndex, requestJson)
                 },
-                pullIconViaWsFn = { peerDeviceId, source ->
-                    get<SyncV4RuntimeService>().pullIconOverWs(peerDeviceId, source)
+                pullIconViaWsFn = { peerDeviceId, source, originDeviceId ->
+                    get<SyncV4RuntimeService>().pullIconOverWs(peerDeviceId, source, originDeviceId)
                 },
             )
         }
@@ -550,7 +548,9 @@ fun desktopNetworkModule(
             val appInfo = get<AppInfo>()
             val cacheManager = get<CacheManager>()
             val networkInterfaceService = get<NetworkInterfaceService>()
+            val pasteDao = get<PasteDao>()
             val readWritePort = get<ReadWriteConfig<Int>>(named("readWritePort"))
+            val syncGroupDao = get<SyncGroupDao>()
             val userDataPathProvider = get<UserDataPathProvider>()
             SyncV4RuntimeService(
                 crypto = get(),
@@ -581,17 +581,25 @@ fun desktopNetworkModule(
                 onBuildCatchupRequest = {
                     get<SyncV4PastePipeline>().buildCatchupRequestPayload()
                 },
-                onBuildCatchupEnvelopes = { peerDeviceId, request ->
-                    get<SyncV4PastePipeline>().buildCatchupEnvelopesForPeer(peerDeviceId, request)
+                onBuildCatchupPage = { peerDeviceId, request ->
+                    get<SyncV4PastePipeline>().buildCatchupPageForPeer(peerDeviceId, request)
                 },
                 onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
                     get<SyncV4PastePipeline>().relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
                 },
-                onPullFile = { _, requestJson, chunkIndex ->
-                    readV4PullFileChunk(cacheManager, requestJson, chunkIndex)
+                onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                    readV4PullFileChunk(
+                        cacheManager = cacheManager,
+                        pasteDao = pasteDao,
+                        syncGroupDao = syncGroupDao,
+                        syncV4PastePipeline = get(),
+                        peerDeviceId = peerDeviceId,
+                        requestJson = requestJson,
+                        headerChunkIndex = chunkIndex,
+                    )
                 },
-                onPullIcon = { _, source ->
-                    readV4PullIcon(appInfo, userDataPathProvider, source)
+                onPullIcon = { _, source, originDeviceId ->
+                    readV4PullIcon(appInfo, userDataPathProvider, source, originDeviceId)
                 },
                 onLocalIdentityReady = {
                     getOrNull<PasteBonjourService>()?.refreshV4IdentityTxt()

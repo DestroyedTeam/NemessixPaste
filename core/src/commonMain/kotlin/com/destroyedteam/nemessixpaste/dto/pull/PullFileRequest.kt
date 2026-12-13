@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 data class PullFileRequest(
     val id: Long,
     val chunkIndex: Int,
-) {
-
-    override fun toString(): String = "PullFileRequest(id=$id, chunkIndex=$chunkIndex)"
-}
+    val originDeviceId: String? = null,
+    val originSeq: Long? = null,
+    val eventId: String? = null,
+)

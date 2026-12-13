@@ -37,6 +37,10 @@ pub const WRAPPED_GSK_CIPHERTEXT_LEN: usize = 48;
 pub const MAX_MERGE_PROOF_DEPTH: usize = 8;
 /// Cumulative event budget across top-level roster + all nested `GROUP_MERGE` proofs (R2-NEW-01).
 pub const MAX_TOTAL_EVENTS_BUDGET: usize = 16_384;
+/// Maximum raw byte/char length accepted for `RosterOp::RenameGroup` before trimming (PR50-P2-01).
+pub const MAX_RAW_GROUP_NAME_LEN: usize = 256;
+/// Maximum trimmed Unicode scalar count accepted for `RosterOp::RenameGroup`.
+pub const MAX_TRIMMED_GROUP_NAME_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterError {
@@ -1131,12 +1135,7 @@ fn compile_roster_with_budget(
         match &ev.op {
             RosterOp::Genesis { .. } => unreachable!(),
             RosterOp::RenameGroup { new_group_name } => {
-                let trimmed = new_group_name.trim();
-                if trimmed.is_empty() || trimmed.chars().count() > 64 {
-                    return Err(RosterError::InvalidGroupName(
-                        "rename_group name must be 1..=64 chars".into(),
-                    ));
-                }
+                validate_rename_group_name(new_group_name)?;
             }
             RosterOp::AddMember {
                 join_intent,
@@ -1305,6 +1304,42 @@ fn compile_roster_with_budget(
         &verified_merges,
         pruned_checkpoint_root.as_deref(),
     )
+}
+
+fn is_bidi_control_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
+fn validate_rename_group_name(new_name: &str) -> Result<(), RosterError> {
+    if new_name.len() > MAX_RAW_GROUP_NAME_LEN
+        || new_name.chars().count() > MAX_RAW_GROUP_NAME_LEN
+    {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group raw name exceeds 256 bytes/chars".into(),
+        ));
+    }
+    if new_name
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control_char(c))
+    {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group name must not contain control or bidi override characters".into(),
+        ));
+    }
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_TRIMMED_GROUP_NAME_CHARS {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group name must be 1..=64 chars".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn verify_actor_sig(ev: &RosterEvent, sign_pub: &[u8; 32]) -> Result<(), RosterError> {
@@ -2524,10 +2559,28 @@ mod tests {
         };
         let compile = |event| compile_roster(&[genesis.clone(), add.clone(), event]);
         assert!(matches!(compile(rename(&member, "Forbidden")), Err(RosterError::UnauthorizedActor { .. })));
-        for invalid in [String::new(), "  ".into(), "x".repeat(65)] {
-            assert!(matches!(compile(rename(&admin, &invalid)), Err(RosterError::InvalidGroupName(_))));
+        for invalid in [
+            String::new(),
+            "  ".into(),
+            "x".repeat(65),
+            format!("{}Valid", " ".repeat(256)),
+            "Line1\nLine2".into(),
+            "Alert\u{0007}Bell".into(),
+            "Nul\0Byte".into(),
+            "Esc\u{001B}[31m".into(),
+            "Spoof\u{202E}txt.exe".into(),
+            "\u{2066}Isolate\u{2069}".into(),
+            "\u{200F}RtlMark".into(),
+            "\u{061C}ArabicMark".into(),
+        ] {
+            assert!(
+                matches!(compile(rename(&admin, &invalid)), Err(RosterError::InvalidGroupName(_))),
+                "expected InvalidGroupName for {invalid:?}"
+            );
         }
-        let name = "🦉".repeat(64);
+        let max_emoji = "\u{1F989}".repeat(64);
+        assert_eq!(compile(rename(&admin, &max_emoji)).unwrap().group_name, max_emoji);
+        let name = "\u{540C}".repeat(64);
         let first = rename(&admin, &format!("  {name}  "));
         let compiled = compile(first.clone()).unwrap();
         assert_eq!(compiled.group_name, name);

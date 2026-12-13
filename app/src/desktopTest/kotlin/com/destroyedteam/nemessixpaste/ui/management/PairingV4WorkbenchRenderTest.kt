@@ -50,6 +50,7 @@ import com.destroyedteam.nemessixpaste.sync.QRCodeGenerator
 import com.destroyedteam.nemessixpaste.sync.SyncManager
 import com.destroyedteam.nemessixpaste.sync.SyncTestFixtures
 import com.destroyedteam.nemessixpaste.syncv4.contracts.PairingV4Beacon
+import com.destroyedteam.nemessixpaste.syncv4.discovery.MdnsPairingV4BeaconRegistry
 import com.destroyedteam.nemessixpaste.syncv4.group.LegacyBridgePeerView
 import com.destroyedteam.nemessixpaste.syncv4.group.LocalV4Identity
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupConflictInfo
@@ -733,6 +734,164 @@ class PairingV4WorkbenchRenderTest {
         }
     }
 
+    @Test
+    fun managementDevicePaneFiltersDualNicOfflinePureV4MemberViaMdnsRegistry() {
+        Fixture(bindSyncGroup = true).use { fixture ->
+            val offlinePureV4Member =
+                GroupMemberRecord(
+                    groupId = "grp_studio",
+                    deviceId = "npd_dualnic_offline_05",
+                    legacyAppInstanceId = null,
+                    migratedToV4 = true,
+                    displayName = "Parallels Windows VM",
+                    platform = "WINDOWS",
+                    role = GroupMemberRecord.ROLE_MEMBER,
+                    state = GroupMemberRecord.STATE_ACTIVE,
+                    signPublicKey = ByteArray(32),
+                    kxPublicKey = ByteArray(32),
+                    addEventId = "ev_05",
+                    endorsementsJson = "[]",
+                    updatedAt = System.currentTimeMillis(),
+                )
+            fixture.syncGroupService.status.value =
+                fixture.syncGroupService.status.value?.let { current ->
+                    current.copy(
+                        members = current.members + offlinePureV4Member,
+                        activeChannels = current.activeChannels - offlinePureV4Member.deviceId,
+                        conflict = null,
+                        legacyPeers = emptyList(),
+                    )
+                }
+
+            val mdnsBeaconRegistry = MdnsPairingV4BeaconRegistry()
+            mdnsBeaconRegistry.recordAppInstanceV4Mapping(
+                appInstanceId = "paired-dualnic-v4id-app",
+                v4DeviceId = offlinePureV4Member.deviceId,
+            )
+            mdnsBeaconRegistry.recordKnownPeerEndpoint(
+                deviceId = offlinePureV4Member.deviceId,
+                endpoint = "198.51.100.22:13129",
+            )
+
+            fixture.nearbyDevices.value =
+                listOf(
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "paired-dualnic-v4id-app",
+                        deviceId = "dev-dualnic-v4id-01",
+                        deviceName = "Parallels Windows VM",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "192.168.50.10")),
+                        port = 13129,
+                    ),
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "paired-dualnic-nic2-app",
+                        deviceId = "dev-dualnic-nic2-02",
+                        deviceName = "Parallels Windows VM (NIC2)",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "198.51.100.22")),
+                        port = 13129,
+                    ),
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "nearby-unpaired-dualnic-01",
+                        deviceId = "dev-nearby-unpaired-02",
+                        deviceName = "Unpaired Lab Desktop",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "192.168.1.105")),
+                        port = 13129,
+                    ),
+                )
+
+            val scene =
+                fixture.scene(
+                    pairing = false,
+                    width = 960,
+                    height = 2400,
+                    dark = false,
+                    reducedMotion = true,
+                    mdnsBeaconRegistry = mdnsBeaconRegistry,
+                )
+            try {
+                await(scene) { findNode(scene, "management.nearby.connect.nearby-unpaired-dualnic-01") != null }
+                edt {
+                    assertNull(findNode(scene, "management.nearby.connect.paired-dualnic-v4id-app"))
+                    assertNull(findNode(scene, "management.nearby.connect.paired-dualnic-nic2-app"))
+                    assertNotNull(findNode(scene, "management.nearby.connect.nearby-unpaired-dualnic-01"))
+                }
+            } finally {
+                edt { scene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun managementDevicePaneRevokeFailureRetainsLegacySyncHandlerAndSurfacesError() {
+        Fixture(bindSyncGroup = true).use { fixture ->
+            val legacyAppId = "legacy-bridge-app-01"
+            fixture.syncGroupService.status.value =
+                fixture.syncGroupService.status.value?.let { current ->
+                    current.copy(
+                        members =
+                            current.members.map { member ->
+                                if (member.deviceId == "npd_office_03") {
+                                    member.copy(legacyAppInstanceId = legacyAppId, migratedToV4 = true)
+                                } else {
+                                    member
+                                }
+                            },
+                        conflict = null,
+                        legacyPeers = emptyList(),
+                    )
+                }
+            fixture.runtimeDevices.value =
+                listOf(
+                    SyncTestFixtures.createConnectedSyncRuntimeInfo(
+                        appInstanceId = legacyAppId,
+                        hostAddress = "192.168.1.33",
+                        port = 13129,
+                    ),
+                )
+            fixture.syncGroupService.nextRevokeMemberResult =
+                Result.failure(IllegalStateException("Cannot revoke"))
+
+            val scene =
+                fixture.scene(
+                    pairing = false,
+                    width = 960,
+                    height = 2400,
+                    dark = false,
+                    reducedMotion = true,
+                )
+            try {
+                await(scene) { findNode(scene, "devices.menu.$legacyAppId") != null }
+                edt { click(scene, "devices.menu.$legacyAppId") }
+                await(scene) { findNode(scene, "devices.menu.$legacyAppId.remove") != null }
+                edt { click(scene, "devices.menu.$legacyAppId.remove") }
+                await(scene) { findNode(scene, "dialog.remove") != null }
+                edt {
+                    assertNull(findNode(scene, "dialog.remove-error"))
+                    click(scene, "dialog.remove")
+                }
+                await(scene) { findNode(scene, "dialog.remove-error") != null }
+                edt {
+                    val dialogError =
+                        requireNotNull(findNode(scene, "dialog.remove-error"))
+                            .config[SemanticsProperties.Text]
+                            .joinToString("") { it.text }
+                    assertEquals("Cannot revoke", dialogError)
+                    assertNotNull(findNode(scene, "management.dialog"))
+                    assertNotNull(findNode(scene, "devices.error"))
+                }
+                assertEquals(
+                    listOf("npd_office_03" to "user_removed"),
+                    fixture.syncGroupService.revokedMembers,
+                )
+                assertTrue(
+                    fixture.removedSyncHandlers.isEmpty(),
+                    "Revoke failure must retain legacy sync handler",
+                )
+            } finally {
+                edt { scene.close() }
+            }
+        }
+    }
+
     private class FakePairingV4Coordinator : PairingV4Coordinator {
         var lastJoinedInviteUri: String? = null
         var lastJoinedPin: String? = null
@@ -965,10 +1124,17 @@ class PairingV4WorkbenchRenderTest {
             replaceDeviceId: String?,
         ): Result<SyncGroupRecord> = Result.failure(UnsupportedOperationException())
 
+        val revokedMembers = mutableListOf<Pair<String, String>>()
+        var nextRevokeMemberResult: Result<SyncGroupRecord> =
+            Result.failure(UnsupportedOperationException())
+
         override suspend fun revokeMember(
             targetDeviceId: String,
             reason: String,
-        ): Result<SyncGroupRecord> = Result.failure(UnsupportedOperationException())
+        ): Result<SyncGroupRecord> {
+            revokedMembers += targetDeviceId to reason
+            return nextRevokeMemberResult
+        }
 
         override suspend fun endorseMemberIfNeeded(targetDeviceId: String): Result<Boolean> = Result.success(false)
 
@@ -1126,6 +1292,14 @@ class PairingV4WorkbenchRenderTest {
             mockk(relaxed = true) {
                 every { navigate(any()) } answers { navigatedRoutes += firstArg<Route>() }
             }
+        val runtimeDevices = MutableStateFlow<List<SyncRuntimeInfo>>(emptyList())
+        val removedSyncHandlers = mutableListOf<String>()
+        val syncManager: SyncManager =
+            mockk(relaxed = true) {
+                every { realTimeSyncRuntimeInfos } returns runtimeDevices
+                every { getSyncHandlers() } returns emptyMap()
+                every { removeSyncHandler(any()) } answers { removedSyncHandlers += firstArg<String>() }
+            }
         val nearbyDevices =
             MutableStateFlow<List<SyncInfo>>(
                 if (bindSyncGroup) {
@@ -1177,13 +1351,7 @@ class PairingV4WorkbenchRenderTest {
                                 every { refreshProgress } returns MutableStateFlow(0f)
                             }
                         }
-                        single<SyncManager> {
-                            mockk(relaxed = true) {
-                                every { realTimeSyncRuntimeInfos } returns
-                                    MutableStateFlow(emptyList<SyncRuntimeInfo>())
-                                every { getSyncHandlers() } returns emptyMap()
-                            }
-                        }
+                        single<SyncManager> { syncManager }
                         single<NearbyDeviceManager> {
                             mockk(relaxed = true) {
                                 every { nearbySyncInfos } returns nearbyDevices
@@ -1205,6 +1373,7 @@ class PairingV4WorkbenchRenderTest {
             height: Int,
             dark: Boolean,
             reducedMotion: Boolean,
+            mdnsBeaconRegistry: MdnsPairingV4BeaconRegistry? = null,
         ): ImageComposeScene =
             edt {
                 ImageComposeScene(width, height, Density(1f)) {
@@ -1217,7 +1386,11 @@ class PairingV4WorkbenchRenderTest {
                                     LocalSearchShelfReducedMotion provides reducedMotion,
                                 ) {
                                     Box(Modifier.fillMaxSize().background(LocalManagementPalette.current.window)) {
-                                        if (pairing) ManagementPairingPane() else ManagementDevicePane()
+                                        if (pairing) {
+                                            ManagementPairingPane()
+                                        } else {
+                                            ManagementDevicePane(mdnsBeaconRegistry = mdnsBeaconRegistry)
+                                        }
                                     }
                                 }
                             }

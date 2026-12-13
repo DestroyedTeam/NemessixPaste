@@ -64,7 +64,9 @@ import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfo
 import com.destroyedteam.nemessixpaste.db.sync.SyncState
 import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
+import com.destroyedteam.nemessixpaste.formatHostPort
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.net.PasteBonjourService
 import com.destroyedteam.nemessixpaste.platform.Platform
@@ -73,6 +75,7 @@ import com.destroyedteam.nemessixpaste.secure.SecureStorageNotice
 import com.destroyedteam.nemessixpaste.secure.SecureStorageStatusRegistry
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.sync.SyncManager
+import com.destroyedteam.nemessixpaste.syncv4.discovery.MdnsPairingV4BeaconRegistry
 import com.destroyedteam.nemessixpaste.syncv4.group.LegacyBridgePeerView
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupConflictInfo
 import com.destroyedteam.nemessixpaste.syncv4.group.SyncGroupService
@@ -127,6 +130,8 @@ fun ManagementDevicePane(
     modifier: Modifier = Modifier,
     initialModal: ConnectionsModal = ConnectionsModal.NONE,
     onModalDismissed: (() -> Unit)? = null,
+    mdnsBeaconRegistry: MdnsPairingV4BeaconRegistry? = null,
+    syncGroupDao: SyncGroupDao? = null,
 ) {
     val screens = koinInject<ScreenProvider>()
     val copywriter = koinInject<GlobalCopywriter>()
@@ -139,11 +144,22 @@ fun ManagementDevicePane(
     val syncGroupService = remember(koinScope) { koinScope.getOrNull<SyncGroupService>() }
     val appControl = remember(koinScope) { koinScope.getOrNull<AppControl>() }
     val configManager = remember(koinScope) { koinScope.getOrNull<CommonConfigManager>() }
+    val resolvedBeaconRegistry =
+        mdnsBeaconRegistry ?: remember(koinScope) { koinScope.getOrNull<MdnsPairingV4BeaconRegistry>() }
+    val resolvedSyncGroupDao =
+        syncGroupDao ?: remember(koinScope) { koinScope.getOrNull<SyncGroupDao>() }
     val palette = LocalManagementPalette.current
     val groups = rememberDeviceGroups()
     val nearby by nearbyManager.nearbySyncInfos.collectAsState()
     val emptyGroupFlow = remember { MutableStateFlow<SyncGroupStatusSnapshot?>(null) }
     val syncGroupStatus by (syncGroupService?.status ?: emptyGroupFlow).collectAsState()
+    val emptyAppInstanceV4IdsFlow = remember { MutableStateFlow<Map<String, String>>(emptyMap()) }
+    val appInstanceV4IdsFlow = resolvedBeaconRegistry?.appInstanceV4Ids ?: emptyAppInstanceV4IdsFlow
+    val appInstanceV4Ids by appInstanceV4IdsFlow.collectAsState()
+    val emptyKnownPeerEndpointsFlow = remember { MutableStateFlow<Map<String, Set<String>>>(emptyMap()) }
+    val knownPeerEndpointsFlow = resolvedBeaconRegistry?.knownPeerEndpoints ?: emptyKnownPeerEndpointsFlow
+    val knownPeerEndpoints by knownPeerEndpointsFlow.collectAsState()
+    var persistedPeerEndpoints by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     val emptyConfigFlow = remember { MutableStateFlow<AppConfig?>(null) }
     val configSnapshot by (configManager?.config ?: emptyConfigFlow).collectAsState()
     val syncEnabled = configSnapshot?.enableSync ?: true
@@ -158,13 +174,17 @@ fun ManagementDevicePane(
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var renamingGroup by remember { mutableStateOf(false) }
+    var renameGroupError by remember { mutableStateOf<String?>(null) }
     var renameDeviceTarget by remember { mutableStateOf<DeviceRenameTarget?>(null) }
     var removeDeviceTarget by remember { mutableStateOf<DeviceRemoveTarget?>(null) }
+    var removingDevice by remember { mutableStateOf(false) }
+    var removeDeviceError by remember { mutableStateOf<String?>(null) }
     var resolvingConflict by remember { mutableStateOf(false) }
     var upgradingPeerId by remember { mutableStateOf<String?>(null) }
     var waitingUpgradePeerIds by remember { mutableStateOf(emptySet<String>()) }
     var connectingNearbyId by remember { mutableStateOf<String?>(null) }
     var requestFailed by remember { mutableStateOf(false) }
+    var requestErrorMessage by remember { mutableStateOf<String?>(null) }
     // Device name lookup is a platform operation; do not execute it in composition.
     var currentName by remember { mutableStateOf<String?>(null) }
 
@@ -199,6 +219,7 @@ fun ManagementDevicePane(
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
+            requestErrorMessage = null
             requestFailed = true
         }
     }
@@ -213,6 +234,43 @@ fun ManagementDevicePane(
             }
         }
     }
+    LaunchedEffect(resolvedSyncGroupDao, syncGroupStatus?.members) {
+        val dao = resolvedSyncGroupDao
+        val activeMembers =
+            syncGroupStatus
+                ?.members
+                .orEmpty()
+                .filter { it.state != GroupMemberRecord.STATE_REVOKED }
+        if (dao == null || activeMembers.isEmpty()) {
+            persistedPeerEndpoints = emptyMap()
+            return@LaunchedEffect
+        }
+        try {
+            persistedPeerEndpoints =
+                withContext(Dispatchers.IO) {
+                    buildMap {
+                        for (member in activeMembers) {
+                            val endpoints =
+                                dao
+                                    .getEndpointsByDeviceId(member.deviceId)
+                                    .mapNotNull { record ->
+                                        record.endpoint
+                                            .trim()
+                                            .lowercase()
+                                            .takeIf { it.isNotEmpty() }
+                                    }.toSet()
+                            if (endpoints.isNotEmpty()) {
+                                put(member.deviceId, endpoints)
+                            }
+                        }
+                    }
+                }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep any previously loaded persisted endpoints if DB lookup fails.
+        }
+    }
 
     fun requestRefresh(
         ids: List<String> = emptyList(),
@@ -220,6 +278,7 @@ fun ManagementDevicePane(
     ) {
         scope.launch {
             requestFailed = false
+            requestErrorMessage = null
             try {
                 withContext(Dispatchers.Default) {
                     if (discovery) bonjour.refreshAll()
@@ -228,6 +287,7 @@ fun ManagementDevicePane(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                requestErrorMessage = null
                 requestFailed = true
             }
         }
@@ -241,6 +301,7 @@ fun ManagementDevicePane(
         if (!allowed) return
         connectingNearbyId = instanceId
         requestFailed = false
+        requestErrorMessage = null
         scope.launch {
             try {
                 withContext(Dispatchers.Default) {
@@ -249,6 +310,7 @@ fun ManagementDevicePane(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                requestErrorMessage = null
                 requestFailed = true
             } finally {
                 if (connectingNearbyId == instanceId) {
@@ -264,23 +326,49 @@ fun ManagementDevicePane(
     if (showRenameDialog && syncGroupService != null) {
         SyncGroupRenameDialog(
             value = renameDraft,
-            onValueChange = { renameDraft = it },
+            onValueChange = {
+                renameDraft = it
+                renameGroupError = null
+            },
             busy = renamingGroup,
+            errorMessage = renameGroupError,
             copywriter = copywriter,
             onDismiss = {
-                if (!renamingGroup) showRenameDialog = false
+                if (!renamingGroup) {
+                    showRenameDialog = false
+                    renameGroupError = null
+                }
             },
             onConfirm = {
                 val trimmed = renameDraft.trim()
                 if (trimmed.isNotEmpty() && !renamingGroup) {
                     renamingGroup = true
+                    renameGroupError = null
+                    requestFailed = false
+                    requestErrorMessage = null
                     scope.launch {
                         try {
-                            syncGroupService.renameGroup(trimmed)
-                            showRenameDialog = false
+                            withContext(Dispatchers.IO) {
+                                syncGroupService.renameGroup(trimmed)
+                            }.onSuccess {
+                                showRenameDialog = false
+                                renameGroupError = null
+                            }.onFailure { err ->
+                                val message =
+                                    err.message?.takeIf { it.isNotBlank() }
+                                        ?: copywriter.getText("management_device_action_failed")
+                                renameGroupError = message
+                                requestErrorMessage = message
+                                requestFailed = true
+                            }
                         } catch (error: CancellationException) {
                             throw error
-                        } catch (_: Exception) {
+                        } catch (err: Exception) {
+                            val message =
+                                err.message?.takeIf { it.isNotBlank() }
+                                    ?: copywriter.getText("management_device_action_failed")
+                            renameGroupError = message
+                            requestErrorMessage = message
                             requestFailed = true
                         } finally {
                             renamingGroup = false
@@ -304,23 +392,55 @@ fun ManagementDevicePane(
     removeDeviceTarget?.let { target ->
         ManagementRemoveDeviceDialog(
             name = target.displayName,
-            onCancel = { removeDeviceTarget = null },
+            busy = removingDevice,
+            errorMessage = removeDeviceError,
+            onCancel = {
+                if (!removingDevice) {
+                    removeDeviceTarget = null
+                    removeDeviceError = null
+                }
+            },
             onRemove = {
-                removeDeviceTarget = null
-                syncManager.removeSyncHandler(target.id)
+                if (removingDevice) return@ManagementRemoveDeviceDialog
                 val memberDeviceId = target.memberDeviceId
                 if (memberDeviceId != null && syncGroupService != null) {
+                    removingDevice = true
+                    removeDeviceError = null
+                    requestFailed = false
+                    requestErrorMessage = null
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
                                 syncGroupService.revokeMember(memberDeviceId, "user_removed")
+                            }.onSuccess {
+                                syncManager.removeSyncHandler(target.id)
+                                removeDeviceTarget = null
+                                removeDeviceError = null
+                            }.onFailure { err ->
+                                val message =
+                                    err.message?.takeIf { it.isNotBlank() }
+                                        ?: copywriter.getText("management_device_action_failed")
+                                removeDeviceError = message
+                                requestErrorMessage = message
+                                requestFailed = true
                             }
                         } catch (error: CancellationException) {
                             throw error
-                        } catch (_: Exception) {
+                        } catch (err: Exception) {
+                            val message =
+                                err.message?.takeIf { it.isNotBlank() }
+                                    ?: copywriter.getText("management_device_action_failed")
+                            removeDeviceError = message
+                            requestErrorMessage = message
                             requestFailed = true
+                        } finally {
+                            removingDevice = false
                         }
                     }
+                } else {
+                    removeDeviceTarget = null
+                    removeDeviceError = null
+                    syncManager.removeSyncHandler(target.id)
                 }
             },
         )
@@ -370,7 +490,7 @@ fun ManagementDevicePane(
                 .filter { peer -> !peer.migratedToV4 && peer.appInstanceId !in coveredLegacyIds }
         }
     val filteredNearby =
-        remember(nearby, syncGroupStatus) {
+        remember(nearby, syncGroupStatus, appInstanceV4Ids, knownPeerEndpoints, persistedPeerEndpoints) {
             val pairedV4Ids =
                 buildSet {
                     syncGroupStatus?.localDeviceId?.let(::add)
@@ -380,21 +500,36 @@ fun ManagementDevicePane(
                         member.legacyAppInstanceId?.takeIf(String::isNotBlank)?.let(::add)
                     }
                 }
-            val activeEndpoints =
-                syncGroupStatus
-                    ?.activeChannels
-                    ?.values
-                    ?.map { it.endpoint.lowercase() }
-                    ?.toSet()
-                    .orEmpty()
+            val knownPairedEndpoints =
+                buildSet {
+                    syncGroupStatus?.activeChannels?.values?.forEach { channel ->
+                        val ep = channel.endpoint.trim().lowercase()
+                        if (ep.isNotEmpty()) add(ep)
+                    }
+                    for (deviceId in pairedV4Ids) {
+                        knownPeerEndpoints[deviceId]?.forEach { ep ->
+                            val normalized = ep.trim().lowercase()
+                            if (normalized.isNotEmpty()) add(normalized)
+                        }
+                        persistedPeerEndpoints[deviceId]?.forEach { ep ->
+                            val normalized = ep.trim().lowercase()
+                            if (normalized.isNotEmpty()) add(normalized)
+                        }
+                    }
+                }
             nearby.filterNot { info ->
                 val endpoint = info.endpointInfo
+                val mappedV4Id = appInstanceV4Ids[info.appInfo.appInstanceId]
                 info.appInfo.appInstanceId in pairedV4Ids ||
+                    (mappedV4Id != null && mappedV4Id in pairedV4Ids) ||
                     endpoint.deviceId in pairedV4Ids ||
                     endpoint.hostInfoList.any { host ->
-                        val address = host.hostAddress.removeSurrounding("[", "]")
-                        val ip = if (address.contains(':')) "[$address]" else address
-                        "$ip:${endpoint.port}".lowercase() in activeEndpoints
+                        val cleanedHost =
+                            host.hostAddress
+                                .trim()
+                                .removeSurrounding("[", "]")
+                                .substringBefore('%')
+                        formatHostPort(cleanedHost, endpoint.port).lowercase() in knownPairedEndpoints
                     }
             }
         }
@@ -426,6 +561,7 @@ fun ManagementDevicePane(
                     onOpenNetworkAdvanced = { activeModal = ConnectionsModal.NETWORK_ADVANCED },
                     onRenameGroup = {
                         renameDraft = syncGroupStatus?.groupName.orEmpty()
+                        renameGroupError = null
                         showRenameDialog = true
                     },
                 )
@@ -601,6 +737,7 @@ fun ManagementDevicePane(
                     },
                     onReconnect = null,
                     onRemove = { id, displayName, memberDeviceId ->
+                        removeDeviceError = null
                         removeDeviceTarget =
                             DeviceRemoveTarget(
                                 id = id,
@@ -641,6 +778,7 @@ fun ManagementDevicePane(
                     },
                     onReconnect = if (!isOnline) ({ requestRefresh(listOf(targetId)) }) else null,
                     onRemove = {
+                        removeDeviceError = null
                         removeDeviceTarget =
                             DeviceRemoveTarget(
                                 id = targetId,
@@ -669,6 +807,7 @@ fun ManagementDevicePane(
                     },
                     onReconnect = null,
                     onRemove = {
+                        removeDeviceError = null
                         removeDeviceTarget =
                             DeviceRemoveTarget(
                                 id = legacyPeer.appInstanceId,
@@ -707,7 +846,7 @@ fun ManagementDevicePane(
             if (requestFailed) {
                 item("request-error") {
                     Text(
-                        text = copywriter.getText("management_devices_refresh_failed"),
+                        text = requestErrorMessage ?: copywriter.getText("management_devices_refresh_failed"),
                         color = palette.danger,
                         fontSize = 13.sp,
                         modifier = Modifier.testTag("devices.error"),
@@ -1556,22 +1695,36 @@ private fun SyncGroupRenameDialog(
     value: String,
     onValueChange: (String) -> Unit,
     busy: Boolean,
+    errorMessage: String?,
     copywriter: GlobalCopywriter,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val palette = LocalManagementPalette.current
     AlertDialog(
         modifier = Modifier.testTag("management.syncgroup.rename-dialog"),
         onDismissRequest = onDismiss,
         title = { Text(copywriter.getText("syncgroup_rename_action")) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.fillMaxWidth().testTag("management.syncgroup.rename-input"),
-                singleLine = true,
-                enabled = !busy,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(AppUISize.small3X)) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.fillMaxWidth().testTag("management.syncgroup.rename-input"),
+                    singleLine = true,
+                    enabled = !busy,
+                    isError = errorMessage != null,
+                )
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage,
+                        modifier = Modifier.testTag("management.syncgroup.rename-error"),
+                        color = palette.danger,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            }
         },
         confirmButton = {
             ManagementAction(

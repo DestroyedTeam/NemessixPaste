@@ -188,7 +188,7 @@ class SyncV4EndToEndProtocolTest {
                         .SyncV4PasteReceiveOutcome()
                 },
                 onPullPasteBatch = { _, _, _ -> """[{"id":1,"text":"hello-v4"}]""".encodeToByteArray() },
-                onPullIcon = { _, source ->
+                onPullIcon = { _, source, _ ->
                     if (source == "com.apple.Terminal") byteArrayOf(1, 2, 3, 4) else null
                 },
                 nowMs = clockMs,

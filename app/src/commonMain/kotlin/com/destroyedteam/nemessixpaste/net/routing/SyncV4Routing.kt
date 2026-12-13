@@ -148,8 +148,8 @@ fun Routing.syncV4Routing(
         { _, _, _ -> "[]".encodeToByteArray() },
     onPullFile: suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray? =
         { _, _, _ -> null },
-    onPullIcon: suspend (peerDeviceId: String, source: String) -> ByteArray? =
-        { _, _ -> null },
+    onPullIcon: suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray? =
+        { _, _, _ -> null },
     onRosterSync: (suspend (peerDeviceId: String, request: RosterSyncRequest) -> RosterSyncResponse)? = null,
     onGroupMerge: (suspend (peerDeviceId: String, request: GroupMergeHttpRequest) -> GroupMergeHttpResponse)? = null,
     onLegacyUpgradeRequest: (
@@ -1135,7 +1135,12 @@ fun Routing.syncV4Routing(
                 )
             }
             val source = call.parameters["source"].orEmpty()
-            val iconBytes = if (source.isNotBlank()) onPullIcon(peerDeviceId, source) else null
+            val originDeviceId =
+                call.request.queryParameters["originDeviceId"]
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            val iconBytes =
+                if (source.isNotBlank()) onPullIcon(peerDeviceId, source, originDeviceId) else null
             if (iconBytes == null) {
                 L1PlaintextResponse(
                     httpStatus = 404,

@@ -20,7 +20,6 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.*
 import io.ktor.utils.io.readAvailable
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -191,7 +190,6 @@ class SyncV4HttpClient(
     private val sessionRegistry: L1SessionRegistry,
     httpClient: HttpClient? = null,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
-    var onLocalDeviceRevoked: (suspend (peerDeviceId: String, reason: String) -> Unit)? = null,
 ) : ChannelTransport {
     private val logger = KotlinLogging.logger {}
     private val codecs = getCodecsUtils()
@@ -329,16 +327,6 @@ class SyncV4HttpClient(
                     val safeMsg =
                         errResp?.message?.let(::sanitizeUntrustedPeerErrorBody)
                             ?: "L1 handshake step 2 failed (${step2Http.status.value})"
-                    if (step2Http.status.value == 401 &&
-                        (
-                            errorCode == "L1_IDENTITY_MISMATCH" ||
-                                "L1_IDENTITY_MISMATCH" in safeMsg ||
-                                "Peer is no longer an active member" in safeMsg
-                        )
-                    ) {
-                        runCatching { onLocalDeviceRevoked?.invoke(peerDeviceId, errorCode) }
-                            .onFailure { err -> if (err is CancellationException) throw err }
-                    }
                     throw L1HttpTransportException(
                         statusCode = step2Http.status.value,
                         errorCode = errorCode,
@@ -416,7 +404,20 @@ class SyncV4HttpClient(
                                 put("chunkIndex", chunkIndex)
                                 put("plaintextB64", codecs.base64Encode(bodyBytes))
                             }.toString(),
-                        ).getOrThrow()
+                        ).getOrElse { err ->
+                            val msg = err.message.orEmpty()
+                            if (msg.contains("unknown sync handle", ignoreCase = true)) {
+                                sessionRegistry.detachOrRemoveHttpSession(session.sessionIdB64)
+                                sessionRegistry.removeSession(session.sessionIdB64)
+                                if (attempt == 1) {
+                                    logger.debug {
+                                        "L1 session handle closed before seal for $peerDeviceId; re-handshaking"
+                                    }
+                                    continue
+                                }
+                            }
+                            throw err
+                        }
 
                 val sentSessionIdB64 = sealed["sessionIdB64"]!!.jsonPrimitive.content
                 val sentChannelGen = sealed["channelGeneration"]!!.jsonPrimitive.long
@@ -486,9 +487,6 @@ class SyncV4HttpClient(
                         )
                     ) {
                         sessionRegistry.evictPeer(peerDeviceId)
-                        val detail = if (safeErrText.isNotBlank()) "$errCode: $safeErrText" else errCode
-                        runCatching { onLocalDeviceRevoked?.invoke(peerDeviceId, detail) }
-                            .onFailure { err -> if (err is CancellationException) throw err }
                     }
                     throw L1HttpTransportException(
                         statusCode = response.status.value,
@@ -561,6 +559,16 @@ class SyncV4HttpClient(
                             }.toString(),
                         ).getOrElse { err ->
                             val msg = err.message.orEmpty()
+                            if (msg.contains("unknown sync handle", ignoreCase = true)) {
+                                sessionRegistry.detachOrRemoveHttpSession(sentSessionIdB64)
+                                sessionRegistry.removeSession(sentSessionIdB64)
+                                if (attempt == 1) {
+                                    logger.debug {
+                                        "L1 handle closed before open for $peerDeviceId; re-handshaking"
+                                    }
+                                    continue
+                                }
+                            }
                             val code =
                                 when {
                                     "L1_TRUNCATED_RESPONSE" in msg -> "L1_TRUNCATED_RESPONSE"
@@ -752,14 +760,24 @@ class SyncV4HttpClient(
         endpoint: String,
         channelGeneration: Long,
         source: String,
-    ): Result<L1HttpResponse> =
-        sendEncryptedRequest(
+        originDeviceId: String? = null,
+    ): Result<L1HttpResponse> {
+        val encodedSource = source.encodeURLPathPart()
+        val query =
+            if (!originDeviceId.isNullOrBlank()) {
+                "originDeviceId=${originDeviceId.encodeURLParameter()}"
+            } else {
+                ""
+            }
+        return sendEncryptedRequest(
             peerDeviceId = peerDeviceId,
             endpoint = endpoint,
             method = "GET",
-            path = "/sync/v4/pull/icon/$source",
+            path = "/sync/v4/pull/icon/$encodedSource",
+            query = query,
             channelGeneration = channelGeneration,
         )
+    }
 
     fun asRosterSyncTransport(
         resolvePeerChannel: suspend (peerDeviceId: String) -> Pair<String, Long>?,
