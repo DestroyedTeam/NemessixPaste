@@ -469,7 +469,7 @@ class SyncV4HttpClient(
                     if ("Peer is no longer an active member" in retryErrText) {
                         sessionRegistry.evictPeer(peerDeviceId)
                     } else {
-                        sessionRegistry.removeSession(sentSessionIdB64)
+                        sessionRegistry.detachOrRemoveHttpSession(sentSessionIdB64)
                     }
                     continue
                 }

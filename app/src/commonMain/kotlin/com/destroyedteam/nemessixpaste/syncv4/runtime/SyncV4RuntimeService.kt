@@ -665,12 +665,15 @@ class SyncV4RuntimeService(
                     if (activeConnections.getPrimaryConnection(peerDeviceId) == null) {
                         pendingPullRequests?.failPeer(peerDeviceId, "WS v4 session closed")
                     }
-                    if (sessionResult.isFailure &&
-                        !revokedDetected &&
-                        currentCoroutineContext().isActive &&
+                    val stillCurrentGeneration =
                         channelArbiter.activeChannels.value[peerDeviceId]?.channelGeneration == generation
-                    ) {
-                        val failover = runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }.getOrNull()
+                    if (!revokedDetected && currentCoroutineContext().isActive && stillCurrentGeneration) {
+                        val failover =
+                            if (sessionResult.isFailure) {
+                                runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }.getOrNull()
+                            } else {
+                                null
+                            }
                         if (failover != null) {
                             startManagedSession(peerDeviceId, failover.endpoint, failover.channelGeneration)
                         } else {
@@ -683,7 +686,13 @@ class SyncV4RuntimeService(
                                             it.deviceId == peerDeviceId &&
                                                 it.state == GroupMemberRecord.STATE_ACTIVE
                                         }
-                                if (stillActive && activeConnections.getPrimaryConnection(peerDeviceId) == null) {
+                                val currentChannel = channelArbiter.activeChannels.value[peerDeviceId]
+                                val currentGenStillMatches =
+                                    currentChannel == null || currentChannel.channelGeneration == generation
+                                if (stillActive &&
+                                    currentGenStillMatches &&
+                                    activeConnections.getPrimaryConnection(peerDeviceId) == null
+                                ) {
                                     runCatching { ensurePeerConnected(peerDeviceId) }
                                 }
                             }

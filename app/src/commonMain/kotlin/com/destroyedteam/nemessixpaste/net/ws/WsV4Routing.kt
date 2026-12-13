@@ -663,6 +663,8 @@ fun Routing.wsV4Routing(
                     frameCount = 0L,
                     peerActiveKeyEpoch = data["peerActiveKeyEpoch"]!!.jsonPrimitive.long,
                     peerHeadHashes = data["peerHeadHashes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                    isWebSocketSession = true,
+                    httpReusable = true,
                 )
             } finally {
                 if (!handleConsumed) {
@@ -1205,6 +1207,7 @@ class WsV4ClientConnector(
             port = target.port,
             channelGeneration = channelGeneration,
             registry = activeConnections,
+            deferHttpReuseUntilFirstFrame = true,
             onLocalDeviceRevoked = onLocalDeviceRevoked,
         ) { entry, wsSession, conn, recordCloseReason ->
             try {
@@ -1279,6 +1282,7 @@ class WsV4ClientConnector(
                     }
                 }
 
+                var serverConfirmedSession = false
                 while (true) {
                     val opened =
                         try {
@@ -1295,6 +1299,10 @@ class WsV4ClientConnector(
                             logger.debug(error) { "Managed WS v4 session closed for ${entry.peerDeviceId}" }
                             break
                         }
+                    if (!serverConfirmedSession) {
+                        serverConfirmedSession = true
+                        sessionRegistry.markHttpReusable(entry.sessionIdB64)
+                    }
                     val (frameType, plaintext) = opened
                     val activeLookup = sessionRegistry.lookupForRequest(entry.sessionIdB64)
                     if (activeLookup !is L1SessionLookup.Active) break
@@ -1585,6 +1593,7 @@ class WsV4ClientConnector(
         port: Int,
         channelGeneration: Long,
         registry: WsV4ActiveConnections?,
+        deferHttpReuseUntilFirstFrame: Boolean = false,
         onLocalDeviceRevoked: (suspend (peerDeviceId: String, reason: String) -> Unit)? = null,
         onConnected: suspend (
             session: L1SessionEntry,
@@ -1698,6 +1707,8 @@ class WsV4ClientConnector(
                                 peerActiveKeyEpoch = step2["peerActiveKeyEpoch"]!!.jsonPrimitive.long,
                                 peerHeadHashes =
                                     step2["peerHeadHashes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                                isWebSocketSession = true,
+                                httpReusable = !deferHttpReuseUntilFirstFrame,
                             )
                         } finally {
                             if (!handleConsumed) {
