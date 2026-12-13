@@ -1,3 +1,16 @@
+# [0.3.4] - 2026-12-13
+
+## NemessixPaste 0.3.4 更新内容
+
+自 `v0.3.3` 以来合入正式版 `0.3.4` 的变更汇总：
+
+- **问题修复（syncv4）：** reuse originSeq/eventId per pasteDataId on fanout/retry and dedup catch-up (#54)
+- **问题修复（windows）：** do not swallow WM_KEYUP in WH_KEYBOARD_LL to prevent stuck VK_SPACE (V034-LIVE-01) (#53)
+- **问题修复（windows）：** close v0.3.3 4-endpoint Windows audit findings (P0/P1/P2) (#51)
+- **问题修复（mac,ui,i18n）：** fix bubble focus bounce, CLI hot-reload, 10-locale parity, and macOS UX (#48)
+- **问题修复（linux）：** bundle ARM64 nemessix-core and harden GNOME Wayland window clamp & shortcuts (#49)
+- **问题修复（syncv4）：** v0.3.4 SyncGroup v4 reliability (catch-up, relay, WS pull, revoke/rejoin, rename) (#50)
+
 # [0.3.3] - 2026-12-13
 
 ## NemessixPaste 0.3.3 更新内容
