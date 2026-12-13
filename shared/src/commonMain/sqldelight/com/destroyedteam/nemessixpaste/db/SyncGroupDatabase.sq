@@ -393,6 +393,9 @@ SET consecutiveFailures = 0,
 -- OriginWatermark queries
 -- =========================================================================
 
+getAllWatermarksByGroupId:
+SELECT * FROM OriginWatermarkEntity WHERE groupId = ?;
+
 getWatermark:
 SELECT * FROM OriginWatermarkEntity
 WHERE groupId = :groupId AND originDeviceId = :originDeviceId;
@@ -488,6 +491,11 @@ SELECT * FROM PasteEventIndexEntity
 WHERE pasteDataId = :pasteDataId
 ORDER BY createdAt DESC
 LIMIT 1;
+
+getPasteEventsForOriginAboveSeq:
+SELECT * FROM PasteEventIndexEntity
+WHERE groupId = ? AND originDeviceId = ? AND originSeq > ?
+ORDER BY originSeq ASC LIMIT ?;
 
 getRecentPasteEventsByGroupId:
 SELECT * FROM PasteEventIndexEntity

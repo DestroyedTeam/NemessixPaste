@@ -58,7 +58,7 @@ data class DesktopAppConfig(
     // One-time macOS prompt offering to install the /usr/local/bin/nemessixpaste
     // CLI symlink; cleared after the user installs or dismisses it once.
     val showInstallCliPrompt: Boolean = true,
-    val enableClipboardRelay: Boolean = false,
+    override val enableClipboardRelay: Boolean = false,
     // Master sync switch
     override val enableSync: Boolean = true,
     // Sync content type controls

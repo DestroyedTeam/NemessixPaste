@@ -87,6 +87,11 @@ interface SyncGroupService {
 
     suspend fun getAllRosterEventsJson(): List<String>
 
+    suspend fun resetMembershipAndRotateIdentity(reason: String = "REVOKED"): Result<SyncGroupRecord> =
+        Result.failure(UnsupportedOperationException("resetMembershipAndRotateIdentity not implemented"))
+
+    suspend fun isDeviceRevoked(deviceId: String): Boolean = false
+
     suspend fun renameGroup(newName: String): Result<Unit>
 
     suspend fun addOrReplaceMember(

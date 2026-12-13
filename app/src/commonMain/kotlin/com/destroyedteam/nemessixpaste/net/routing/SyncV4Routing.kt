@@ -42,9 +42,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -159,6 +159,9 @@ fun Routing.syncV4Routing(
         suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
     )? = null,
     nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    onEnvelopeAcceptedForRelay: (
+        suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
+    )? = null,
 ) {
     val codecs = getCodecsUtils()
     val json =
@@ -905,7 +908,8 @@ fun Routing.syncV4Routing(
                             put("hopPath", buildJsonArray { envelope.hopPath.forEach { add(it) } })
                         }.toString(),
                     ).getOrNull()
-            if (hopResp != null && hopResp["valid"]?.jsonPrimitive?.booleanOrNull == false) {
+            val verdict = hopResp?.get("verdict")?.jsonPrimitive?.contentOrNull
+            if (verdict == "LoopDetected" || verdict == "InvalidHopId") {
                 return@handleL1EncryptedRequest L1PlaintextResponse(
                     httpStatus = 200,
                     bodyBytes =
@@ -996,7 +1000,14 @@ fun Routing.syncV4Routing(
                                 manifestJson = outcome.manifestJson,
                             )
                         ) {
-                            DedupDecision.ACCEPTED ->
+                            DedupDecision.ACCEPTED -> {
+                                runCatching { onEnvelopeAcceptedForRelay?.invoke(peerDeviceId, envelope) }
+                                    .onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        logger.warn(err) {
+                                            "Failed relaying SyncEventEnvelope ${envelope.eventId}"
+                                        }
+                                    }
                                 L1PlaintextResponse(
                                     httpStatus = 200,
                                     bodyBytes =
@@ -1008,6 +1019,7 @@ fun Routing.syncV4Routing(
                                                 ),
                                             ).encodeToByteArray(),
                                 )
+                            }
 
                             DedupDecision.DUPLICATE_ACK ->
                                 L1PlaintextResponse(

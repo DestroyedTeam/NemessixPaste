@@ -30,6 +30,7 @@ import com.destroyedteam.nemessixpaste.net.ws.WS_MAX_FRAME_SIZE
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.net.ws.wsV4Routing
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
@@ -125,11 +126,11 @@ open class DefaultServerModule(
     private val onPairingMergeExchange: (
         suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
     )? = null,
+    private val wsV4PendingPullRequests: WsV4PendingPullRequests? = null,
 ) : ServerModule {
 
     private val logger = KotlinLogging.logger {}
     private val codecs = getCodecsUtils()
-    private val fileUtils = getFileUtils()
     private val jsonUtils = getJsonUtils()
 
     override fun installModules(): Application.() -> Unit =
@@ -262,6 +263,9 @@ open class DefaultServerModule(
                         },
                         onLegacyUpgradeRequest = onLegacyUpgradeRequest,
                         onPairingMergeExchange = onPairingMergeExchange,
+                        onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
+                            syncV4PastePipeline?.relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
+                        },
                     )
                     wsV4Routing(
                         crypto = v4Crypto,
@@ -275,6 +279,22 @@ open class DefaultServerModule(
                         onReceivePasteEnvelope = { peerDeviceId, envelope ->
                             syncV4PastePipeline?.receiveAndPersistV4Envelope(peerDeviceId, envelope)
                                 ?: handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                        },
+                        pendingPullRequests = wsV4PendingPullRequests,
+                        onBuildCatchupRequest = {
+                            syncV4PastePipeline?.buildCatchupRequestPayload()
+                        },
+                        onBuildCatchupEnvelopes = { peerDeviceId, request ->
+                            syncV4PastePipeline?.buildCatchupEnvelopesForPeer(peerDeviceId, request).orEmpty()
+                        },
+                        onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
+                            syncV4PastePipeline?.relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
+                        },
+                        onPullFile = { _, requestJson, chunkIndex ->
+                            readV4PullFileChunk(requestJson, chunkIndex)
+                        },
+                        onPullIcon = { _, source ->
+                            readV4PullIcon(source)
                         },
                     )
                 }
@@ -360,47 +380,22 @@ open class DefaultServerModule(
         )
     }
 
-    private suspend fun readV4PullFileChunk(
+    internal suspend fun readV4PullFileChunk(
         requestJson: String,
         headerChunkIndex: Int,
-    ): ByteArray? {
-        val req =
-            runCatching { jsonUtils.JSON.decodeFromString<PullFileRequest>(requestJson) }.getOrNull() ?: return null
-        val filesIndex = cacheManager.getFilesIndex(req.id) ?: return null
-        val idx = req.chunkIndex.takeIf { it >= 0 } ?: headerChunkIndex
-        val chunk = filesIndex.getChunk(idx) ?: return null
-        return coroutineScope {
-            val channel = ByteChannel(autoFlush = true)
-            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
-            try {
-                fileUtils.readFilesChunk(chunk, channel)
-                channel.close()
-            } catch (e: Throwable) {
-                channel.close(e)
-                throw e
-            }
-            reader.await()
-        }
-    }
+    ): ByteArray? =
+        readV4PullFileChunk(
+            cacheManager = cacheManager,
+            requestJson = requestJson,
+            headerChunkIndex = headerChunkIndex,
+        )
 
-    private suspend fun readV4PullIcon(source: String): ByteArray? {
-        val iconPath =
-            runCatching { userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source) }.getOrNull()
-                ?: return null
-        if (!fileUtils.existFile(iconPath)) return null
-        return coroutineScope {
-            val channel = ByteChannel(autoFlush = true)
-            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
-            try {
-                fileUtils.readFile(iconPath, channel)
-                channel.close()
-            } catch (e: Throwable) {
-                channel.close(e)
-                throw e
-            }
-            reader.await()
-        }
-    }
+    internal suspend fun readV4PullIcon(source: String): ByteArray? =
+        readV4PullIcon(
+            appInfo = appInfo,
+            userDataPathProvider = userDataPathProvider,
+            source = source,
+        )
 
     /**
      * The single release path for a peer's pending v2 key exchange. Every
@@ -444,5 +439,55 @@ open class DefaultServerModule(
         } else {
             logger.warn { "trustSyncInfo: $appInstanceId not found in nearby devices or preRegistered" }
         }
+    }
+}
+
+internal suspend fun readV4PullFileChunk(
+    cacheManager: CacheManager,
+    requestJson: String,
+    headerChunkIndex: Int,
+): ByteArray? {
+    val jsonUtils = getJsonUtils()
+    val fileUtils = getFileUtils()
+    val req =
+        runCatching { jsonUtils.JSON.decodeFromString<PullFileRequest>(requestJson) }.getOrNull() ?: return null
+    val filesIndex = cacheManager.getFilesIndex(req.id) ?: return null
+    val idx = req.chunkIndex.takeIf { it >= 0 } ?: headerChunkIndex
+    val chunk = filesIndex.getChunk(idx) ?: return null
+    return coroutineScope {
+        val channel = ByteChannel(autoFlush = true)
+        val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+        try {
+            fileUtils.readFilesChunk(chunk, channel)
+            channel.close()
+        } catch (e: Throwable) {
+            channel.close(e)
+            throw e
+        }
+        reader.await()
+    }
+}
+
+internal suspend fun readV4PullIcon(
+    appInfo: AppInfo,
+    userDataPathProvider: UserDataPathProvider,
+    source: String,
+): ByteArray? {
+    val fileUtils = getFileUtils()
+    val iconPath =
+        runCatching { userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source) }.getOrNull()
+            ?: return null
+    if (!fileUtils.existFile(iconPath)) return null
+    return coroutineScope {
+        val channel = ByteChannel(autoFlush = true)
+        val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+        try {
+            fileUtils.readFile(iconPath, channel)
+            channel.close()
+        } catch (e: Throwable) {
+            channel.close(e)
+            throw e
+        }
+        reader.await()
     }
 }

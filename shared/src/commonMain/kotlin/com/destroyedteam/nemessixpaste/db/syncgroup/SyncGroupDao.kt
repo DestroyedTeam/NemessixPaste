@@ -23,6 +23,8 @@ interface SyncGroupDao {
 
     suspend fun deleteAllSyncGroups()
 
+    suspend fun clearAllGroupStateAtomically() {}
+
     suspend fun deleteSyncGroupById(groupId: String)
 
     // Atomic single-group invariant transitions
@@ -135,6 +137,8 @@ interface SyncGroupDao {
     suspend fun clearAllQuarantines()
 
     // OriginWatermark
+    suspend fun getAllWatermarksByGroupId(groupId: String): List<OriginWatermarkRecord> = emptyList()
+
     suspend fun getWatermark(
         groupId: String,
         originDeviceId: String,
@@ -175,6 +179,13 @@ interface SyncGroupDao {
     ): PasteEventIndexRecord?
 
     suspend fun getPasteEventByPasteDataId(pasteDataId: Long): PasteEventIndexRecord?
+
+    suspend fun getPasteEventsForOriginAboveSeq(
+        groupId: String,
+        originDeviceId: String,
+        afterSeq: Long,
+        limit: Long = 50L,
+    ): List<PasteEventIndexRecord> = emptyList()
 
     suspend fun getRecentPasteEventsByGroupId(
         groupId: String,

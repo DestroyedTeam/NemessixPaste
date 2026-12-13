@@ -369,6 +369,35 @@ fun ManagementDevicePane(
                 .orEmpty()
                 .filter { peer -> !peer.migratedToV4 && peer.appInstanceId !in coveredLegacyIds }
         }
+    val filteredNearby =
+        remember(nearby, syncGroupStatus) {
+            val pairedV4Ids =
+                buildSet {
+                    syncGroupStatus?.localDeviceId?.let(::add)
+                    for (member in syncGroupStatus?.members.orEmpty()) {
+                        if (member.state == GroupMemberRecord.STATE_REVOKED) continue
+                        add(member.deviceId)
+                        member.legacyAppInstanceId?.takeIf(String::isNotBlank)?.let(::add)
+                    }
+                }
+            val activeEndpoints =
+                syncGroupStatus
+                    ?.activeChannels
+                    ?.values
+                    ?.map { it.endpoint.lowercase() }
+                    ?.toSet()
+                    .orEmpty()
+            nearby.filterNot { info ->
+                val endpoint = info.endpointInfo
+                info.appInfo.appInstanceId in pairedV4Ids ||
+                    endpoint.deviceId in pairedV4Ids ||
+                    endpoint.hostInfoList.any { host ->
+                        val address = host.hostAddress.removeSurrounding("[", "]")
+                        val ip = if (address.contains(':')) "[$address]" else address
+                        "$ip:${endpoint.port}".lowercase() in activeEndpoints
+                    }
+            }
+        }
     val totalSyncedDevices =
         groups.online.size + groups.offline.size + extraV4Members.size + extraLegacyPeers.size
     val hasAnyPairedDevices = totalSyncedDevices > 0
@@ -686,7 +715,7 @@ fun ManagementDevicePane(
                 }
             }
 
-            if (nearby.isNotEmpty()) {
+            if (filteredNearby.isNotEmpty()) {
                 item("nearby-heading") {
                     Spacer(Modifier.height(AppUISize.medium))
                     Text(
@@ -698,7 +727,7 @@ fun ManagementDevicePane(
                     )
                 }
 
-                items(nearby, key = { "nearby-${it.appInfo.appInstanceId}" }) { device ->
+                items(filteredNearby, key = { "nearby-${it.appInfo.appInstanceId}" }) { device ->
                     NearbyDeviceInlineRow(
                         device = device,
                         connecting = connectingNearbyId == device.appInfo.appInstanceId,

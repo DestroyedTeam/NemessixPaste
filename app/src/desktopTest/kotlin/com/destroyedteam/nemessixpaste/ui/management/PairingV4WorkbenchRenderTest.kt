@@ -30,6 +30,7 @@ import com.destroyedteam.nemessixpaste.app.WindowInfo
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
+import com.destroyedteam.nemessixpaste.db.sync.HostInfo
 import com.destroyedteam.nemessixpaste.db.sync.SyncRuntimeInfo
 import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
 import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupRecord
@@ -666,6 +667,68 @@ class PairingV4WorkbenchRenderTest {
                 }
             } finally {
                 edt { netScene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun managementDevicePaneFiltersPairedV4MembersFromNearbyList() {
+        Fixture(bindSyncGroup = true).use { fixture ->
+            fixture.syncGroupService.status.value =
+                fixture.syncGroupService.status.value?.let { current ->
+                    current.copy(
+                        members =
+                            current.members.map { member ->
+                                if (member.deviceId == "npd_office_03") {
+                                    member.copy(legacyAppInstanceId = "paired-legacy-app-01")
+                                } else {
+                                    member
+                                }
+                            },
+                    )
+                }
+            fixture.nearbyDevices.value =
+                listOf(
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "paired-legacy-app-01",
+                        deviceId = "dev-paired-legacy-01",
+                        deviceName = "Office Linux",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "192.168.1.33")),
+                        port = 13129,
+                    ),
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "paired-endpoint-app-02",
+                        deviceId = "dev-paired-endpoint-02",
+                        deviceName = "Render Workstation",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "192.168.1.20")),
+                        port = 13129,
+                    ),
+                    SyncTestFixtures.createSyncInfo(
+                        appInstanceId = "nearby-unpaired-01",
+                        deviceId = "dev-nearby-unpaired-01",
+                        deviceName = "Unpaired Studio Linux",
+                        hostInfoList = listOf(HostInfo(networkPrefixLength = 24, hostAddress = "192.168.1.99")),
+                        port = 13129,
+                    ),
+                )
+
+            val scene =
+                fixture.scene(
+                    pairing = false,
+                    width = 960,
+                    height = 2400,
+                    dark = false,
+                    reducedMotion = true,
+                )
+            try {
+                await(scene) { findNode(scene, "management.nearby.connect.nearby-unpaired-01") != null }
+                edt {
+                    assertNull(findNode(scene, "management.nearby.connect.paired-legacy-app-01"))
+                    assertNull(findNode(scene, "management.nearby.connect.paired-endpoint-app-02"))
+                    assertNotNull(findNode(scene, "management.nearby.connect.nearby-unpaired-01"))
+                }
+            } finally {
+                edt { scene.close() }
             }
         }
     }

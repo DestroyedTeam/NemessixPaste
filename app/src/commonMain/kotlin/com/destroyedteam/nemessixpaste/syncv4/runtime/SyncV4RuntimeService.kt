@@ -1,11 +1,16 @@
 package com.destroyedteam.nemessixpaste.syncv4.runtime
 
+import com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord
 import com.destroyedteam.nemessixpaste.net.NetworkStateMonitor
 import com.destroyedteam.nemessixpaste.net.routing.SyncV4PasteReceiveOutcome
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ClientConnector
 import com.destroyedteam.nemessixpaste.net.ws.WsV4EndpointAnnouncePayload
+import com.destroyedteam.nemessixpaste.net.ws.WsV4FileChunkReqPayload
 import com.destroyedteam.nemessixpaste.net.ws.WsV4FrameType
+import com.destroyedteam.nemessixpaste.net.ws.WsV4IconReqPayload
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PasteCatchupReqPayload
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.net.ws.WsV4RosterDigestPayload
 import com.destroyedteam.nemessixpaste.net.ws.WsV4RosterEventsPayload
 import com.destroyedteam.nemessixpaste.net.ws.sendEncryptedWsV4Frame
@@ -21,11 +26,14 @@ import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionLookup
 import com.destroyedteam.nemessixpaste.syncv4.l1.L1SessionRegistry
 import com.destroyedteam.nemessixpaste.syncv4.l1.SyncV4HttpClient
 import com.destroyedteam.nemessixpaste.syncv4.model.SyncEventEnvelope
+import com.destroyedteam.nemessixpaste.syncv4.model.UuidV7
 import com.destroyedteam.nemessixpaste.syncv4.routing.LocalRouteTier
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerCandidateEndpoint
 import com.destroyedteam.nemessixpaste.syncv4.routing.PeerChannelArbiterService
 import com.destroyedteam.nemessixpaste.utils.DateUtils
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -65,16 +73,31 @@ class SyncV4RuntimeService(
         { _, _ -> SyncV4PasteReceiveOutcome() },
     private val gossipIntervalMs: Long = 30_000L,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    private val pendingPullRequests: WsV4PendingPullRequests? = null,
+    private val onBuildCatchupRequest: (suspend () -> WsV4PasteCatchupReqPayload?)? = null,
+    private val onBuildCatchupEnvelopes: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> List<SyncEventEnvelope>
+    )? = null,
+    private val onEnvelopeAcceptedForRelay: (
+        suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
+    )? = null,
+    private val onPullFile: (suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray?)? =
+        null,
+    private val onPullIcon: (suspend (peerDeviceId: String, source: String) -> ByteArray?)? = null,
+    private val onLocalIdentityReady: (() -> Unit)? = null,
 ) {
+    private val logger = KotlinLogging.logger {}
     private val json =
         Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
         }
     private val sessionMutex = Mutex()
+    private val revocationMutex = Mutex()
     private val peerConnectMutexGuard = Mutex()
     private val peerConnectMutexes = HashMap<String, Mutex>()
     private val managedSessions = mutableMapOf<String, Job>()
+    private var lastRevocationRotationAtMs: Long = 0L
     private var scope: CoroutineScope? = null
 
     fun start() {
@@ -84,6 +107,22 @@ class SyncV4RuntimeService(
         networkStateMonitor?.start()
         runtimeScope.launch {
             syncGroupService.ensureInitialized()
+            runCatching { onLocalIdentityReady?.invoke() }
+            runCatching { channelArbiter.loadPersistedEndpoints() }
+            val local = runCatching { localDeviceId() }.getOrNull()
+            val activeMembers =
+                runCatching { syncGroupService.getActiveMembers() }
+                    .getOrDefault(emptyList())
+                    .filter { member ->
+                        member.state == GroupMemberRecord.STATE_ACTIVE &&
+                            member.deviceId != local
+                    }
+            activeMembers.forEach { member ->
+                launch {
+                    runCatching { ensurePeerConnected(member.deviceId) }
+                    runCatching { syncRosterWithPeer(member.deviceId) }
+                }
+            }
         }
         mdnsBeaconRegistry?.let { provider ->
             runtimeScope.launch { provider.discoveredEndpoints.collect { handleDiscovery(it) } }
@@ -291,6 +330,159 @@ class SyncV4RuntimeService(
         return sendOverHttp(replacement.endpoint to replacement.channelGeneration)
     }
 
+    suspend fun handleLocalDeviceRevoked(
+        peerDeviceId: String,
+        reason: String = "REVOKED",
+    ) {
+        revocationMutex.withLock {
+            val now = nowMs()
+            if (lastRevocationRotationAtMs > 0L && now - lastRevocationRotationAtMs < REVOCATION_DEBOUNCE_MS) {
+                return
+            }
+            val localId = runCatching { localDeviceId() }.getOrNull() ?: return
+            if (peerDeviceId == localId) return
+            val activeMembers = runCatching { syncGroupService.getActiveMembers() }.getOrDefault(emptyList())
+            if (activeMembers.size <= 1) return
+            if (activeMembers.none { it.deviceId == peerDeviceId }) return
+            lastRevocationRotationAtMs = now
+            syncGroupService
+                .resetMembershipAndRotateIdentity(reason)
+                .onFailure { err ->
+                    lastRevocationRotationAtMs = 0L
+                    logger.warn(err) {
+                        "Failed resetting membership after revocation by $peerDeviceId ($reason)"
+                    }
+                }
+        }
+    }
+
+    suspend fun handleLocalIdentityRotated(
+        oldDeviceId: String,
+        newDeviceId: String,
+    ) {
+        logger.info {
+            "SyncGroup v4 local identity rotated ($oldDeviceId -> $newDeviceId); resetting live sessions and channels"
+        }
+        sessionMutex.withLock {
+            managedSessions.values.forEach { it.cancel() }
+            managedSessions.clear()
+        }
+        runCatching { activeConnections.closeAll("Local identity rotated") }
+        runCatching { sessionRegistry.closeAll() }
+        runCatching { channelArbiter.clearAllState() }
+        runCatching { onLocalIdentityReady?.invoke() }
+    }
+
+    suspend fun pullFileChunkOverWs(
+        peerDeviceId: String,
+        chunkIndex: Int,
+        requestJson: String,
+    ): Result<ByteArray?> {
+        val pending =
+            pendingPullRequests
+                ?: return Result.failure(IllegalStateException("WS v4 pending pull requests unavailable"))
+        val liveConn =
+            activeConnections.getPrimaryConnection(peerDeviceId)
+                ?: return Result.failure(IllegalStateException("No live WS v4 connection for peer $peerDeviceId"))
+        val liveSession =
+            activeSessionForConnection(liveConn)
+                ?: return Result.failure(IllegalStateException("No active L1 session for peer $peerDeviceId"))
+        val requestId = UuidV7.generate(nowMs())
+        val deferred =
+            pending.register(
+                requestId = requestId,
+                peerDeviceId = peerDeviceId,
+                maxBytes = MAX_WS_FILE_CHUNK_BYTES,
+            )
+        return try {
+            val sendResult =
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = liveConn,
+                    sessionHandle = liveSession.handle,
+                    frameType = WsV4FrameType.FILE_CHUNK_REQ,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4FileChunkReqPayload(
+                                    requestId = requestId,
+                                    chunkIndex = chunkIndex,
+                                    pullRequestJson = requestJson,
+                                ),
+                            ).encodeToByteArray(),
+                )
+            if (sendResult.isFailure) {
+                return Result.failure(
+                    sendResult.exceptionOrNull() ?: IllegalStateException("Failed sending WS v4 FILE_CHUNK_REQ"),
+                )
+            }
+            withTimeoutOrNull(WS_PULL_TIMEOUT_MS.milliseconds) {
+                Result.success(deferred.await())
+            } ?: Result.failure(IllegalStateException("Timed out waiting for WS v4 file chunk from $peerDeviceId"))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        } finally {
+            pending.cancel(requestId)
+        }
+    }
+
+    suspend fun pullIconOverWs(
+        peerDeviceId: String,
+        source: String,
+    ): Result<ByteArray?> {
+        val pending =
+            pendingPullRequests
+                ?: return Result.failure(IllegalStateException("WS v4 pending pull requests unavailable"))
+        val liveConn =
+            activeConnections.getPrimaryConnection(peerDeviceId)
+                ?: return Result.failure(IllegalStateException("No live WS v4 connection for peer $peerDeviceId"))
+        val liveSession =
+            activeSessionForConnection(liveConn)
+                ?: return Result.failure(IllegalStateException("No active L1 session for peer $peerDeviceId"))
+        val requestId = UuidV7.generate(nowMs())
+        val deferred =
+            pending.register(
+                requestId = requestId,
+                peerDeviceId = peerDeviceId,
+                maxBytes = MAX_WS_ICON_BYTES,
+            )
+        return try {
+            val sendResult =
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = liveConn,
+                    sessionHandle = liveSession.handle,
+                    frameType = WsV4FrameType.ICON_REQ,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4IconReqPayload(
+                                    requestId = requestId,
+                                    source = source,
+                                ),
+                            ).encodeToByteArray(),
+                )
+            if (sendResult.isFailure) {
+                return Result.failure(
+                    sendResult.exceptionOrNull() ?: IllegalStateException("Failed sending WS v4 ICON_REQ"),
+                )
+            }
+            withTimeoutOrNull(WS_PULL_TIMEOUT_MS.milliseconds) {
+                Result.success(deferred.await())
+            } ?: Result.failure(IllegalStateException("Timed out waiting for WS v4 icon from $peerDeviceId"))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        } finally {
+            pending.cancel(requestId)
+        }
+    }
+
     suspend fun resolveActivePeerChannel(peerDeviceId: String): Pair<String, Long>? {
         channelArbiter.activeChannels.value[peerDeviceId]?.let { return it.endpoint to it.channelGeneration }
         return peerConnectMutex(peerDeviceId).withLock {
@@ -355,24 +547,47 @@ class SyncV4RuntimeService(
             if (managedSessions[key]?.isActive == true) return
             val job =
                 runtimeScope.launch {
+                    var revokedDetected = false
+                    var sessionResult: Result<Unit> = Result.success(Unit)
                     try {
-                        wsConnector.runManagedSession(
-                            endpoint = endpoint,
-                            channelGeneration = generation,
-                            activeConnections = activeConnections,
-                            dedupGate = dedupGate,
-                            channelArbiter = channelArbiter,
-                            gossipEndpointProvider = gossipEndpointProvider,
-                            localEndpointsProvider = localEndpointsProvider,
-                            onReceivePasteEnvelope = onReceivePasteEnvelope,
-                            onPeerEndpointsDiscovered = { deviceId, endpoints ->
-                                endpoints.forEach { upsertCandidate(deviceId, it, EndpointDiscoverySource.GOSSIP) }
-                            },
-                            onHandshakeComplete = { entry -> ready?.complete(entry) },
-                        )
+                        sessionResult =
+                            wsConnector.runManagedSession(
+                                endpoint = endpoint,
+                                channelGeneration = generation,
+                                activeConnections = activeConnections,
+                                dedupGate = dedupGate,
+                                channelArbiter = channelArbiter,
+                                gossipEndpointProvider = gossipEndpointProvider,
+                                localEndpointsProvider = localEndpointsProvider,
+                                onReceivePasteEnvelope = onReceivePasteEnvelope,
+                                onPeerEndpointsDiscovered = { deviceId, endpoints ->
+                                    endpoints.forEach { upsertCandidate(deviceId, it, EndpointDiscoverySource.GOSSIP) }
+                                },
+                                onHandshakeComplete = { entry -> ready?.complete(entry) },
+                                pendingPullRequests = pendingPullRequests,
+                                onBuildCatchupRequest = onBuildCatchupRequest,
+                                onBuildCatchupEnvelopes = onBuildCatchupEnvelopes,
+                                onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
+                                onPullFile = onPullFile,
+                                onPullIcon = onPullIcon,
+                                onLocalDeviceRevoked = { peerId, reason ->
+                                    revokedDetected = true
+                                    handleLocalDeviceRevoked(peerId, reason)
+                                },
+                            )
                     } finally {
                         ready?.completeExceptionally(IllegalStateException("WS v4 session ended before handshake"))
                         sessionMutex.withLock { managedSessions.remove(key) }
+                    }
+                    if (activeConnections.getPrimaryConnection(peerDeviceId) == null) {
+                        pendingPullRequests?.failPeer(peerDeviceId, "WS v4 session closed")
+                    }
+                    if (sessionResult.isFailure &&
+                        !revokedDetected &&
+                        currentCoroutineContext().isActive &&
+                        channelArbiter.activeChannels.value[peerDeviceId]?.channelGeneration == generation
+                    ) {
+                        runCatching { channelArbiter.handlePrimaryFailure(peerDeviceId) }
                     }
                 }
             managedSessions[key] = job
@@ -409,7 +624,7 @@ class SyncV4RuntimeService(
         (sessionRegistry.lookupForRequest(conn.sessionIdB64) as? L1SessionLookup.Active)?.entry
 
     private fun buildKnownMemberEndpointsSnapshot(
-        activeMembers: List<com.destroyedteam.nemessixpaste.db.syncgroup.GroupMemberRecord>,
+        activeMembers: List<GroupMemberRecord>,
         localDeviceId: String,
     ): Map<String, List<String>> {
         val activeIds = activeMembers.mapTo(HashSet()) { it.deviceId }
@@ -446,5 +661,12 @@ class SyncV4RuntimeService(
         } else {
             LocalRouteTier.TIER_1B
         }
+    }
+
+    companion object {
+        private const val REVOCATION_DEBOUNCE_MS: Long = 5_000L
+        private const val WS_PULL_TIMEOUT_MS: Long = 30_000L
+        private const val MAX_WS_FILE_CHUNK_BYTES: Int = 2 * 1024 * 1024
+        private const val MAX_WS_ICON_BYTES: Int = 2 * 1024 * 1024
     }
 }

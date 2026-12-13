@@ -20,6 +20,7 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.http.content.*
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -190,6 +191,7 @@ class SyncV4HttpClient(
     private val sessionRegistry: L1SessionRegistry,
     httpClient: HttpClient? = null,
     private val nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    var onLocalDeviceRevoked: (suspend (peerDeviceId: String, reason: String) -> Unit)? = null,
 ) : ChannelTransport {
     private val logger = KotlinLogging.logger {}
     private val codecs = getCodecsUtils()
@@ -323,12 +325,23 @@ class SyncV4HttpClient(
                 if (!step2Http.status.isSuccess()) {
                     val rawErrBody = runCatching { readBoundedErrorBody(step2Http) }.getOrDefault("")
                     val errResp = runCatching { json.decodeFromString<L1HandshakeResponse>(rawErrBody) }.getOrNull()
+                    val errorCode = errResp?.errorCode ?: "L1_HANDSHAKE_STEP2_FAILED"
                     val safeMsg =
                         errResp?.message?.let(::sanitizeUntrustedPeerErrorBody)
                             ?: "L1 handshake step 2 failed (${step2Http.status.value})"
+                    if (step2Http.status.value == 401 &&
+                        (
+                            errorCode == "L1_IDENTITY_MISMATCH" ||
+                                "L1_IDENTITY_MISMATCH" in safeMsg ||
+                                "Peer is no longer an active member" in safeMsg
+                        )
+                    ) {
+                        runCatching { onLocalDeviceRevoked?.invoke(peerDeviceId, errorCode) }
+                            .onFailure { err -> if (err is CancellationException) throw err }
+                    }
                     throw L1HttpTransportException(
                         statusCode = step2Http.status.value,
-                        errorCode = errResp?.errorCode ?: "L1_HANDSHAKE_STEP2_FAILED",
+                        errorCode = errorCode,
                         message = safeMsg,
                     )
                 }
@@ -449,11 +462,15 @@ class SyncV4HttpClient(
                     (respErrorCode == "L1_SESSION_UNKNOWN" || respErrorCode == "L1_REKEY_REQUIRED") &&
                     attempt == 1
                 ) {
-                    runCatching { response.bodyAsChannel().cancel(null) }
+                    val retryErrText = runCatching { readBoundedErrorBody(response) }.getOrDefault("")
                     logger.debug {
                         "L1 session rejected ($respErrorCode) by $peerDeviceId; performing automatic re-handshake"
                     }
-                    sessionRegistry.removeSession(sentSessionIdB64)
+                    if ("Peer is no longer an active member" in retryErrText) {
+                        sessionRegistry.evictPeer(peerDeviceId)
+                    } else {
+                        sessionRegistry.removeSession(sentSessionIdB64)
+                    }
                     continue
                 }
 
@@ -461,6 +478,18 @@ class SyncV4HttpClient(
                     val errCode = respErrorCode ?: "L1_UNAUTHENTICATED_RESPONSE"
                     val rawErrText = runCatching { readBoundedErrorBody(response) }.getOrDefault("")
                     val safeErrText = sanitizeUntrustedPeerErrorBody(rawErrText)
+                    if (response.status.value == 401 &&
+                        (
+                            errCode == "L1_IDENTITY_MISMATCH" ||
+                                "L1_IDENTITY_MISMATCH" in safeErrText ||
+                                "Peer is no longer an active member" in safeErrText
+                        )
+                    ) {
+                        sessionRegistry.evictPeer(peerDeviceId)
+                        val detail = if (safeErrText.isNotBlank()) "$errCode: $safeErrText" else errCode
+                        runCatching { onLocalDeviceRevoked?.invoke(peerDeviceId, detail) }
+                            .onFailure { err -> if (err is CancellationException) throw err }
+                    }
                     throw L1HttpTransportException(
                         statusCode = response.status.value,
                         errorCode = errCode,

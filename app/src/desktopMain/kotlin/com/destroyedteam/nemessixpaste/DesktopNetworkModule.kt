@@ -47,6 +47,8 @@ import com.destroyedteam.nemessixpaste.net.clientapi.PushClientApi
 import com.destroyedteam.nemessixpaste.net.clientapi.SyncClientApi
 import com.destroyedteam.nemessixpaste.net.exception.DesktopExceptionHandler
 import com.destroyedteam.nemessixpaste.net.exception.ExceptionHandler
+import com.destroyedteam.nemessixpaste.net.readV4PullFileChunk
+import com.destroyedteam.nemessixpaste.net.readV4PullIcon
 import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
 import com.destroyedteam.nemessixpaste.net.ws.WS_MAX_PAYLOAD_SIZE
 import com.destroyedteam.nemessixpaste.net.ws.WsClientConnector
@@ -55,6 +57,7 @@ import com.destroyedteam.nemessixpaste.net.ws.WsPendingRequests
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ClientConnector
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.pairing.v3.LibCryptoResolution
 import com.destroyedteam.nemessixpaste.pairing.v3.OpenSslPakeEcOps
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingAcceptanceWindow
@@ -68,7 +71,9 @@ import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
 import com.destroyedteam.nemessixpaste.pairing.v3.PakeProvider
 import com.destroyedteam.nemessixpaste.pairing.v3.Spake2PakeProvider
 import com.destroyedteam.nemessixpaste.pairing.v3.UnavailablePakeProvider
+import com.destroyedteam.nemessixpaste.paste.CacheManager
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
+import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.sync.FilePushService
 import com.destroyedteam.nemessixpaste.sync.GeneralNearbyDeviceManager
@@ -298,6 +303,7 @@ fun desktopNetworkModule(
                 onPairingMergeExchange = { sourceIp, request ->
                     get<SyncV4PeerOrchestrator>().handleIncomingPairingMergeExchange(sourceIp, request)
                 },
+                wsV4PendingPullRequests = get(),
             )
         }
         single<SyncApi> { SyncApi }
@@ -386,6 +392,7 @@ fun desktopNetworkModule(
         single<DiscoveryProvider> { get<MdnsPairingV4BeaconRegistry>() }
         single<GossipEndpointProvider> { GossipEndpointProvider() }
         single<WsV4ActiveConnections> { WsV4ActiveConnections() }
+        single<WsV4PendingPullRequests> { WsV4PendingPullRequests() }
         single<L1SessionRegistry> {
             val activeConnections = get<WsV4ActiveConnections>()
             L1SessionRegistry(
@@ -426,7 +433,11 @@ fun desktopNetworkModule(
                 onRequestLegacyUpgrade = { legacyPeer ->
                     get<SyncV4PeerOrchestrator>().initiateRemoteLegacyUpgrade(legacyPeer)
                 },
-            )
+            ).apply {
+                onLocalIdentityRotated = { oldDeviceId, newDeviceId ->
+                    get<SyncV4RuntimeService>().handleLocalIdentityRotated(oldDeviceId, newDeviceId)
+                }
+            }
         }
         single<SyncEventDedupGate> {
             val crypto = get<SyncV4CryptoGateway>()
@@ -460,7 +471,11 @@ fun desktopNetworkModule(
                 crypto = get(),
                 syncGroupService = get(),
                 sessionRegistry = get(),
-            )
+            ).apply {
+                onLocalDeviceRevoked = { peerDeviceId, reason ->
+                    get<SyncV4RuntimeService>().handleLocalDeviceRevoked(peerDeviceId, reason)
+                }
+            }
         }
         single<ChannelTransport> { get<SyncV4HttpClient>() }
         single<PeerChannelArbiterService> {
@@ -485,6 +500,7 @@ fun desktopNetworkModule(
                 localDeviceIdProvider = {
                     syncGroupService.status.value?.localDeviceId ?: appInfo.appInstanceId
                 },
+                syncGroupDao = get(),
             )
         }
         single<WsV4ClientConnector> {
@@ -522,11 +538,20 @@ fun desktopNetworkModule(
                 sendEnvelopeFn = { peerDeviceId, envelope ->
                     get<SyncV4RuntimeService>().sendPasteEnvelopeToPeer(peerDeviceId, envelope)
                 },
+                pullFileChunkViaWsFn = { peerDeviceId, chunkIndex, requestJson ->
+                    get<SyncV4RuntimeService>().pullFileChunkOverWs(peerDeviceId, chunkIndex, requestJson)
+                },
+                pullIconViaWsFn = { peerDeviceId, source ->
+                    get<SyncV4RuntimeService>().pullIconOverWs(peerDeviceId, source)
+                },
             )
         }
         single<SyncV4RuntimeService> {
+            val appInfo = get<AppInfo>()
+            val cacheManager = get<CacheManager>()
             val networkInterfaceService = get<NetworkInterfaceService>()
             val readWritePort = get<ReadWriteConfig<Int>>(named("readWritePort"))
+            val userDataPathProvider = get<UserDataPathProvider>()
             SyncV4RuntimeService(
                 crypto = get(),
                 syncGroupService = get(),
@@ -551,6 +576,25 @@ fun desktopNetworkModule(
                 },
                 onReceivePasteEnvelope = { peerDeviceId, envelope ->
                     get<SyncV4PastePipeline>().receiveAndPersistV4Envelope(peerDeviceId, envelope)
+                },
+                pendingPullRequests = get(),
+                onBuildCatchupRequest = {
+                    get<SyncV4PastePipeline>().buildCatchupRequestPayload()
+                },
+                onBuildCatchupEnvelopes = { peerDeviceId, request ->
+                    get<SyncV4PastePipeline>().buildCatchupEnvelopesForPeer(peerDeviceId, request)
+                },
+                onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
+                    get<SyncV4PastePipeline>().relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
+                },
+                onPullFile = { _, requestJson, chunkIndex ->
+                    readV4PullFileChunk(cacheManager, requestJson, chunkIndex)
+                },
+                onPullIcon = { _, source ->
+                    readV4PullIcon(appInfo, userDataPathProvider, source)
+                },
+                onLocalIdentityReady = {
+                    getOrNull<PasteBonjourService>()?.refreshV4IdentityTxt()
                 },
             )
         }

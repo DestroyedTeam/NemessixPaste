@@ -110,6 +110,10 @@ class DesktopPasteBonjourService(
         actionChannel.trySend(latestInterfaces)
     }
 
+    override fun refreshV4IdentityTxt() {
+        actionChannel.trySend(latestInterfaces)
+    }
+
     /**
      * RFC-004 §3.2.1 incremental JmDNS lifecycle:
      * NEVER calls full `closeServices()` when a single NIC flaps. Computes exact diff by
@@ -210,10 +214,15 @@ class DesktopPasteBonjourService(
     private fun buildTxtRecordDict(syncInfo: SyncInfo): Map<String, String> {
         val base = TxtRecordUtils.encodeToTxtRecordDict(syncInfo).toMutableMap()
         val beacon = activePairingV4Beacon
+        val v4Id =
+            beacon?.deviceId?.takeIf { it.isNotBlank() }
+                ?: localV4DeviceIdProvider()?.takeIf { it.isNotBlank() }
+        if (v4Id != null) {
+            base[TXT_PAIRING_V4_ID] = v4Id
+        }
         if (beacon != null) {
             base[TXT_PAIRING_V4_TAG] = beacon.p4Tag
             base[TXT_PAIRING_V4_DEV] = beacon.deviceName.take(48)
-            base[TXT_PAIRING_V4_ID] = beacon.deviceId
             base[TXT_PAIRING_V4_FP] = beacon.signPubFingerprint
         }
         return base
@@ -459,7 +468,9 @@ class DesktopServiceListener(
                     )
                 } else {
                     pairingV4BeaconRegistry?.clearBeaconByDeviceId(v4Id)
-                    pairingV4BeaconRegistry?.emitPeerEndpoint(v4Id, endpoint, removed = false)
+                    if (v4Id != localV4DeviceIdProvider()) {
+                        pairingV4BeaconRegistry?.emitPeerEndpoint(v4Id, endpoint, removed = false)
+                    }
                 }
             }
         }.onFailure { e ->
