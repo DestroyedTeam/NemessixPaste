@@ -192,6 +192,15 @@ abstract class DesktopAppWindowManager(
         }
     }
 
+    @Volatile
+    private var targetBubbleBounds: RealizedWindowBounds? = null
+
+    fun updateTargetBubbleBounds(bounds: RealizedWindowBounds?) {
+        targetBubbleBounds = bounds
+    }
+
+    fun getCurrentTargetBubbleBounds(): RealizedWindowBounds? = targetBubbleBounds
+
     var searchComposeWindow: ComposeWindow? = null
         set(value) {
             if (field != value) {
@@ -271,6 +280,7 @@ abstract class DesktopAppWindowManager(
     }
 
     fun hideBubbleWindow() {
+        targetBubbleBounds = null
         _bubbleWindowInfo.value = BubbleWindowInfo(show = false, requestFocus = false)
     }
 

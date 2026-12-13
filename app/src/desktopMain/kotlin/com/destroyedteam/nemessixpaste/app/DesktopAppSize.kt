@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.small3X
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.utils.GlobalCoroutineScope.ioCoroutineDispatcher
+import com.destroyedteam.nemessixpaste.utils.resolveNativeOffsetScale
 import com.github.kwhat.jnativehook.mouse.NativeMouseEvent
 import com.github.kwhat.jnativehook.mouse.NativeMouseListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +31,6 @@ import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.Toolkit
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.destroyedteam.nemessixpaste.utils.contains as containsNativePoint
 
@@ -48,81 +48,36 @@ internal fun usableScreenBounds(
         (screenBounds.height - insets.top - insets.bottom).coerceAtLeast(1),
     )
 
-internal fun normalizeScreenBoundsForScale(
-    screenBounds: Rectangle,
-    displayModeWidth: Int,
-    displayModeHeight: Int,
-    scaleX: Double,
-    scaleY: Double,
-): Rectangle {
-    val safeScaleX = if (scaleX.isFinite() && scaleX > 0.0) scaleX else 1.0
-    val safeScaleY = if (scaleY.isFinite() && scaleY > 0.0) scaleY else 1.0
-
-    // Standard AWT already divides configuration.bounds by defaultTransform scale
-    // (bounds.width * scaleX ~= displayModeWidth). Only divide when a Linux/XWayland
-    // runtime reports raw physical bounds alongside a >1.0 transform scale.
-    val xAlreadyScaled =
-        displayModeWidth > 0 &&
-            safeScaleX > 1.05 &&
-            abs(screenBounds.width * safeScaleX - displayModeWidth) <= abs(screenBounds.width - displayModeWidth)
-    val yAlreadyScaled =
-        displayModeHeight > 0 &&
-            safeScaleY > 1.05 &&
-            abs(screenBounds.height * safeScaleY - displayModeHeight) <= abs(screenBounds.height - displayModeHeight)
-
-    val needsDivideX =
-        safeScaleX > 1.05 &&
-            !xAlreadyScaled &&
-            displayModeWidth > 0 &&
-            screenBounds.width >= displayModeWidth
-    val needsDivideY =
-        safeScaleY > 1.05 &&
-            !yAlreadyScaled &&
-            displayModeHeight > 0 &&
-            screenBounds.height >= displayModeHeight
-
-    val logicalX = if (needsDivideX) (screenBounds.x / safeScaleX).roundToInt() else screenBounds.x
-    val logicalY = if (needsDivideY) (screenBounds.y / safeScaleY).roundToInt() else screenBounds.y
-    val logicalW = if (needsDivideX) (screenBounds.width / safeScaleX).roundToInt() else screenBounds.width
-    val logicalH = if (needsDivideY) (screenBounds.height / safeScaleY).roundToInt() else screenBounds.height
-    return Rectangle(logicalX, logicalY, logicalW.coerceAtLeast(1), logicalH.coerceAtLeast(1))
-}
-
 internal fun effectiveScreenInsets(
     rawInsets: Insets,
-    rawScreenBounds: Rectangle,
-    logicalScreenBounds: Rectangle,
-    scaleX: Double = 1.0,
+    screenBounds: Rectangle,
     scaleY: Double = 1.0,
     isLinux: Boolean = false,
     isWayland: Boolean = false,
 ): Insets {
-    val safeScaleX = if (scaleX.isFinite() && scaleX > 0.0) scaleX else 1.0
     val safeScaleY = if (scaleY.isFinite() && scaleY > 0.0) scaleY else 1.0
-    val dividedX = safeScaleX > 1.05 && rawScreenBounds.width > logicalScreenBounds.width
-    val dividedY = safeScaleY > 1.05 && rawScreenBounds.height > logicalScreenBounds.height
 
-    var top = (if (dividedY) (rawInsets.top / safeScaleY).roundToInt() else rawInsets.top).coerceAtLeast(0)
-    var bottom = (if (dividedY) (rawInsets.bottom / safeScaleY).roundToInt() else rawInsets.bottom).coerceAtLeast(0)
-    var left = (if (dividedX) (rawInsets.left / safeScaleX).roundToInt() else rawInsets.left).coerceAtLeast(0)
-    var right = (if (dividedX) (rawInsets.right / safeScaleX).roundToInt() else rawInsets.right).coerceAtLeast(0)
+    var top = rawInsets.top.coerceAtLeast(0)
+    var bottom = rawInsets.bottom.coerceAtLeast(0)
+    var left = rawInsets.left.coerceAtLeast(0)
+    var right = rawInsets.right.coerceAtLeast(0)
 
     // Guard against corrupted or oversized platform inset reports collapsing the workarea.
     val minRemaining = DesktopAppSize.MIN_PLAUSIBLE_USABLE_SIZE_DP
-    if (logicalScreenBounds.height > minRemaining && top + bottom > logicalScreenBounds.height - minRemaining) {
-        val maxVerticalInsets = (logicalScreenBounds.height - minRemaining).coerceAtLeast(0)
+    if (screenBounds.height > minRemaining && top + bottom > screenBounds.height - minRemaining) {
+        val maxVerticalInsets = (screenBounds.height - minRemaining).coerceAtLeast(0)
         top = minOf(top, maxVerticalInsets)
         bottom = minOf(bottom, (maxVerticalInsets - top).coerceAtLeast(0))
     }
-    if (logicalScreenBounds.width > minRemaining && left + right > logicalScreenBounds.width - minRemaining) {
-        val maxHorizontalInsets = (logicalScreenBounds.width - minRemaining).coerceAtLeast(0)
+    if (screenBounds.width > minRemaining && left + right > screenBounds.width - minRemaining) {
+        val maxHorizontalInsets = (screenBounds.width - minRemaining).coerceAtLeast(0)
         left = minOf(left, maxHorizontalInsets)
         right = minOf(right, (maxHorizontalInsets - left).coerceAtLeast(0))
     }
 
     // Under XWayland / Wayland compositors where _NET_WORKAREA is absent or all zeros,
-    // reserve a conservative top panel margin so SearchWindow and BubbleWindow stay below
-    // the GNOME top bar instead of being clipped or pushed down unexpectedly.
+    // reserve a conservative top panel margin (scaled to AWT logical user space) so
+    // SearchWindow and BubbleWindow stay below the GNOME top bar.
     if (
         isLinux &&
         isWayland &&
@@ -130,38 +85,44 @@ internal fun effectiveScreenInsets(
         bottom == 0 &&
         left == 0 &&
         right == 0 &&
-        logicalScreenBounds.height >= LINUX_WAYLAND_FALLBACK_MIN_SCREEN_HEIGHT_DP
+        screenBounds.height >= LINUX_WAYLAND_FALLBACK_MIN_SCREEN_HEIGHT_DP
     ) {
-        top = LINUX_WAYLAND_FALLBACK_TOP_INSET_DP
+        top =
+            (LINUX_WAYLAND_FALLBACK_TOP_INSET_DP / safeScaleY)
+                .roundToInt()
+                .coerceIn(16, LINUX_WAYLAND_FALLBACK_TOP_INSET_DP)
     }
 
     return Insets(top, left, bottom, right)
 }
 
+/**
+ * Resolves usable display bounds in AWT logical user space (dp).
+ *
+ * On Java 21 / JBR across macOS (`CGraphicsDevice`), Windows (`Win32GraphicsDevice`), and Linux
+ * (`X11GraphicsDevice` / `WLGraphicsDevice`), `GraphicsConfiguration.bounds` and
+ * `Toolkit.getScreenInsets` are already expressed in AWT logical coordinates — NEVER divide them
+ * by `defaultTransform.scaleX/Y` (notably on macOS Retina `getDisplayMode()` also reports logical
+ * points where `displayMode == bounds` while `scale == 2.0`).
+ */
 internal fun resolveSearchUsableBounds(
     screenBounds: Rectangle,
     rawInsets: Insets,
-    displayModeWidth: Int = screenBounds.width,
-    displayModeHeight: Int = screenBounds.height,
-    scaleX: Double = 1.0,
     scaleY: Double = 1.0,
     isLinux: Boolean = false,
     isWayland: Boolean = false,
 ): Rectangle {
     val logicalBounds =
-        normalizeScreenBoundsForScale(
-            screenBounds = screenBounds,
-            displayModeWidth = displayModeWidth,
-            displayModeHeight = displayModeHeight,
-            scaleX = scaleX,
-            scaleY = scaleY,
+        Rectangle(
+            screenBounds.x,
+            screenBounds.y,
+            screenBounds.width.coerceAtLeast(1),
+            screenBounds.height.coerceAtLeast(1),
         )
     val insets =
         effectiveScreenInsets(
             rawInsets = rawInsets,
-            rawScreenBounds = screenBounds,
-            logicalScreenBounds = logicalBounds,
-            scaleX = scaleX,
+            screenBounds = logicalBounds,
             scaleY = scaleY,
             isLinux = isLinux,
             isWayland = isWayland,
@@ -471,12 +432,34 @@ class DesktopAppSize(
             scDevices.firstOrNull { device -> device.defaultConfiguration.bounds.contains(pointer) }?.let { return it }
         }
 
-        val bounds = ge.defaultScreenDevice.defaultConfiguration.bounds
+        val defaultDevice = ge.defaultScreenDevice
+        val defaultConfig = defaultDevice.defaultConfiguration
+        val bounds = defaultConfig.bounds
+        val defaultTransform = runCatching { defaultConfig.defaultTransform }.getOrNull()
+        val defaultMode = runCatching { defaultDevice.displayMode }.getOrNull()
+        val defaultOffsetScaleX =
+            resolveNativeOffsetScale(
+                boundsSpan = bounds.width,
+                displayModeSpan = defaultMode?.width ?: bounds.width,
+                scale = defaultTransform?.scaleX ?: 1.0,
+            )
+        val defaultOffsetScaleY =
+            resolveNativeOffsetScale(
+                boundsSpan = bounds.height,
+                displayModeSpan = defaultMode?.height ?: bounds.height,
+                scale = defaultTransform?.scaleY ?: 1.0,
+            )
         return point?.let { nativePoint ->
             scDevices.firstOrNull { device ->
-                device.containsNativePoint(nativePoint, bounds.x, bounds.y)
+                device.containsNativePoint(
+                    point = nativePoint,
+                    defaultX = bounds.x,
+                    defaultY = bounds.y,
+                    defaultOffsetScaleX = defaultOffsetScaleX,
+                    defaultOffsetScaleY = defaultOffsetScaleY,
+                )
             }
-        } ?: ge.defaultScreenDevice
+        } ?: defaultDevice
     }
 
     override fun getMainWindowState(): WindowState =
@@ -524,7 +507,6 @@ class DesktopAppSize(
         val configuration = graphicsDevice.defaultConfiguration
         val screenBounds = configuration.bounds
         val transform = runCatching { configuration.defaultTransform }.getOrNull()
-        val displayMode = runCatching { graphicsDevice.displayMode }.getOrNull()
         val rawInsets =
             runCatching {
                 Toolkit.getDefaultToolkit().getScreenInsets(configuration)
@@ -534,9 +516,6 @@ class DesktopAppSize(
         return resolveSearchUsableBounds(
             screenBounds = screenBounds,
             rawInsets = rawInsets,
-            displayModeWidth = displayMode?.width ?: screenBounds.width,
-            displayModeHeight = displayMode?.height ?: screenBounds.height,
-            scaleX = transform?.scaleX ?: 1.0,
             scaleY = transform?.scaleY ?: 1.0,
             isLinux = platform.isLinux(),
             isWayland = WaylandSession.enabled,

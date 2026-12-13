@@ -450,6 +450,14 @@ fun BubbleWindow(windowIcon: Painter?) {
     // native window already sits at exact display coordinates on the very first visible frame.
     remember(bubbleWindowInfo.show, anchorLayout, windowSize) {
         if (bubbleWindowInfo.show) {
+            appWindowManager.updateTargetBubbleBounds(
+                RealizedWindowBounds(
+                    x = anchorLayout.bubbleX,
+                    y = anchorLayout.bubbleY,
+                    width = anchorLayout.bubbleWidth,
+                    height = anchorLayout.bubbleHeight,
+                ),
+            )
             if (windowState.size != windowSize) {
                 windowState.size = windowSize
             }
@@ -457,6 +465,8 @@ fun BubbleWindow(windowIcon: Painter?) {
             if (windowState.position != targetPosition) {
                 windowState.position = targetPosition
             }
+        } else {
+            appWindowManager.updateTargetBubbleBounds(null)
         }
     }
 

@@ -249,10 +249,11 @@ class LinuxAppWindowManager(
             if (!latest.show || !latest.requestFocus) return@withContext
             bubbleComposeWindow?.let { window ->
                 val usable = getCurrentSearchWindowInfo().monitorUsableBounds?.toRectangle()
-                if (usable != null && window.width > 0 && window.height > 0) {
+                val targetBounds = getCurrentTargetBubbleBounds()?.toRectangle()
+                if (usable != null && window.isShowing && window.width > 0 && window.height > 0) {
                     enforceWindowBoundsInUsableArea(
                         window = window,
-                        target = window.bounds,
+                        target = targetBounds ?: window.bounds,
                         usable = usable,
                         label = "BubbleWindow",
                     )

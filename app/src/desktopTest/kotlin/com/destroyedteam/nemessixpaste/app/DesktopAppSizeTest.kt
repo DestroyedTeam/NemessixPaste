@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.dp
 import com.destroyedteam.nemessixpaste.app.DesktopAppSize.Companion.clampMainWindowSize
 import com.destroyedteam.nemessixpaste.app.DesktopAppSize.Companion.clampWorkspaceWindowSize
 import com.destroyedteam.nemessixpaste.utils.containsNativePointInBounds
+import com.destroyedteam.nemessixpaste.utils.resolveNativeOffsetScale
 import java.awt.Insets
 import java.awt.Point
 import java.awt.Rectangle
@@ -108,28 +109,43 @@ class DesktopAppSizeTest {
             resolveSearchUsableBounds(
                 screenBounds = screen,
                 rawInsets = Insets(0, 0, 0, 0),
-                displayModeWidth = 1800,
-                displayModeHeight = 1093,
-                scaleX = 1.0,
                 scaleY = 1.0,
                 isLinux = true,
                 isWayland = true,
             )
         assertEquals(Rectangle(0, LINUX_WAYLAND_FALLBACK_TOP_INSET_DP, 1800, 1093 - 32), fallback)
 
-        // When GNOME already reports top=32 insets, do not double-count.
+        // At 2x Linux scale (e.g. GDK_SCALE=2), fallback top inset scales to 16dp and never halves bounds.
+        val scaledFallback =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(0, 0, 1024, 557),
+                rawInsets = Insets(0, 0, 0, 0),
+                scaleY = 2.0,
+                isLinux = true,
+                isWayland = true,
+            )
+        assertEquals(Rectangle(0, 16, 1024, 541), scaledFallback)
+
+        // When GNOME already reports top=32 (or top=16 at 2x) insets, do not double-count or re-scale.
         val gnomeReported =
             resolveSearchUsableBounds(
                 screenBounds = screen,
                 rawInsets = Insets(32, 0, 0, 0),
-                displayModeWidth = 1800,
-                displayModeHeight = 1093,
-                scaleX = 1.0,
                 scaleY = 1.0,
                 isLinux = true,
                 isWayland = true,
             )
         assertEquals(Rectangle(0, 32, 1800, 1061), gnomeReported)
+
+        val gnomeScaledReported =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(0, 0, 1024, 557),
+                rawInsets = Insets(16, 0, 0, 0),
+                scaleY = 2.0,
+                isLinux = true,
+                isWayland = true,
+            )
+        assertEquals(Rectangle(0, 16, 1024, 541), gnomeScaledReported)
 
         // Non-Wayland / non-Linux keeps zero insets untouched.
         val nonWayland =
@@ -143,34 +159,72 @@ class DesktopAppSizeTest {
     }
 
     @Test
-    fun `HiDPI normalization preserves already-scaled AWT bounds and divides unscaled XWayland physical bounds`() {
-        // Standard Retina / AWT 2x: configuration.bounds is already 1920x1080 while displayMode is 3840x2160.
-        val standardRetina =
+    fun `macOS Retina dual-screen logical bounds and negative secondary origins are never divided by scale`() {
+        // Real macOS JBR 21 Retina primary: bounds=(0,0,1800x1169), displayMode=1800x1169, scale=2.0.
+        val primaryRetina =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(0, 0, 1800, 1169),
+                rawInsets = Insets(38, 0, 0, 0),
+                scaleY = 2.0,
+                isLinux = false,
+                isWayland = false,
+            )
+        assertEquals(Rectangle(0, 38, 1800, 1131), primaryRetina)
+
+        // Real macOS JBR 21 Retina secondary: bounds=(1800,8,2048x1152), displayMode=2048x1152, scale=2.0.
+        val secondaryRetina =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(1800, 8, 2048, 1152),
+                rawInsets = Insets(25, 0, 0, 0),
+                scaleY = 2.0,
+                isLinux = false,
+                isWayland = false,
+            )
+        assertEquals(Rectangle(1800, 33, 2048, 1127), secondaryRetina)
+
+        // Negative-origin left/upper Retina display stays intact.
+        val negativeSecondary =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(-1920, -120, 1920, 1080),
+                rawInsets = Insets(25, 0, 0, 0),
+                scaleY = 2.0,
+                isLinux = false,
+                isWayland = false,
+            )
+        assertEquals(Rectangle(-1920, -95, 1920, 1055), negativeSecondary)
+    }
+
+    @Test
+    fun `Windows 125 150 and 200 percent HiDPI logical bounds and taskbar insets are preserved`() {
+        val win125 =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(0, 0, 1536, 864),
+                rawInsets = Insets(0, 0, 38, 0),
+                scaleY = 1.25,
+                isLinux = false,
+                isWayland = false,
+            )
+        assertEquals(Rectangle(0, 0, 1536, 826), win125)
+
+        val win150 =
+            resolveSearchUsableBounds(
+                screenBounds = Rectangle(0, 0, 1280, 720),
+                rawInsets = Insets(0, 0, 32, 0),
+                scaleY = 1.5,
+                isLinux = false,
+                isWayland = false,
+            )
+        assertEquals(Rectangle(0, 0, 1280, 688), win150)
+
+        val win200 =
             resolveSearchUsableBounds(
                 screenBounds = Rectangle(0, 0, 1920, 1080),
-                rawInsets = Insets(32, 0, 0, 0),
-                displayModeWidth = 3840,
-                displayModeHeight = 2160,
-                scaleX = 2.0,
+                rawInsets = Insets(0, 0, 24, 0),
                 scaleY = 2.0,
-                isLinux = true,
-                isWayland = true,
+                isLinux = false,
+                isWayland = false,
             )
-        assertEquals(Rectangle(0, 32, 1920, 1048), standardRetina)
-
-        // Unscaled XWayland physical report: bounds == displayMode (2700x1640) while scale == 1.5.
-        val unscaledXWayland =
-            resolveSearchUsableBounds(
-                screenBounds = Rectangle(0, 0, 2700, 1640),
-                rawInsets = Insets(48, 0, 0, 0),
-                displayModeWidth = 2700,
-                displayModeHeight = 1640,
-                scaleX = 1.5,
-                scaleY = 1.5,
-                isLinux = true,
-                isWayland = true,
-            )
-        assertEquals(Rectangle(0, 32, 1800, 1061), unscaledXWayland)
+        assertEquals(Rectangle(0, 0, 1920, 1056), win200)
     }
 
     @Test
@@ -202,27 +256,69 @@ class DesktopAppSizeTest {
     }
 
     @Test
-    fun `containsNativePointInBounds aligns HiDPI logical monitor offsets with physical mouse coordinates`() {
-        // Right monitor at logical x=1920, width=1920, scale=2.0 -> physical X range [3840, 7680].
-        val rightBounds = Rectangle(1920, 0, 1920, 1080)
+    fun `containsNativePointInBounds handles mixed-DPI, macOS Retina, and homogeneous HiDPI monitors`() {
+        // Case 1: Mixed-DPI — Primary 100% (1920x1080) + Secondary 200% at x=1920 (mode 3840x2160).
+        // Secondary physical origin is 1920 (primary scale 1.0), NOT 1920*2 = 3840!
+        val primary100OffsetScale = resolveNativeOffsetScale(boundsSpan = 1920, displayModeSpan = 1920, scale = 1.0)
+        assertEquals(1.0, primary100OffsetScale)
+        val mixedRight = Rectangle(1920, 0, 1920, 1080)
         assertTrue(
             containsNativePointInBounds(
-                point = Point(4200, 500),
-                bounds = rightBounds,
+                point = Point(2100, 500),
+                bounds = mixedRight,
                 displayModeWidth = 3840,
                 displayModeHeight = 2160,
-                scaleX = 2.0,
-                scaleY = 2.0,
+                defaultOffsetScaleX = primary100OffsetScale,
+                defaultOffsetScaleY = primary100OffsetScale,
             ),
         )
         assertFalse(
             containsNativePointInBounds(
                 point = Point(1000, 500),
-                bounds = rightBounds,
+                bounds = mixedRight,
                 displayModeWidth = 3840,
                 displayModeHeight = 2160,
-                scaleX = 2.0,
-                scaleY = 2.0,
+                defaultOffsetScaleX = primary100OffsetScale,
+                defaultOffsetScaleY = primary100OffsetScale,
+            ),
+        )
+
+        // Case 2: macOS Retina dual-screen — displayMode == bounds @ scale=2.0 -> offset scale stays 1.0.
+        val macOffsetScale = resolveNativeOffsetScale(boundsSpan = 1800, displayModeSpan = 1800, scale = 2.0)
+        assertEquals(1.0, macOffsetScale)
+        val macRight = Rectangle(1800, 8, 2048, 1152)
+        assertTrue(
+            containsNativePointInBounds(
+                point = Point(2200, 500),
+                bounds = macRight,
+                displayModeWidth = 2048,
+                displayModeHeight = 1152,
+                defaultOffsetScaleX = macOffsetScale,
+                defaultOffsetScaleY = macOffsetScale,
+            ),
+        )
+
+        // Case 3: Homogeneous 200% X11/Windows — Primary (1920x1080, mode 3840x2160) -> offset scale 2.0.
+        val hiDpiOffsetScale = resolveNativeOffsetScale(boundsSpan = 1920, displayModeSpan = 3840, scale = 2.0)
+        assertEquals(2.0, hiDpiOffsetScale)
+        assertTrue(
+            containsNativePointInBounds(
+                point = Point(4200, 500),
+                bounds = mixedRight,
+                displayModeWidth = 3840,
+                displayModeHeight = 2160,
+                defaultOffsetScaleX = hiDpiOffsetScale,
+                defaultOffsetScaleY = hiDpiOffsetScale,
+            ),
+        )
+        assertFalse(
+            containsNativePointInBounds(
+                point = Point(2000, 500),
+                bounds = mixedRight,
+                displayModeWidth = 3840,
+                displayModeHeight = 2160,
+                defaultOffsetScaleX = hiDpiOffsetScale,
+                defaultOffsetScaleY = hiDpiOffsetScale,
             ),
         )
     }
