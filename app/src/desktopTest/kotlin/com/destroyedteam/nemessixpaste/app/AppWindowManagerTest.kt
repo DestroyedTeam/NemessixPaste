@@ -513,6 +513,7 @@ class AppWindowManagerTest {
             shift: Boolean = false,
             alt: Boolean = false,
             ctrl: Boolean = false,
+            hasBlockingModal: Boolean = false,
         ): Boolean {
             val event =
                 KeyEvent(
@@ -523,7 +524,12 @@ class AppWindowManagerTest {
                     isAltPressed = alt,
                     isCtrlPressed = ctrl,
                 )
-            return handleMainWindowCloseShortcut(mac, event, manager::hideMainWindow)
+            return handleMainWindowCloseShortcut(
+                isMac = mac,
+                event = event,
+                hideMainWindow = manager::hideMainWindow,
+                hasBlockingModal = hasBlockingModal,
+            )
         }
 
         assertFalse(press(mac = false))
@@ -533,6 +539,7 @@ class AppWindowManagerTest {
         assertFalse(press(shift = true))
         assertFalse(press(alt = true))
         assertFalse(press(ctrl = true))
+        assertFalse(press(hasBlockingModal = true))
         assertTrue(manager.getCurrentMainWindowInfo().show)
         assertTrue(press())
         assertFalse(manager.getCurrentMainWindowInfo().show)

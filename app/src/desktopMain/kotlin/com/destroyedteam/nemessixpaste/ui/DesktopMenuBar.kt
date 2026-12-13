@@ -1,7 +1,11 @@
 package com.destroyedteam.nemessixpaste.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyShortcut
 import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.MenuBar
 import com.destroyedteam.nemessixpaste.app.AppUpdateService
@@ -13,14 +17,36 @@ import com.destroyedteam.nemessixpaste.ui.management.openManagement
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
+internal fun dispatchMacCommandWFromMenu(
+    mainWindowVisible: Boolean,
+    mainWindowFocused: Boolean,
+    mainWindowHasBlockingModal: Boolean,
+    searchWindowVisible: Boolean,
+    searchWindowFocused: Boolean,
+    onHideMainWindow: () -> Unit,
+    onDismissSearchWindow: () -> Unit,
+): Boolean =
+    when {
+        searchWindowVisible && searchWindowFocused -> {
+            onDismissSearchWindow()
+            true
+        }
+        mainWindowVisible && mainWindowFocused && !mainWindowHasBlockingModal -> {
+            onHideMainWindow()
+            true
+        }
+        else -> false
+    }
+
 @Composable
-fun FrameWindowScope.DesktopMenuBar() {
+fun FrameWindowScope.DesktopMenuBar(hasBlockingMainModal: Boolean = false) {
     val appUpdateService = koinInject<AppUpdateService>()
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val copywriter = koinInject<GlobalCopywriter>()
     val navigateManage = koinInject<NavigationManager>()
 
     val applicationExit = LocalExitApplication.current
+    val latestHasBlockingMainModal by rememberUpdatedState(hasBlockingMainModal)
 
     val scope = rememberCoroutineScope()
 
@@ -57,6 +83,21 @@ fun FrameWindowScope.DesktopMenuBar() {
                 scope.launch {
                     navigateManage.openManagement(Export, appWindowManager, WindowTrigger.MENU)
                 }
+            }
+            Separator()
+            Item(
+                text = copywriter.getText("hide_window"),
+                shortcut = KeyShortcut(Key.W, meta = true),
+            ) {
+                dispatchMacCommandWFromMenu(
+                    mainWindowVisible = appWindowManager.getCurrentMainWindowInfo().show,
+                    mainWindowFocused = appWindowManager.mainComposeWindow?.isFocused == true,
+                    mainWindowHasBlockingModal = latestHasBlockingMainModal,
+                    searchWindowVisible = appWindowManager.getCurrentSearchWindowInfo().show,
+                    searchWindowFocused = appWindowManager.searchComposeWindow?.isFocused == true,
+                    onHideMainWindow = appWindowManager::hideMainWindow,
+                    onDismissSearchWindow = { scope.launch { appWindowManager.dismissSearchWindow() } },
+                )
             }
         }
         Menu(copywriter.getText("help")) {

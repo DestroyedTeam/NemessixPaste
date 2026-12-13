@@ -302,6 +302,13 @@ UPDATE PasteDataEntity
 SET createTime = :time
 WHERE id = :id;
 
+updateCreateTimeAndSource:
+UPDATE PasteDataEntity
+SET createTime = :time,
+    source = :source,
+    pasteSearchContent = :pasteSearchContent
+WHERE id = :id;
+
 -- Content edit: replaces the appear item AND the collection (so derived
 -- clipboard flavors cannot go stale) in one guarded statement. The client
 -- hash rejects an editor based on stale content; the serialized old values

@@ -38,17 +38,66 @@ import org.koin.compose.koinInject
 import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.desktop.AppReopenedListener
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import javax.swing.AbstractAction
+import javax.swing.JComponent
+import javax.swing.JRootPane
+import javax.swing.KeyStroke
 import kotlin.math.roundToInt
+
+private const val MAC_MAIN_WINDOW_CLOSE_ACTION_KEY = "nemessixpaste.mac.hideMainWindow"
 
 internal fun handleMainWindowCloseShortcut(
     isMac: Boolean,
     event: KeyEvent,
     hideMainWindow: () -> Unit,
+    hasBlockingModal: Boolean = false,
 ): Boolean {
-    if (!isMac || event.type != KeyEventType.KeyDown || event.key != Key.W) return false
+    if (!isMac || hasBlockingModal || event.type != KeyEventType.KeyDown || event.key != Key.W) return false
     if (!event.isMetaPressed || event.isShiftPressed || event.isAltPressed || event.isCtrlPressed) return false
     hideMainWindow()
     return true
+}
+
+internal fun installMacMainWindowCloseKeyBinding(
+    rootPane: JRootPane,
+    shouldHandle: () -> Boolean,
+    onHideMainWindow: () -> Unit,
+): () -> Unit {
+    val keyStroke = KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_W, InputEvent.META_DOWN_MASK)
+    val inputMap = rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+    val actionMap = rootPane.actionMap
+    val previousBinding = inputMap.get(keyStroke)
+    val previousAction = actionMap.get(MAC_MAIN_WINDOW_CLOSE_ACTION_KEY)
+    val action =
+        object : AbstractAction() {
+            override fun accept(sender: Any?): Boolean = isEnabled && shouldHandle()
+
+            override fun actionPerformed(event: ActionEvent?) {
+                if (shouldHandle()) {
+                    onHideMainWindow()
+                }
+            }
+        }
+    inputMap.put(keyStroke, MAC_MAIN_WINDOW_CLOSE_ACTION_KEY)
+    actionMap.put(MAC_MAIN_WINDOW_CLOSE_ACTION_KEY, action)
+    return {
+        if (inputMap.get(keyStroke) == MAC_MAIN_WINDOW_CLOSE_ACTION_KEY) {
+            if (previousBinding != null) {
+                inputMap.put(keyStroke, previousBinding)
+            } else {
+                inputMap.remove(keyStroke)
+            }
+        }
+        if (actionMap.get(MAC_MAIN_WINDOW_CLOSE_ACTION_KEY) === action) {
+            if (previousAction != null) {
+                actionMap.put(MAC_MAIN_WINDOW_CLOSE_ACTION_KEY, previousAction)
+            } else {
+                actionMap.remove(MAC_MAIN_WINDOW_CLOSE_ACTION_KEY)
+            }
+        }
+    }
 }
 
 /** A single resizable management window, independent of route and reveal count. */
@@ -74,11 +123,34 @@ fun MainWindow(windowIcon: Painter?) {
             else -> "linux-generic"
         }
     var permissionDismissed by remember { mutableStateOf(false) }
+    val showPermissionDialog =
+        info.show &&
+            isMac &&
+            config.showGrantAccessibility &&
+            (!launch.accessibilityPermissions || !launch.inputMonitoringPermissions) &&
+            !permissionDismissed
+    val showInstallCliDialog =
+        if (!showPermissionDialog && info.show && isMac && config.showInstallCliPrompt) {
+            val cli = koinInject<CliSymlinkService>()
+            val state by cli.state.collectAsState()
+            state == CliSymlinkState.NOT_INSTALLED
+        } else {
+            false
+        }
+    val hasBlockingMainModal = showPermissionDialog || showInstallCliDialog
+    val latestHasBlockingMainModal = rememberUpdatedState(hasBlockingMainModal)
     // Initial geometry is allocated once by DesktopAppSize. Routes, hotkeys and reopening
     // must never resize/recenter an existing window or undo its maximized placement.
     Window(
         onCloseRequest = windows::hideMainWindow,
-        onPreviewKeyEvent = { handleMainWindowCloseShortcut(isMac, it, windows::hideMainWindow) },
+        onPreviewKeyEvent = {
+            handleMainWindowCloseShortcut(
+                isMac = isMac,
+                event = it,
+                hideMainWindow = windows::hideMainWindow,
+                hasBlockingModal = latestHasBlockingMainModal.value,
+            )
+        },
         visible = info.show,
         state = info.state,
         title = windows.mainWindowTitle,
@@ -97,15 +169,24 @@ fun MainWindow(windowIcon: Painter?) {
             windows.mainComposeWindow = window
             windows.managementReopenHandler =
                 { trigger -> screens.reopenManagement { windows.showMainWindow(trigger) } }
-            if (isMac) {
-                window.rootPane.apply {
-                    putClientProperty("apple.awt.fullWindowContent", true)
-                    putClientProperty("apple.awt.transparentTitleBar", true)
-                    putClientProperty("apple.awt.windowTitleVisible", false)
+            val disposeMacCloseKeyBinding =
+                if (isMac) {
+                    window.rootPane.apply {
+                        putClientProperty("apple.awt.fullWindowContent", true)
+                        putClientProperty("apple.awt.transparentTitleBar", true)
+                        putClientProperty("apple.awt.windowTitleVisible", false)
+                    }
+                    installMacMainWindowCloseKeyBinding(
+                        rootPane = window.rootPane,
+                        shouldHandle = { window.isFocused && !latestHasBlockingMainModal.value },
+                        onHideMainWindow = windows::hideMainWindow,
+                    )
+                } else {
+                    if (isWindows) {
+                        applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
+                    }
+                    null
                 }
-            } else if (isWindows) {
-                applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
-            }
             val clamped = appSize.getClampedSettingsWindowSize()
             window.minimumSize =
                 Dimension(
@@ -118,6 +199,7 @@ fun MainWindow(windowIcon: Painter?) {
             val observesReopen = desktop?.isSupported(Desktop.Action.APP_EVENT_REOPENED) == true
             if (observesReopen) desktop?.addAppEventListener(reopened)
             onDispose {
+                disposeMacCloseKeyBinding?.invoke()
                 if (observesReopen) desktop?.removeAppEventListener(reopened)
                 windows.managementReopenHandler = null
                 windows.mainComposeWindow = null
@@ -149,30 +231,18 @@ fun MainWindow(windowIcon: Painter?) {
                     }
                     if (isMac) {
                         title()
-                        DesktopMenuBar()
+                        DesktopMenuBar(hasBlockingMainModal = hasBlockingMainModal)
                     } else {
                         WindowDraggableArea { title() }
                     }
                     NemessixPasteMainWindowContent()
-                    val permission =
-                        info.show &&
-                            isMac &&
-                            config.showGrantAccessibility &&
-                            (!launch.accessibilityPermissions || !launch.inputMonitoringPermissions) &&
-                            !permissionDismissed
-                    if (permission) {
+                    if (showPermissionDialog) {
                         GrantAccessibilityDialog {
                             permissionDismissed = true
                             configs.updateConfig("showGrantAccessibility", false)
                         }
-                    } else if (info.show && isMac && config.showInstallCliPrompt) {
-                        val cli = koinInject<CliSymlinkService>()
-                        val state by cli.state.collectAsState()
-                        if (state ==
-                            CliSymlinkState.NOT_INSTALLED
-                        ) {
-                            InstallCliDialog { configs.updateConfig("showInstallCliPrompt", false) }
-                        }
+                    } else if (showInstallCliDialog) {
+                        InstallCliDialog { configs.updateConfig("showInstallCliPrompt", false) }
                     }
                 }
             }
