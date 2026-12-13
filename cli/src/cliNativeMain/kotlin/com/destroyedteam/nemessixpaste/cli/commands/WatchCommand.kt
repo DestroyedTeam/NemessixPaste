@@ -32,7 +32,11 @@ internal fun buildWatchQuery(
     return if (params.isEmpty()) "" else params.joinToString("&", prefix = "?")
 }
 
-class WatchCommand : CliktCommand(name = "watch") {
+class WatchCommand internal constructor(
+    private val runOverride: (WatchCommand.() -> Unit)?,
+) : CliktCommand(name = "watch") {
+
+    constructor() : this(null)
 
     override fun help(context: Context): String =
         "Stream new pastes as they arrive, including entries synced from other devices. " +
@@ -47,11 +51,11 @@ class WatchCommand : CliktCommand(name = "watch") {
 
     private val ctx by requireObject<CliContext>()
 
-    private val types by option(
+    internal val types by option(
         "--type",
         "-t",
         help = "Only stream these types (text, link, image, file, html, rtf, color); repeat for several",
-    ).multiple()
+    ).choice(*SUPPORTED_PASTE_TYPES, ignoreCase = true).multiple()
 
     private val tag by option("--tag", "-g", help = "Only stream pastes carrying this tag")
 
@@ -66,7 +70,11 @@ class WatchCommand : CliktCommand(name = "watch") {
         "id" to WatchFormat.ID,
     )
 
-    override fun run() =
+    override fun run() {
+        runOverride?.let {
+            it()
+            return
+        }
         runCli(persistentReconnect = true) { client ->
             val resolvedFormat = resolveWatchFormat(format, ctx.json)
             try {
@@ -87,6 +95,7 @@ class WatchCommand : CliktCommand(name = "watch") {
                 throw e
             }
         }
+    }
 
     private fun emitEvent(
         line: String,

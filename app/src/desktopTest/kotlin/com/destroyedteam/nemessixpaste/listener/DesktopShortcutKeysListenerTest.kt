@@ -784,6 +784,87 @@ class DesktopShortcutKeysListenerTest {
         )
     }
 
+    @Test
+    fun `windows consumed Win or Alt shortcut sends menu mask key once and ignores repeats and Ctrl chords`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        var maskKeyCount = 0
+        val listener =
+            DesktopShortcutKeysListener(
+                platform = Platform(Platform.WINDOWS, "amd64", 64, "11"),
+                shortcutKeys = shortcutKeys,
+                nativeInputEventSuppressor = suppressor,
+                onWindowsModifierChordConsumed = { maskKeyCount++ },
+            )
+
+        // Win+Shift+Space initial press triggers mask key once; auto-repeat does not re-trigger.
+        val winShiftSpace =
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.META_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            )
+        listener.nativeKeyPressed(winShiftSpace)
+        listener.nativeKeyPressed(winShiftSpace)
+        listener.nativeKeyReleased(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = NativeKeyEvent.META_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            ),
+        )
+        assertEquals(1, maskKeyCount)
+
+        // Alt+Shift+Space also disarms menu-bar focus steal.
+        listener.nativeKeyPressed(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.ALT_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            ),
+        )
+        listener.nativeKeyReleased(
+            keyEvent(
+                id = NativeKeyEvent.NATIVE_KEY_RELEASED,
+                modifiers = 0,
+                rawCode = 0x20,
+                keyCode = NativeKeyEvent.VC_SPACE,
+            ),
+        )
+        assertEquals(2, maskKeyCount)
+
+        // Ctrl+Shift+V needs no Start/Alt menu mask key.
+        listener.nativeKeyPressed(
+            vEvent(
+                id = NativeKeyEvent.NATIVE_KEY_PRESSED,
+                modifiers = NativeKeyEvent.CTRL_L_MASK or NativeKeyEvent.SHIFT_L_MASK,
+            ),
+        )
+        listener.nativeKeyReleased(vEvent(id = NativeKeyEvent.NATIVE_KEY_RELEASED, modifiers = 0))
+        assertEquals(2, maskKeyCount)
+    }
+
+    @Test
+    fun `macos consumed Cmd shortcut never invokes windows menu mask key`() {
+        val shortcutKeys = RecordingShortcutKeys(suppress = true)
+        val suppressor = RecordingSuppressor()
+        var maskKeyCount = 0
+        val listener =
+            DesktopShortcutKeysListener(
+                platform = Platform(Platform.MACOS, "arm64", 64, "15"),
+                shortcutKeys = shortcutKeys,
+                nativeInputEventSuppressor = suppressor,
+                onWindowsModifierChordConsumed = { maskKeyCount++ },
+            )
+
+        listener.nativeKeyPressed(vEvent(NativeKeyEvent.NATIVE_KEY_PRESSED))
+        listener.nativeKeyReleased(vEvent(NativeKeyEvent.NATIVE_KEY_RELEASED))
+        assertEquals(0, maskKeyCount)
+    }
+
     private fun pressSyntheticPaste(listener: DesktopShortcutKeysListener) {
         listener.nativeKeyPressed(
             keyEvent(

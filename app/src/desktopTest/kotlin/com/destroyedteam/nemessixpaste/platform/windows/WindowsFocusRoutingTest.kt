@@ -1,9 +1,12 @@
 package com.destroyedteam.nemessixpaste.platform.windows
 
+import com.sun.jna.Pointer
+import com.sun.jna.platform.win32.WinDef.HWND
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class WindowsFocusRoutingTest {
@@ -131,5 +134,213 @@ class WindowsFocusRoutingTest {
                 error("Foreground changed after activation")
             },
         )
+    }
+
+    @Test
+    fun `direct foreground activation skips Foreground Lock nudge and confirms focus callbacks`() {
+        val steps = mutableListOf<String>()
+        val confirmed =
+            activateWindowsForeground(
+                targetStillValid = { true },
+                tryDirectActivate = {
+                    steps += "direct"
+                    true
+                },
+                allowSetForeground = { steps += "allow" },
+                tryNudgeActivate = {
+                    steps += "nudge"
+                    true
+                },
+                focusNativeWindow = { steps += "setFocus" },
+                onForegroundConfirmed = { steps += "awtFocus" },
+            )
+        assertTrue(confirmed)
+        assertEquals(listOf("direct", "setFocus", "awtFocus"), steps)
+    }
+
+    @Test
+    fun `rejected direct activation falls back to AllowSetForegroundWindow and nudge then focuses`() {
+        val steps = mutableListOf<String>()
+        val confirmed =
+            activateWindowsForeground(
+                targetStillValid = { true },
+                tryDirectActivate = {
+                    steps += "direct"
+                    false
+                },
+                allowSetForeground = { steps += "allow" },
+                tryNudgeActivate = {
+                    steps += "nudge"
+                    true
+                },
+                focusNativeWindow = { steps += "setFocus" },
+                onForegroundConfirmed = { steps += "awtFocus" },
+            )
+        assertTrue(confirmed)
+        assertEquals(listOf("direct", "allow", "nudge", "setFocus", "awtFocus"), steps)
+    }
+
+    @Test
+    fun `rejected direct and nudge activation never invokes SetFocus or AWT focus callback`() {
+        val steps = mutableListOf<String>()
+        val confirmed =
+            activateWindowsForeground(
+                targetStillValid = { true },
+                tryDirectActivate = {
+                    steps += "direct"
+                    false
+                },
+                allowSetForeground = { steps += "allow" },
+                tryNudgeActivate = {
+                    steps += "nudge"
+                    false
+                },
+                focusNativeWindow = { steps += "setFocus" },
+                onForegroundConfirmed = { steps += "awtFocus" },
+            )
+        assertFalse(confirmed)
+        assertEquals(listOf("direct", "allow", "nudge"), steps)
+    }
+
+    @Test
+    fun `invalidated target mid-activation aborts fallback nudge and focus callbacks`() {
+        var valid = true
+        val steps = mutableListOf<String>()
+        val confirmed =
+            activateWindowsForeground(
+                targetStillValid = { valid },
+                tryDirectActivate = {
+                    steps += "direct"
+                    valid = false
+                    false
+                },
+                allowSetForeground = { steps += "allow" },
+                tryNudgeActivate = {
+                    steps += "nudge"
+                    true
+                },
+                focusNativeWindow = { steps += "setFocus" },
+                onForegroundConfirmed = { steps += "awtFocus" },
+            )
+        assertFalse(confirmed)
+        assertEquals(listOf("direct"), steps)
+    }
+
+    @Test
+    fun `bypass key presses and always releases cleanly even if activation throws`() {
+        val events = mutableListOf<String>()
+        assertTrue(
+            withForegroundLockBypassKey(
+                isKeyAlreadyDown = { false },
+                pressKey = {
+                    events += "down"
+                    true
+                },
+                releaseKey = { events += "up" },
+                action = {
+                    events += "activate"
+                    true
+                },
+            ),
+        )
+        assertEquals(listOf("down", "activate", "up"), events)
+
+        events.clear()
+        assertFailsWith<IllegalStateException> {
+            withForegroundLockBypassKey(
+                isKeyAlreadyDown = { false },
+                pressKey = {
+                    events += "down"
+                    true
+                },
+                releaseKey = { events += "up" },
+                action = {
+                    events += "activate"
+                    error("boom")
+                },
+            )
+        }
+        assertEquals(listOf("down", "activate", "up"), events)
+    }
+
+    @Test
+    fun `bypass key skips press and release when physically held or when press fails`() {
+        val events = mutableListOf<String>()
+        assertTrue(
+            withForegroundLockBypassKey(
+                isKeyAlreadyDown = { true },
+                pressKey = {
+                    events += "down"
+                    true
+                },
+                releaseKey = { events += "up" },
+                action = {
+                    events += "activate"
+                    true
+                },
+            ),
+        )
+        assertEquals(listOf("activate"), events)
+
+        events.clear()
+        assertTrue(
+            withForegroundLockBypassKey(
+                isKeyAlreadyDown = { false },
+                pressKey = {
+                    events += "down-failed"
+                    false
+                },
+                releaseKey = { events += "up" },
+                action = {
+                    events += "activate"
+                    true
+                },
+            ),
+        )
+        assertEquals(listOf("down-failed", "activate"), events)
+    }
+
+    @Test
+    fun `resolveValidCachedHwnd reuses valid handles and refreshes stale or destroyed handles`() {
+        val validHwnd = HWND(Pointer.createConstant(0x1001L))
+        val staleHwnd = HWND(Pointer.createConstant(0x1002L))
+        val freshHwnd = HWND(Pointer.createConstant(0x2002L))
+        var lookups = 0
+
+        val reused =
+            resolveValidCachedHwnd(
+                cached = validHwnd,
+                isWindowValid = { it == validHwnd },
+                findWindow = {
+                    lookups++
+                    freshHwnd
+                },
+            )
+        assertSame(validHwnd, reused)
+        assertEquals(0, lookups)
+
+        val refreshed =
+            resolveValidCachedHwnd(
+                cached = staleHwnd,
+                isWindowValid = { false },
+                findWindow = {
+                    lookups++
+                    freshHwnd
+                },
+            )
+        assertSame(freshHwnd, refreshed)
+        assertEquals(1, lookups)
+
+        val initial =
+            resolveValidCachedHwnd(
+                cached = null,
+                isWindowValid = { error("null cached handle must not query IsWindow") },
+                findWindow = {
+                    lookups++
+                    freshHwnd
+                },
+            )
+        assertSame(freshHwnd, initial)
+        assertEquals(2, lookups)
     }
 }

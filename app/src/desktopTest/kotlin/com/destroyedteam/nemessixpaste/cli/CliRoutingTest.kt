@@ -924,6 +924,8 @@ class CliRoutingTest {
     @Test
     fun `delete paste maps result to status`() {
         val fixture = Fixture()
+        coEvery { fixture.pasteDao.getNoDeletePasteData(42L) } returns textPasteData(42L, "hello")
+        coEvery { fixture.pasteDao.getNoDeletePasteData(43L) } returns textPasteData(43L, "failing")
         coEvery { fixture.pasteDao.markDeletePasteData(42L) } returns Result.success(Unit)
         coEvery { fixture.pasteDao.markDeletePasteData(43L) } returns
             Result.failure(IllegalArgumentException("missing"))
@@ -932,6 +934,31 @@ class CliRoutingTest {
             assertEquals(HttpStatusCode.OK, client.delete("/cli/paste/42").status)
             assertEquals(HttpStatusCode.NotFound, client.delete("/cli/paste/43").status)
             assertEquals(HttpStatusCode.BadRequest, client.delete("/cli/paste/abc").status)
+        }
+    }
+
+    @Test
+    fun `delete paste returns 404 for nonexistent and already-deleted ids`() {
+        val fixture = Fixture()
+        coEvery { fixture.pasteDao.getNoDeletePasteData(999999L) } returns null
+        coEvery { fixture.pasteDao.getNoDeletePasteData(101L) } returnsMany
+            listOf(textPasteData(101L, "to delete"), null)
+        coEvery { fixture.pasteDao.markDeletePasteData(101L) } returns Result.success(Unit)
+
+        withCliRouting(fixture) {
+            val missing = client.delete("/cli/paste/999999")
+            assertEquals(HttpStatusCode.NotFound, missing.status)
+            assertContains(missing.bodyAsText(), "Paste #999999 not found.")
+            coVerify(exactly = 0) { fixture.pasteDao.markDeletePasteData(999999L) }
+
+            val firstDelete = client.delete("/cli/paste/101")
+            assertEquals(HttpStatusCode.OK, firstDelete.status)
+            assertContains(firstDelete.bodyAsText(), "Paste #101 deleted.")
+
+            val secondDelete = client.delete("/cli/paste/101")
+            assertEquals(HttpStatusCode.NotFound, secondDelete.status)
+            assertContains(secondDelete.bodyAsText(), "Paste #101 not found.")
+            coVerify(exactly = 1) { fixture.pasteDao.markDeletePasteData(101L) }
         }
     }
 

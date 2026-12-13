@@ -4,6 +4,7 @@ import com.destroyedteam.nemessixpaste.cli.CliContext
 import com.destroyedteam.nemessixpaste.cli.api.AppNotRunningException
 import com.destroyedteam.nemessixpaste.cli.api.CLI_API_VERSION
 import com.destroyedteam.nemessixpaste.cli.api.CliClient
+import com.destroyedteam.nemessixpaste.cli.api.CliClientException
 import com.destroyedteam.nemessixpaste.cli.cliCommandName
 import com.destroyedteam.nemessixpaste.cli.platform.AppLiveness
 import com.destroyedteam.nemessixpaste.cli.platform.AppReadinessChecker
@@ -30,6 +31,13 @@ const val EXIT_CODE_APP_NOT_RUNNING = 3
 
 /** Invalid arguments or options (Clikt usage errors are remapped to this in main). */
 const val EXIT_CODE_USAGE = 2
+
+/**
+ * Maps an unhandled [CliClientException] to the CLI exit-code contract:
+ * HTTP 400 (bad request / invalid parameter) is a usage error (2); all
+ * other HTTP or transport errors exit with generic error (1).
+ */
+internal fun exitCodeForCliClientException(e: CliClientException): Int = if (e.statusCode == 400) EXIT_CODE_USAGE else 1
 
 /**
  * A UsageError thrown from run() carries no parse context, so Clikt would
@@ -99,6 +107,9 @@ fun CliktCommand.runCli(
                 }
                 retriedAfterRestart = true
                 ensureAppRunning(readinessChecker)
+            } catch (e: CliClientException) {
+                echo("Error: ${e.message}", err = true)
+                throw ProgramResult(exitCodeForCliClientException(e))
             } catch (e: Exception) {
                 echo("Error: ${e.message}", err = true)
                 throw ProgramResult(1)

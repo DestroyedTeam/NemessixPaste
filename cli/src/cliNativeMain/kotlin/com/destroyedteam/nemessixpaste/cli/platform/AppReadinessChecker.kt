@@ -3,10 +3,12 @@ package com.destroyedteam.nemessixpaste.cli.platform
 import com.destroyedteam.nemessixpaste.cli.api.CliEndpoint
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.unixSocket
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -33,15 +35,17 @@ enum class AppLiveness {
  * pointer file (see [CliConfigReader.CLI_DEV_ENDPOINT_FILE_NAME]) so a
  * PATH-installed CLI transparently finds a `./gradlew app:run` instance.
  *
- * [socketProber] and [processAlive] are injectable for tests only.
+ * [socketProber], [processAlive], and [appLockHeld] are injectable for tests only.
  */
 class AppReadinessChecker(
     private val configReader: CliConfigReader,
     private val socketProber: suspend (CliEndpoint) -> Boolean = ::probeOverUnixSocket,
     private val processAlive: (Long) -> Boolean = ::isProcessAlive,
+    private val appLockHeld: (Path) -> Boolean = ::isAppLockHeld,
 ) {
 
     companion object {
+        private const val APP_LOCK_FILE_NAME = "app.lock"
         private val POLL_INTERVAL = 500.milliseconds
         private val READY_TIMEOUT = 30.seconds
     }
@@ -61,8 +65,13 @@ class AppReadinessChecker(
         if (probeDevEndpoint()) {
             return AppLiveness.RUNNING
         }
-        if (primary == null) return AppLiveness.NOT_RUNNING
-        return if (processAlive(primary.pid)) AppLiveness.STARTING else AppLiveness.NOT_RUNNING
+        if (primary != null && processAlive(primary.pid)) {
+            return AppLiveness.STARTING
+        }
+        if (appLockHeld(configReader.resolveUserDataPath().resolve(APP_LOCK_FILE_NAME))) {
+            return AppLiveness.STARTING
+        }
+        return AppLiveness.NOT_RUNNING
     }
 
     /**
@@ -124,14 +133,23 @@ private suspend fun probeOverUnixSocket(endpoint: CliEndpoint): Boolean {
             engine {
                 requestTimeout = 500
             }
+            install(HttpTimeout) {
+                requestTimeoutMillis = 500
+                connectTimeoutMillis = 500
+                socketTimeoutMillis = 500
+            }
         }
     return try {
-        val response =
-            client.get("http://localhost/cli/status") {
-                unixSocket(endpoint.socketPath)
-            }
-        response.status == HttpStatusCode.OK &&
-            matchesEndpointInstance(response.bodyAsText(), endpoint)
+        withTimeoutOrNull(750.milliseconds) {
+            val response =
+                client.get("http://localhost/cli/status") {
+                    unixSocket(endpoint.socketPath)
+                }
+            response.status == HttpStatusCode.OK &&
+                matchesEndpointInstance(response.bodyAsText(), endpoint)
+        } ?: false
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Exception) {
         false
     } finally {

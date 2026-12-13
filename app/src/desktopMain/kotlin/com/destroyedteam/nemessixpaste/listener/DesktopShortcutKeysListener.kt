@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.listener
 import androidx.compose.runtime.mutableStateListOf
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsFocusUtils
 import com.destroyedteam.nemessixpaste.utils.DateUtils.nowEpochMilliseconds
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
 import com.github.kwhat.jnativehook.keyboard.NativeKeyListener
@@ -25,6 +26,8 @@ class DesktopShortcutKeysListener(
      */
     private val liveMacModifierFamilyMask: (() -> Int?)? =
         if (platform.isMacos()) MacAppUtils::getCurrentModifierFamilyMask else null,
+    private val onWindowsModifierChordConsumed: () -> Unit =
+        if (platform.isWindows()) WindowsFocusUtils::sendMenuMaskKey else ({}),
 ) : ShortcutKeysListener,
     NativeKeyListener {
 
@@ -287,6 +290,13 @@ class DesktopShortcutKeysListener(
                     .accept(dispatchEvent)
             if (suppressNativeEvent) {
                 consumedPressedKeyCodes.add(nativeEvent.keyCode)
+                if (platform.isWindows() &&
+                    (eventModifierFamilyMask(dispatchEvent) and (MODIFIER_FAMILY_META or MODIFIER_FAMILY_ALT)) != 0
+                ) {
+                    // Prevent Windows Shell from interpreting the subsequent Win/Alt key-up as a
+                    // lone Start Menu or menu-bar activation after we consume the primary key.
+                    onWindowsModifierChordConsumed()
+                }
                 nativeInputEventSuppressor.suppress(nativeEvent)
             }
         } else {

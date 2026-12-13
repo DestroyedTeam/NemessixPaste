@@ -100,7 +100,100 @@ class WindowsRecallFocusTest {
         }
 
     @Test
-    fun `declined activation is not success and is not repeatedly raised`() =
+    fun `declined activation is not success and retries are bounded`() =
+        runTest {
+            val window = Any()
+            val attemptTimes = mutableListOf<Long>()
+            assertFalse(
+                awaitWindowsRecallFocus(
+                    isCurrent = { true },
+                    acquireReadyWindow = { window },
+                    isFocused = { false },
+                    requestFocus = { attemptTimes += testScheduler.currentTime },
+                ),
+            )
+            assertEquals(listOf(0L, 75L, 150L, 225L, 300L, 375L), attemptTimes)
+            assertEquals(1000L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun `retries with backoff after initial Foreground Lock or modifier release failure and succeeds`() =
+        runTest {
+            val window = Any()
+            val attemptTimes = mutableListOf<Long>()
+            var focused = false
+            val confirmed =
+                awaitWindowsRecallFocus(
+                    isCurrent = { true },
+                    acquireReadyWindow = { window },
+                    isFocused = { focused },
+                    requestFocus = {
+                        attemptTimes += testScheduler.currentTime
+                        // First two attempts collide with Foreground Lock / Win key-up; 3rd succeeds.
+                        if (attemptTimes.size == 3) {
+                            focused = true
+                        }
+                    },
+                )
+            assertTrue(confirmed)
+            assertEquals(listOf(0L, 75L, 150L), attemptTimes)
+            assertEquals(150L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun `delayed focus acknowledgement after retry stops immediately without further retries`() =
+        runTest {
+            val window = Any()
+            var requests = 0
+            var focused = false
+            val result =
+                async {
+                    awaitWindowsRecallFocus(
+                        isCurrent = { true },
+                        acquireReadyWindow = { window },
+                        isFocused = { focused },
+                        requestFocus = { requests++ },
+                    )
+                }
+            runCurrent()
+            assertEquals(1, requests)
+            testScheduler.advanceTimeBy(75)
+            runCurrent()
+            assertEquals(2, requests)
+            assertFalse(result.isCompleted)
+            // Focus settles asynchronously on the next 25ms poll tick after the 2nd attempt.
+            focused = true
+            assertTrue(result.await())
+            assertEquals(2, requests)
+            assertEquals(100L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun `presentation retired mid-retry stops immediately without stealing focus`() =
+        runTest {
+            val window = Any()
+            var current = true
+            var requests = 0
+            val result =
+                async {
+                    awaitWindowsRecallFocus(
+                        isCurrent = { current },
+                        acquireReadyWindow = { window },
+                        isFocused = { false },
+                        requestFocus = { requests++ },
+                    )
+                }
+            runCurrent()
+            assertEquals(1, requests)
+            testScheduler.advanceTimeBy(50)
+            runCurrent()
+            current = false
+            assertFalse(result.await())
+            assertEquals(1, requests)
+        }
+
+    @Test
+    fun `custom maxFocusAttempts cap is respected`() =
         runTest {
             val window = Any()
             var requests = 0
@@ -110,10 +203,11 @@ class WindowsRecallFocusTest {
                     acquireReadyWindow = { window },
                     isFocused = { false },
                     requestFocus = { requests++ },
+                    maxFocusAttempts = 2,
+                    retryIntervalChecks = 2,
                 ),
             )
-            assertEquals(1, requests)
-            assertEquals(1000L, testScheduler.currentTime)
+            assertEquals(2, requests)
         }
 
     @Test

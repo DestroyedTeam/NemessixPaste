@@ -17,10 +17,12 @@ import com.destroyedteam.nemessixpaste.paste.item.getFilePaths
 import com.destroyedteam.nemessixpaste.paste.toPasteDataFlavor
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.platform.Platform
+import com.destroyedteam.nemessixpaste.platform.windows.isBlockedWindowsNetworkPath
 import com.destroyedteam.nemessixpaste.presist.FileInfoTree
 import com.destroyedteam.nemessixpaste.utils.FileNameNormalizer
 import com.destroyedteam.nemessixpaste.utils.getFileUtils
 import com.destroyedteam.nemessixpaste.utils.noOptionParent
+import io.github.oshai.kotlinlogging.KotlinLogging
 import okio.Path.Companion.toOkioPath
 import java.awt.datatransfer.DataFlavor
 import java.io.ByteArrayInputStream
@@ -37,6 +39,8 @@ class DesktopFilesTypePlugin(
 
         const val FILE_LIST_ID = "application/x-java-file-list"
     }
+
+    private val logger = KotlinLogging.logger {}
 
     private val fileUtils = getFileUtils()
 
@@ -70,7 +74,14 @@ class DesktopFilesTypePlugin(
         pasteCollector: PasteCollector,
     ) {
         if (transferData is List<*>) {
-            val files = transferData.filterIsInstance<File>()
+            val rawFiles = transferData.filterIsInstance<File>()
+            val files = rawFiles.filterNot { isBlockedWindowsNetworkPath(it.path) }
+            val blockedCount = rawFiles.size - files.size
+            if (blockedCount > 0) {
+                logger.warn {
+                    "Skipping $blockedCount blocked Windows network/UNC file path(s) in DesktopFilesTypePlugin"
+                }
+            }
 
             if (files.isEmpty()) {
                 return

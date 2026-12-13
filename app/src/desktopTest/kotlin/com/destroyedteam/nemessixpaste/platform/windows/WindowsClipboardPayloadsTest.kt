@@ -1,5 +1,8 @@
 package com.destroyedteam.nemessixpaste.platform.windows
 
+import com.destroyedteam.nemessixpaste.core.nativecore.ImRichDocument
+import com.destroyedteam.nemessixpaste.core.nativecore.ImRichElement
+import com.destroyedteam.nemessixpaste.core.nativecore.ImXmlDialect
 import com.destroyedteam.nemessixpaste.paste.DesktopWriteTransferable
 import com.destroyedteam.nemessixpaste.platform.windows.html.EHTMLReadMode
 import com.destroyedteam.nemessixpaste.platform.windows.html.HTMLCodec
@@ -14,6 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -194,6 +198,39 @@ class WindowsClipboardPayloadsTest {
         assertContentEquals(pngBytes, stream1.use { it.readBytes() })
         assertContentEquals(pngBytes, stream2.use { it.readBytes() })
         assertEquals("caption", transferable.getTransferData(DataFlavor.stringFlavor))
+    }
+
+    @Test
+    fun `IM RichEdit capture projection blocks NT UNC and remote file URI images but allows extended local drives`() {
+        val blockedPaths =
+            listOf(
+                "\\\\198.51.100.1\\share\\img.png",
+                "\\\\?\\UNC\\server\\share\\img.png",
+                "\\??\\UNC\\server\\share\\img.png",
+                "file://198.51.100.1/share/img.png",
+            )
+        for (blocked in blockedPaths) {
+            val doc =
+                ImRichDocument(
+                    dialect = ImXmlDialect.WE_CHAT,
+                    elements = listOf(ImRichElement.Text("hello"), ImRichElement.Image(blocked)),
+                )
+            val projected = projectImRichEditForCapture(byteArrayOf(1)) { Result.success(doc) }
+            assertEquals("hello", projected?.fallbackPlainText)
+            assertNull(projected?.synthesizedCfHtml, "Expected blocked image path $blocked to emit no HTML")
+        }
+
+        val allowedDoc =
+            ImRichDocument(
+                dialect = ImXmlDialect.WE_CHAT,
+                elements =
+                    listOf(
+                        ImRichElement.Text("hello"),
+                        ImRichElement.Image("\\\\?\\C:\\Users\\Alice\\img.png"),
+                    ),
+            )
+        val allowedProjection = projectImRichEditForCapture(byteArrayOf(1)) { Result.success(allowedDoc) }
+        assertTrue(allowedProjection?.synthesizedCfHtml?.contains("<img src=") == true)
     }
 
     private fun readOffset(

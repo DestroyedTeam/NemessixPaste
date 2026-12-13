@@ -460,7 +460,10 @@ class SqlPasteDao(
         return if (searchTerms.isNotEmpty()) {
             val searchQuery =
                 "pasteSearchContent:(${searchTerms.joinToString(" AND ") { formatFts5PrefixTerm(it) }})"
-            logger.info { "Creating paste query: $searchQuery" }
+            logger.debug {
+                "Creating paste complexSearch: termCount=${searchTerms.size}, " +
+                    "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tagId != null}"
+            }
 
             pasteDatabaseQueries.complexSearch(
                 local = local == true,
@@ -474,7 +477,10 @@ class SqlPasteDao(
                 mapper = PasteData::mapper,
             )
         } else {
-            logger.info { "Creating paste simpleSearch" }
+            logger.debug {
+                "Creating paste simpleSearch: termCount=0, " +
+                    "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tagId != null}"
+            }
 
             pasteDatabaseQueries.simpleSearch(
                 local = local == true,
@@ -499,8 +505,19 @@ class SqlPasteDao(
     ): List<PasteData> =
         withContext(ioDispatcher) {
             logExecutionTime(logger, "searchPasteData") {
-                logger.info { "Performing search for: $searchTerms" }
-                createSearchPasteQuery(searchTerms, local, pasteTypeList, sort, tag, limit).executeAsList()
+                logger.debug {
+                    "Performing searchPasteData: termCount=${searchTerms.size}, " +
+                        "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tag != null}"
+                }
+                val result =
+                    createSearchPasteQuery(searchTerms, local, pasteTypeList, sort, tag, limit)
+                        .executeAsList()
+                logger.debug {
+                    "Completed searchPasteData: termCount=${searchTerms.size}, " +
+                        "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tag != null}, " +
+                        "resultCount=${result.size}"
+                }
+                result
             }
         }
 
@@ -513,15 +530,25 @@ class SqlPasteDao(
         limit: Int,
     ): Flow<List<PasteData>> =
         logExecutionTime(logger, "searchPasteData") {
-            logger.info { "Performing search for: $searchTerms" }
+            logger.debug {
+                "Performing searchPasteDataFlow: termCount=${searchTerms.size}, " +
+                    "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tag != null}"
+            }
             createSearchPasteQuery(searchTerms, local, pasteTypeList, sort, tag, limit)
                 .asFlow()
-                .map { it.executeAsList() }
-                .catch { e ->
+                .map { query ->
+                    query.executeAsList().also { result ->
+                        logger.debug {
+                            "Completed searchPasteDataFlow emission: termCount=${searchTerms.size}, " +
+                                "typeCount=${pasteTypeList.size}, local=$local, hasTag=${tag != null}, " +
+                                "resultCount=${result.size}"
+                        }
+                    }
+                }.catch { e ->
                     logger.error(e) {
-                        "Error executing search query: ${e.message}\n" +
-                            "searchTerms=$searchTerms local=$local " +
-                            "pasteTypeList=$pasteTypeList sort=$sort"
+                        "Error executing search query: " +
+                            "termCount=${searchTerms.size}, typeCount=${pasteTypeList.size}, " +
+                            "local=$local, hasTag=${tag != null}, sort=$sort"
                     }
                     emit(searchPasteData(listOf(), local, pasteTypeList, sort, tag, limit))
                 }.flowOn(ioDispatcher)

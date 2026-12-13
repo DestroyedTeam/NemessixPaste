@@ -30,9 +30,14 @@ const char* get_executable_path(void) {
         return path;
     }
 #elif defined(_WIN32)
-    DWORD len = GetModuleFileNameA(NULL, path, sizeof(path));
-    if (len > 0 && len < sizeof(path)) {
-        return path;
+    wchar_t wpath[4096];
+    DWORD wlen = GetModuleFileNameW(NULL, wpath, 4096);
+    if (wlen > 0 && wlen < 4096) {
+        int utf8Len = WideCharToMultiByte(CP_UTF8, 0, wpath, (int)wlen, path, (int)(sizeof(path) - 1), NULL, NULL);
+        if (utf8Len > 0) {
+            path[utf8Len] = '\0';
+            return path;
+        }
     }
 #endif
     return NULL;

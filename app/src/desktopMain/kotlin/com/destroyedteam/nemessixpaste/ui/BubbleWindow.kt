@@ -59,6 +59,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -78,9 +81,12 @@ import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowTab
 import com.destroyedteam.nemessixpaste.app.LinuxAppWindowManager
 import com.destroyedteam.nemessixpaste.app.RealizedWindowBounds
+import com.destroyedteam.nemessixpaste.app.windowsRecallContentFocusTarget
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.PasteData
+import com.destroyedteam.nemessixpaste.platform.windows.WindowsFocusUtils
+import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsBubbleNoActivate
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.BubbleWindowContext
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -98,6 +104,8 @@ import com.destroyedteam.nemessixpaste.ui.theme.DesktopReducedMotionDetector
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
+import com.sun.jna.Native
+import com.sun.jna.platform.win32.WinDef
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -446,6 +454,18 @@ fun BubbleWindow(windowIcon: Painter?) {
         prevShow = bubbleWindowInfo.show
     }
 
+    var windowsInteractiveFocus by remember(bubbleWindowInfo.show, showGeneration) {
+        mutableStateOf(bubbleWindowInfo.requestFocus)
+    }
+    var interactionFocusTick by remember(bubbleWindowInfo.show, showGeneration) {
+        mutableStateOf(0)
+    }
+    LaunchedEffect(bubbleWindowInfo.requestFocus) {
+        if (bubbleWindowInfo.requestFocus) {
+            windowsInteractiveFocus = true
+        }
+    }
+
     // Apply stationary bottom-center bounds synchronously during composition so the persistent
     // native window already sits at exact display coordinates on the very first visible frame.
     remember(bubbleWindowInfo.show, anchorLayout, windowSize) {
@@ -500,12 +520,29 @@ fun BubbleWindow(windowIcon: Painter?) {
         undecorated = true,
         transparent = !isWindows,
         resizable = false,
+        focusable = !isWindows || windowsInteractiveFocus,
     ) {
         if (isMac) {
             MacAcrylicEffect(window = this.window, refreshKey = showGeneration)
         } else if (isWindows) {
             LaunchedEffect(window, isCurrentThemeDark, showGeneration) {
+                snapshotFlow { window.isDisplayable }
+                    .first { it }
                 applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
+            }
+            LaunchedEffect(window, isWindows, windowsInteractiveFocus, showGeneration) {
+                snapshotFlow { window.isDisplayable }
+                    .first { it }
+                applyWindowsBubbleNoActivate(window, noActivate = !windowsInteractiveFocus)
+            }
+            LaunchedEffect(window, bubbleWindowInfo.show, anchorLayout, windowSize, showGeneration) {
+                if (!bubbleWindowInfo.show) return@LaunchedEffect
+                snapshotFlow { window.isDisplayable }
+                    .first { it }
+                applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
+                applyWindowsBubbleNoActivate(window, noActivate = !windowsInteractiveFocus)
+                window.revalidate()
+                window.repaint()
             }
         } else {
             LinuxBubbleWindowEffect(
@@ -523,6 +560,9 @@ fun BubbleWindow(windowIcon: Painter?) {
             // Keep passive auto-preview bubbles from stealing keyboard focus away from SearchWindow
             // so Left/Right arrow navigation, Enter paste, and live typing stay uninterrupted.
             window.isAutoRequestFocus = false
+            if (isWindows && window.isDisplayable) {
+                applyWindowsBubbleNoActivate(window, noActivate = !windowsInteractiveFocus)
+            }
             appWindowManager.bubbleComposeWindow = window
 
             val windowListener =
@@ -556,29 +596,78 @@ fun BubbleWindow(windowIcon: Painter?) {
             }
         }
 
+        val activateWindowsBubbleFocus: () -> Unit = {
+            if (isWindows) {
+                val wasPassive = !windowsInteractiveFocus
+                if (wasPassive) {
+                    windowsInteractiveFocus = true
+                    applyWindowsBubbleNoActivate(window, noActivate = false)
+                    if (!window.focusableWindowState) {
+                        window.focusableWindowState = true
+                    }
+                    runCatching {
+                        Native.getWindowPointer(window)?.let { ptr ->
+                            WindowsFocusUtils.bringToFront(null, WinDef.HWND(ptr))
+                        }
+                    }
+                    (windowsRecallContentFocusTarget(window) ?: window).requestFocus()
+                    interactionFocusTick++
+                } else if (!window.isFocused) {
+                    (windowsRecallContentFocusTarget(window) ?: window).requestFocus()
+                    interactionFocusTick++
+                }
+            }
+        }
+        val windowsInteractionModifier =
+            if (isWindows) {
+                Modifier.pointerInput(window, isWindows, windowsInteractiveFocus) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press) {
+                                activateWindowsBubbleFocus()
+                            }
+                        }
+                    }
+                }
+            } else {
+                Modifier
+            }
+
         BubbleWindowContext {
             CompositionLocalProvider(LocalSearchShelfReducedMotion provides reducedMotion) {
-                BubbleWindowContent(
-                    visible = bubbleWindowInfo.show,
-                    showGeneration = showGeneration,
-                    pasteId = bubbleWindowInfo.pasteId,
-                    pasteData = pasteData,
-                    loading = effectiveLoading,
-                    cardPositionNumber = if (activeCardPositionIndex >= 0) activeCardPositionIndex + 1 else null,
-                    activeTab = activeTab,
-                    onActiveTabChange = { activeTab = it },
-                    bigBangText = bigBangText,
-                    hasOverriddenBigBangText = !dynamicBigBangText.isNullOrBlank(),
-                    fromSearchWindow = bubbleWindowInfo.fromSearchWindow,
-                    requestInitialFocus = bubbleWindowInfo.requestFocus,
-                    subItemCount = subItemCount,
-                    onOverrideBigBangText = { dynamicBigBangText = it },
-                    onEscape = { appWindowManager.dismissAutoBubbleFor(bubbleWindowInfo.pasteId) },
-                    beaconFraction = anchorLayout.beaconFraction,
-                    isMac = isMac,
-                    isWindows = isWindows,
-                    reducedMotion = reducedMotion,
-                )
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .then(windowsInteractionModifier),
+                ) {
+                    BubbleWindowContent(
+                        visible = bubbleWindowInfo.show,
+                        showGeneration = showGeneration,
+                        pasteId = bubbleWindowInfo.pasteId,
+                        pasteData = pasteData,
+                        loading = effectiveLoading,
+                        cardPositionNumber =
+                            if (activeCardPositionIndex >= 0) activeCardPositionIndex + 1 else null,
+                        activeTab = activeTab,
+                        onActiveTabChange = { activeTab = it },
+                        bigBangText = bigBangText,
+                        hasOverriddenBigBangText = !dynamicBigBangText.isNullOrBlank(),
+                        fromSearchWindow = bubbleWindowInfo.fromSearchWindow,
+                        requestInitialFocus =
+                            bubbleWindowInfo.requestFocus || (isWindows && windowsInteractiveFocus),
+                        interactionFocusTrigger = interactionFocusTick,
+                        onUserInteract = activateWindowsBubbleFocus,
+                        subItemCount = subItemCount,
+                        onOverrideBigBangText = { dynamicBigBangText = it },
+                        onEscape = { appWindowManager.dismissAutoBubbleFor(bubbleWindowInfo.pasteId) },
+                        beaconFraction = anchorLayout.beaconFraction,
+                        isMac = isMac,
+                        isWindows = isWindows,
+                        reducedMotion = reducedMotion,
+                    )
+                }
             }
         }
     }
@@ -598,6 +687,8 @@ private fun BubbleWindowContent(
     hasOverriddenBigBangText: Boolean,
     fromSearchWindow: Boolean,
     requestInitialFocus: Boolean,
+    interactionFocusTrigger: Int,
+    onUserInteract: () -> Unit,
     subItemCount: Int,
     onOverrideBigBangText: (String) -> Unit,
     onEscape: () -> Unit,
@@ -659,6 +750,8 @@ private fun BubbleWindowContent(
                         pasteData = pasteData,
                         hasOverriddenText = hasOverriddenBigBangText,
                         requestInitialFocus = requestInitialFocus,
+                        focusRequestTrigger = interactionFocusTrigger,
+                        onUserInteract = onUserInteract,
                     )
                 }
                 BubbleWindowTab.SUB_ITEMS -> {
@@ -706,20 +799,25 @@ internal fun BubbleWindowShell(
     val highContrast = LocalSystemContrast.current != null
 
     // Stationary pure-opacity fade (zero scale, zero vertical translation) so hide->show
-    // transitions across non-bubble cards never bounce or shift pixels.
+    // transitions across non-bubble cards never bounce or shift pixels. On Windows (opaque DWM
+    // surface), skip the 0f alpha snap so HiDPI frames render immediately without stalling blank.
     val enterProgress = remember { Animatable(if (visible) 1f else 0f) }
-    LaunchedEffect(visible, showGeneration) {
+    LaunchedEffect(visible, showGeneration, isWindows) {
         if (visible) {
-            enterProgress.snapTo(if (reducedMotion) 0.85f else 0f)
-            enterProgress.animateTo(
-                targetValue = 1f,
-                animationSpec =
-                    if (reducedMotion) {
-                        tween(durationMillis = 80)
-                    } else {
-                        tween(durationMillis = 120, easing = AppleFluidOut)
-                    },
-            )
+            if (isWindows) {
+                enterProgress.snapTo(1f)
+            } else {
+                enterProgress.snapTo(if (reducedMotion) 0.85f else 0f)
+                enterProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec =
+                        if (reducedMotion) {
+                            tween(durationMillis = 80)
+                        } else {
+                            tween(durationMillis = 120, easing = AppleFluidOut)
+                        },
+                )
+            }
         } else {
             enterProgress.snapTo(0f)
         }
@@ -750,8 +848,8 @@ internal fun BubbleWindowShell(
 
     val progress = enterProgress.value.coerceIn(0f, 1f)
 
-    // Pure-opacity crossfade with zero scale and zero translation across macOS, Windows, and Linux.
-    // On Windows (opaque DWM-rounded window), fade inner content so the native DWM surface never flashes.
+    // Pure-opacity crossfade with zero scale and zero translation on macOS and Linux.
+    // On Windows (opaque DWM-rounded window), render immediately at full opacity with no 0f layer.
     val outerLayerModifier =
         if (isWindows) {
             Modifier
@@ -760,14 +858,7 @@ internal fun BubbleWindowShell(
                 alpha = progress
             }
         }
-    val innerLayerModifier =
-        if (isWindows) {
-            Modifier.graphicsLayer {
-                alpha = progress
-            }
-        } else {
-            Modifier
-        }
+    val innerLayerModifier = Modifier
 
     Box(
         modifier =

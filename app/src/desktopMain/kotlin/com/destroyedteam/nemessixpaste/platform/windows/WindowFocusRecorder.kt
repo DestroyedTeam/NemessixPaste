@@ -93,9 +93,15 @@ class WindowFocusRecorder(
             INSTANCE.GetWindowTextW(hwnd, buffer, titleLength + 1)
             title = Native.toString(buffer).trim()
 
-            if (title == appWindowManager.mainWindowTitle ||
-                title == appWindowManager.searchWindowTitle
-            ) {
+            val ignoredWindow =
+                isIgnoredNemessixWindowTitle(
+                    title = title,
+                    mainWindowTitle = appWindowManager.mainWindowTitle,
+                    searchWindowTitle = appWindowManager.searchWindowTitle,
+                    bubbleWindowTitle = appWindowManager.bubbleWindowTitle,
+                    permissionGuideHudTitle = appWindowManager.permissionGuideHudTitle,
+                )
+            if (ignoredWindow) {
                 return false
             }
         }
@@ -112,4 +118,19 @@ class WindowFocusRecorder(
 
         return isValidWindow
     }
+}
+
+internal fun isIgnoredNemessixWindowTitle(
+    title: String,
+    mainWindowTitle: String,
+    searchWindowTitle: String,
+    bubbleWindowTitle: String,
+    permissionGuideHudTitle: String,
+): Boolean {
+    val normalized = title.trim()
+    if (normalized.isEmpty()) return false
+    return normalized == mainWindowTitle ||
+        normalized == searchWindowTitle ||
+        normalized == bubbleWindowTitle ||
+        normalized == permissionGuideHudTitle
 }
