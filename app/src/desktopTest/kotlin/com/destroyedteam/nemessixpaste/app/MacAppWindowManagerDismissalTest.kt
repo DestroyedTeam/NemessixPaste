@@ -5,6 +5,7 @@ import androidx.compose.ui.window.WindowState
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import java.awt.Rectangle
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -17,6 +18,7 @@ class MacAppWindowManagerDismissalTest {
                     every { getMainWindowState() } returns WindowState()
                     every { getSearchWindowState(any()) } returns WindowState()
                     every { lastSearchUsableTopY } returns 0.dp
+                    every { lastSearchUsableBounds } returns Rectangle(0, 0, 0, 0)
                 }
             val windows = TestWindowManager(size, MockOS())
             for (stillOwned in listOf(true, false)) {
