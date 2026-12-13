@@ -828,6 +828,13 @@ class SyncV4ReliabilityV034LiveTest {
                 val idB = nodeB.syncGroupService.getLocalIdentity().deviceId
                 val idC = nodeC.syncGroupService.getLocalIdentity().deviceId
 
+                // Install real cross-subnet & asymmetric firewall topology BEFORE pairing so
+                // A <-> C and outbound B -> C can never establish direct channels at any point.
+                nodeA.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.blockedOutboundEndpoints.add(nodeA.endpoint)
+                nodeB.blockedOutboundEndpoints.add(nodeC.endpoint)
+                nodeC.advertiseLocalEndpoints = false
+
                 val winA = nodeA.pairingCoordinator.openWorkbench(role = GroupMemberRecord.ROLE_ADMIN)
                 assertTrue(
                     nodeB.pairingCoordinator.joinPeer(pin = winA.pin, targetEndpoint = nodeA.endpoint).paired,
@@ -845,43 +852,13 @@ class SyncV4ReliabilityV034LiveTest {
                         nodeC.syncGroupService.getActiveMembers().mapTo(HashSet()) { it.deviceId } == expected
                 }
 
-                // Simulate cross-subnet firewall FIRST so no concurrent gossip/status coroutine can
-                // re-establish a direct A<->C or outbound B->C channel while we tear down existing channels.
-                nodeA.blockedOutboundEndpoints.add(nodeC.endpoint)
-                nodeC.blockedOutboundEndpoints.add(nodeA.endpoint)
-                nodeB.blockedOutboundEndpoints.add(nodeC.endpoint)
-                nodeC.advertiseLocalEndpoints = false
-
-                // 1) Isolate A <-> C completely (A only reaches B; C only reaches B).
-                nodeA.channelArbiter.removeCandidate(idC, nodeC.endpoint)
-                nodeA.channelArbiter.handlePrimaryFailure(idC)
-                nodeA.activeConnections.closePeerConnections(idC, "Cross-subnet isolation")
-                nodeA.sessionRegistry.evictPeer(idC)
-
-                nodeC.channelArbiter.removeCandidate(idA, nodeA.endpoint)
-                nodeC.channelArbiter.handlePrimaryFailure(idA)
-                nodeC.activeConnections.closePeerConnections(idA, "Cross-subnet isolation")
-                nodeC.sessionRegistry.evictPeer(idA)
-
-                // 2) Clear C's outbound endpoint from B's arbiter so B can ONLY reach C via C's inbound WS!
-                nodeB.channelArbiter.removeCandidate(idC, nodeC.endpoint)
-                nodeB.channelArbiter.handlePrimaryFailure(idC)
-                nodeB.activeConnections.closePeerConnections(idC, "Reset for inbound-only WS")
-                nodeB.sessionRegistry.evictPeer(idC)
-                nodeC.activeConnections.closePeerConnections(idB, "Reset for inbound-only WS")
-                nodeC.sessionRegistry.evictPeer(idB)
-
-                awaitCondition(timeoutMs = 5_000L, description = "Previous B<->C WS sessions closed") {
-                    nodeB.activeConnections.getPrimaryConnection(idC) == null &&
-                        nodeC.activeConnections.getPrimaryConnection(idB) == null
-                }
-
-                // C dials outbound WS into B; B has NO outbound endpoint candidate for C!
-                nodeC.runtimeService.onPeerPaired(idB, listOf(nodeB.endpoint))
-                awaitCondition(timeoutMs = 10_000L, description = "C establishes inbound WS session into B") {
+                // Wait for C's outbound (B's inbound) WS session into B; B has NO outbound route to C.
+                awaitCondition(timeoutMs = 15_000L, description = "C establishes inbound WS session into B") {
                     val connOnB = nodeB.activeConnections.getPrimaryConnection(idC)
                     val lookup = connOnB?.let { nodeB.sessionRegistry.lookupForRequest(it.sessionIdB64) }
-                    lookup is L1SessionLookup.Active && !lookup.entry.isInitiator
+                    nodeC.activeConnections.getPrimaryConnection(idB) != null &&
+                        lookup is L1SessionLookup.Active &&
+                        !lookup.entry.isInitiator
                 }
                 assertNull(nodeA.runtimeService.resolveActivePeerChannel(idC))
                 assertNull(nodeC.runtimeService.resolveActivePeerChannel(idA))
