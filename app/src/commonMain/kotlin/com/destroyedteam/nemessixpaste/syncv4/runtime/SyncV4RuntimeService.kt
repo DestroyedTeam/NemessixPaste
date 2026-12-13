@@ -96,6 +96,8 @@ class SyncV4RuntimeService(
     private val revocationMutex = Mutex()
     private val peerConnectMutexGuard = Mutex()
     private val peerConnectMutexes = HashMap<String, Mutex>()
+    private val gossipedEndpointsMutex = Mutex()
+    private val gossipedEndpointsByPeer = HashMap<String, MutableSet<String>>()
     private val managedSessions = mutableMapOf<String, Job>()
     private var lastRevocationRotationAtMs: Long = 0L
     private var scope: CoroutineScope? = null
@@ -181,6 +183,7 @@ class SyncV4RuntimeService(
                 managedSessions.values.forEach { it.cancel() }
                 managedSessions.clear()
             }
+            gossipedEndpointsMutex.withLock { gossipedEndpointsByPeer.clear() }
             activeConnections.closeAll()
             sessionRegistry.closeAll()
         }
@@ -392,6 +395,7 @@ class SyncV4RuntimeService(
             managedSessions.values.forEach { it.cancel() }
             managedSessions.clear()
         }
+        gossipedEndpointsMutex.withLock { gossipedEndpointsByPeer.clear() }
         runCatching { activeConnections.closeAll("Local identity rotated") }
         runCatching { sessionRegistry.closeAll() }
         runCatching { channelArbiter.clearAllState() }
@@ -527,11 +531,54 @@ class SyncV4RuntimeService(
         discovered: com.destroyedteam.nemessixpaste.syncv4.contracts.DiscoveredPeerEndpoint,
     ) {
         if (discovered.removed) {
+            gossipedEndpointsMutex.withLock {
+                gossipedEndpointsByPeer[discovered.deviceId]?.remove(discovered.endpoint)
+            }
             channelArbiter.removeCandidate(discovered.deviceId, discovered.endpoint)
             return
         }
         upsertCandidate(discovered.deviceId, discovered.endpoint, discovered.source)
+        val isNewEndpoint =
+            gossipedEndpointsMutex.withLock {
+                gossipedEndpointsByPeer.getOrPut(discovered.deviceId) { LinkedHashSet() }.add(discovered.endpoint)
+            }
+        if (isNewEndpoint) {
+            scope?.launch {
+                runCatching { gossipSinglePeerEndpoint(discovered.deviceId, discovered.endpoint) }
+            }
+        }
         ensurePeerConnected(discovered.deviceId)
+    }
+
+    private suspend fun gossipSinglePeerEndpoint(
+        subjectDeviceId: String,
+        endpoint: String,
+    ) {
+        val localId = runCatching { localDeviceId() }.getOrNull() ?: return
+        if (subjectDeviceId == localId || endpoint.isBlank()) return
+        val activeMembers =
+            runCatching { syncGroupService.getActiveMembers() }
+                .getOrDefault(emptyList())
+                .filter { it.state == GroupMemberRecord.STATE_ACTIVE }
+        if (activeMembers.none { it.deviceId == subjectDeviceId }) return
+        val payload =
+            json
+                .encodeToString(WsV4EndpointAnnouncePayload(subjectDeviceId, listOf(endpoint)))
+                .encodeToByteArray()
+        activeMembers.forEach { member ->
+            val targetPeerId = member.deviceId
+            if (targetPeerId == localId || targetPeerId == subjectDeviceId) return@forEach
+            val liveConn = activeConnections.getPrimaryConnection(targetPeerId) ?: return@forEach
+            val liveSession = activeSessionForConnection(liveConn) ?: return@forEach
+            sendEncryptedWsV4Frame(
+                crypto = crypto,
+                sessionRegistry = sessionRegistry,
+                conn = liveConn,
+                sessionHandle = liveSession.handle,
+                frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                plaintext = payload,
+            )
+        }
     }
 
     private suspend fun upsertCandidate(
@@ -595,6 +642,9 @@ class SyncV4RuntimeService(
                                 onReceivePasteEnvelope = onReceivePasteEnvelope,
                                 onPeerEndpointsDiscovered = { deviceId, endpoints ->
                                     endpoints.forEach { upsertCandidate(deviceId, it, EndpointDiscoverySource.GOSSIP) }
+                                    if (endpoints.isNotEmpty() && deviceId != localDeviceId()) {
+                                        runtimeScope.launch { runCatching { ensurePeerConnected(deviceId) } }
+                                    }
                                 },
                                 onHandshakeComplete = { entry -> ready?.complete(entry) },
                                 pendingPullRequests = pendingPullRequests,

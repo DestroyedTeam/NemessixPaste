@@ -712,6 +712,24 @@ fun Routing.wsV4Routing(
                             ),
                         ).encodeToByteArray(),
             )
+            if (sessionEntry.peerHeadHashes.distinct().sorted() != currentHeads.distinct().sorted()) {
+                val allEvents = syncGroupService.getAllRosterEventsJson()
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = liveConn,
+                    sessionHandle = sessionEntry.handle,
+                    frameType = WsV4FrameType.ROSTER_EVENTS,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4RosterEventsPayload(
+                                    groupId = currentGroup.groupId,
+                                    eventsJson = allEvents,
+                                ),
+                            ).encodeToByteArray(),
+                )
+            }
             val localEps = runCatching { localEndpointsProvider() }.getOrDefault(emptyList())
             sendEncryptedWsV4Frame(
                 crypto = crypto,
@@ -728,20 +746,27 @@ fun Routing.wsV4Routing(
                             ),
                         ).encodeToByteArray(),
             )
-            if (sessionEntry.peerHeadHashes.distinct().sorted() != currentHeads.distinct().sorted()) {
-                val allEvents = syncGroupService.getAllRosterEventsJson()
+            val knownOtherEndpoints =
+                collectKnownActivePeerEndpoints(
+                    activeMembers = syncGroupService.getActiveMembers(),
+                    localDeviceId = identity.deviceId,
+                    excludePeerId = sessionEntry.peerDeviceId,
+                    gossipEndpointProvider = gossipEndpointProvider,
+                    channelArbiter = channelArbiter,
+                )
+            knownOtherEndpoints.forEach { (otherDeviceId, otherEndpoints) ->
                 sendEncryptedWsV4Frame(
                     crypto = crypto,
                     sessionRegistry = sessionRegistry,
                     conn = liveConn,
                     sessionHandle = sessionEntry.handle,
-                    frameType = WsV4FrameType.ROSTER_EVENTS,
+                    frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
                     plaintext =
                         json
                             .encodeToString(
-                                WsV4RosterEventsPayload(
-                                    groupId = currentGroup.groupId,
-                                    eventsJson = allEvents,
+                                WsV4EndpointAnnouncePayload(
+                                    deviceId = otherDeviceId,
+                                    endpoints = otherEndpoints,
                                 ),
                             ).encodeToByteArray(),
                 )
@@ -1200,6 +1225,9 @@ class WsV4ClientConnector(
                                 WsV4RosterDigestPayload(group.groupId, group.activeKeyEpoch, localHeads),
                             ).encodeToByteArray(),
                 ).getOrThrow()
+                if (entry.peerHeadHashes.distinct().sorted() != localHeads.distinct().sorted()) {
+                    sendRosterEvents(conn, entry.handle, group.groupId)
+                }
                 sendEncryptedWsV4Frame(
                     crypto = crypto,
                     sessionRegistry = sessionRegistry,
@@ -1212,6 +1240,28 @@ class WsV4ClientConnector(
                                 WsV4EndpointAnnouncePayload(localIdentity.deviceId, localEndpointsProvider()),
                             ).encodeToByteArray(),
                 ).getOrThrow()
+                val knownOtherEndpoints =
+                    collectKnownActivePeerEndpoints(
+                        activeMembers = syncGroupService.getActiveMembers(),
+                        localDeviceId = localIdentity.deviceId,
+                        excludePeerId = entry.peerDeviceId,
+                        gossipEndpointProvider = gossipEndpointProvider,
+                        channelArbiter = channelArbiter,
+                    )
+                knownOtherEndpoints.forEach { (otherDeviceId, otherEndpoints) ->
+                    sendEncryptedWsV4Frame(
+                        crypto = crypto,
+                        sessionRegistry = sessionRegistry,
+                        conn = conn,
+                        sessionHandle = entry.handle,
+                        frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                        plaintext =
+                            json
+                                .encodeToString(
+                                    WsV4EndpointAnnouncePayload(otherDeviceId, otherEndpoints),
+                                ).encodeToByteArray(),
+                    ).getOrThrow()
+                }
                 if (onBuildCatchupRequest != null) {
                     val catchupReq =
                         runCatching { onBuildCatchupRequest() }
@@ -2079,6 +2129,36 @@ private suspend fun receiveBinaryPayload(
             else -> continue
         }
     }
+}
+
+private fun collectKnownActivePeerEndpoints(
+    activeMembers: List<GroupMemberRecord>,
+    localDeviceId: String,
+    excludePeerId: String,
+    gossipEndpointProvider: GossipEndpointProvider?,
+    channelArbiter: PeerChannelArbiterService?,
+): Map<String, List<String>> {
+    val gossipMap = gossipEndpointProvider?.snapshotEndpoints().orEmpty()
+    val activeChannels = channelArbiter?.activeChannels?.value.orEmpty()
+    val result = LinkedHashMap<String, List<String>>()
+    activeMembers.forEach { member ->
+        val memberId = member.deviceId
+        if (member.state != GroupMemberRecord.STATE_ACTIVE ||
+            memberId == localDeviceId ||
+            memberId == excludePeerId
+        ) {
+            return@forEach
+        }
+        val combined =
+            buildList {
+                activeChannels[memberId]?.endpoint?.takeIf { it.isNotBlank() }?.let { add(it) }
+                gossipMap[memberId].orEmpty().forEach { ep -> if (ep.isNotBlank()) add(ep) }
+            }.distinct()
+        if (combined.isNotEmpty()) {
+            result[memberId] = combined
+        }
+    }
+    return result
 }
 
 private const val WS_V4_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
