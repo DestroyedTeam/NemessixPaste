@@ -84,16 +84,30 @@ class WindowsPasteboardService(
             takeSnapshot = { event ->
                 if (sourceExclusionService.isExcluded(event.source)) {
                     logger.debug { "Ignoring excluded source: ${event.source}" }
-                    null
-                } else {
-                    // The AWT snapshot is a blocking native read (retried on failure);
-                    // keep it off the CPU worker pool.
-                    withContext(ioDispatcher) {
-                        controlUtils.exponentialBackoffUntilValid(
-                            initTime = 20L,
-                            maxTime = 1000L,
-                            isValidResult = ::isValidContents,
-                        ) {
+                    return@ClipboardEventPipeline null
+                }
+                if (withContext(ioDispatcher) { WindowClipboard.isConcealedOrExcluded() }) {
+                    logger.info {
+                        "Skipping clipboard capture due to concealed/excluded Windows clipboard marker"
+                    }
+                    return@ClipboardEventPipeline null
+                }
+                // The AWT snapshot is a blocking native read (retried on failure);
+                // keep it off the CPU worker pool.
+                withContext(ioDispatcher) {
+                    var abortRetry = false
+                    controlUtils.exponentialBackoffUntilValid(
+                        initTime = 20L,
+                        maxTime = 1000L,
+                        isValidResult = { abortRetry || isValidContents(it) },
+                    ) {
+                        if (WindowClipboard.isConcealedOrExcluded()) {
+                            abortRetry = true
+                            logger.info {
+                                "Skipping clipboard capture due to concealed/excluded Windows clipboard marker"
+                            }
+                            null
+                        } else {
                             getPasteboardContentsBySafe()?.let { contents ->
                                 // Keep our in-process owner object recognizable so the consume
                                 // stage still ignores our own write. External clipboard snapshots
@@ -101,7 +115,14 @@ class WindowsPasteboardService(
                                 if (isSelfPublishedTransferable(contents)) {
                                     contents
                                 } else {
-                                    WindowClipboard.withFidelitySnapshot(contents)
+                                    val hadValidContents = isValidContents(contents)
+                                    val snapshot = WindowClipboard.withFidelitySnapshot(contents)
+                                    if (hadValidContents && !isValidContents(snapshot)) {
+                                        abortRetry = true
+                                        null
+                                    } else {
+                                        snapshot
+                                    }
                                 }
                             }
                         }

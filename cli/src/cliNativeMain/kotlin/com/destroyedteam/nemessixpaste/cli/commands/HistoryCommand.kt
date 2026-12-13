@@ -55,6 +55,10 @@ fun resolveListFormat(
 const val SORT_NEWEST = "newest"
 const val SORT_OLDEST = "oldest"
 
+/** Valid paste type filter names, matching core `PasteType.TYPES`. */
+internal val SUPPORTED_PASTE_TYPES =
+    arrayOf("text", "link", "image", "file", "html", "rtf", "color")
+
 fun buildListQuery(
     limit: Int,
     types: List<String>,
@@ -74,7 +78,11 @@ fun buildListQuery(
     return params.joinToString("&", prefix = "?")
 }
 
-class HistoryCommand : CliktCommand(name = "history") {
+class HistoryCommand internal constructor(
+    private val runOverride: (HistoryCommand.() -> Unit)?,
+) : CliktCommand(name = "history") {
+
+    constructor() : this(null)
 
     override fun help(context: Context): String = "List or search paste history"
 
@@ -87,11 +95,11 @@ class HistoryCommand : CliktCommand(name = "history") {
 
     private val limit by option("--limit", "-n", help = "Number of items to show").int().default(20)
 
-    private val types by option(
+    internal val types by option(
         "--type",
         "-t",
         help = "Filter by type (text, link, image, file, html, rtf, color); repeat to match any of several",
-    ).multiple()
+    ).choice(*SUPPORTED_PASTE_TYPES, ignoreCase = true).multiple()
 
     private val tag by option("--tag", "-g", help = "Filter by tag name")
 
@@ -103,7 +111,11 @@ class HistoryCommand : CliktCommand(name = "history") {
 
     private val format by listFormatOption()
 
-    override fun run() =
+    override fun run() {
+        runOverride?.let {
+            it()
+            return
+        }
         runCli { client ->
             val list =
                 client.getBody(
@@ -117,6 +129,7 @@ class HistoryCommand : CliktCommand(name = "history") {
                 ListFormat.TABLE -> printList(list)
             }
         }
+    }
 
     private fun searchQuery(): String? = query.joinToString(" ").ifBlank { null }
 

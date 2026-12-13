@@ -990,6 +990,10 @@ private suspend fun handlePasteDelete(
     id: Long,
     pasteDao: PasteDao,
 ) {
+    pasteDao.getNoDeletePasteData(id) ?: run {
+        call.respond(HttpStatusCode.NotFound, CliMessageDto("Paste #$id not found."))
+        return
+    }
     pasteDao
         .markDeletePasteData(id)
         .onSuccess {

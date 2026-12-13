@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -370,6 +371,8 @@ fun BigBangContentView(
     pasteData: PasteData? = null,
     hasOverriddenText: Boolean = false,
     requestInitialFocus: Boolean = true,
+    focusRequestTrigger: Int = 0,
+    onUserInteract: () -> Unit = {},
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
     val menuService = koinInject<DesktopPasteMenuService>()
@@ -385,6 +388,8 @@ fun BigBangContentView(
         isMac = platform.isMacos(),
         tokenCache = inspectorCache.tokenCache,
         requestInitialFocus = requestInitialFocus,
+        focusRequestTrigger = focusRequestTrigger,
+        onUserInteract = onUserInteract,
         onPaste = {},
         onPasteWithSelectionState = { text, hasSelection ->
             // Invoke the paste BEFORE hiding the bubble. The search paste action asynchronously
@@ -458,13 +463,21 @@ fun BigBangPanel(
     onClose: () -> Unit,
     onPasteWithSelectionState: ((text: String, hasSelection: Boolean) -> Unit)? = null,
     requestInitialFocus: Boolean = true,
+    focusRequestTrigger: Int = 0,
+    onUserInteract: () -> Unit = {},
 ) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val reducedMotion = LocalSearchShelfReducedMotion.current
     val panelFocusRequester = remember { FocusRequester() }
+    val latestOnUserInteract by rememberUpdatedState(onUserInteract)
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(requestInitialFocus, windowFocused) {
         if (requestInitialFocus || windowFocused) {
+            runCatching { panelFocusRequester.requestFocus() }
+        }
+    }
+    LaunchedEffect(focusRequestTrigger) {
+        if (focusRequestTrigger > 0) {
             runCatching { panelFocusRequester.requestFocus() }
         }
     }
@@ -661,10 +674,24 @@ fun BigBangPanel(
             Color(0xFFF3F6FB)
         }
 
+    val interactionFocusModifier =
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press) {
+                        latestOnUserInteract()
+                        runCatching { panelFocusRequester.requestFocus() }
+                    }
+                }
+            }
+        }
+
     Column(
         modifier =
             Modifier
                 .fillMaxSize()
+                .then(interactionFocusModifier)
                 .focusRequester(panelFocusRequester)
                 .focusable()
                 .onPreviewKeyEvent { event ->

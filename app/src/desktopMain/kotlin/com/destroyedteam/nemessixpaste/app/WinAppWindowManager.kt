@@ -66,7 +66,8 @@ class WinAppWindowManager(
 
     val bubbleHWND: HWND?
         get() {
-            if (_cachedBubbleHWND == null) {
+            val cached = _cachedBubbleHWND
+            if (cached == null || !INSTANCE.IsWindow(cached)) {
                 _cachedBubbleHWND = WindowsFocusUtils.findPasteWindow(bubbleWindowTitle)
             }
             return _cachedBubbleHWND
@@ -178,6 +179,7 @@ class WinAppWindowManager(
         if (getCurrentMainWindowInfo().presentationId != presentation || !getCurrentMainWindowInfo().show) return
         bringToBack(prepared, mainHWND, target)
         hideMainWindowIfPresentation(presentation)
+        hideBubbleWindow()
     }
 
     override suspend fun focusSearchWindow(windowTrigger: WindowTrigger): Boolean =
@@ -243,6 +245,11 @@ class WinAppWindowManager(
             windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
             bubbleHWND,
         )
+        withContext(mainDispatcher) {
+            bubbleComposeWindow?.let { window ->
+                (windowsRecallContentFocusTarget(window) ?: window).requestFocus()
+            }
+        }
     }
 
     override suspend fun hideSearchWindowAndRestoreFocus() {
@@ -331,6 +338,7 @@ class WinAppWindowManager(
                                                 WindowsFocusUtils.backToBack(
                                                     if (search) searchHWND else mainHWND,
                                                     target?.hwnd,
+                                                    auxiliaryWindows = listOfNotNull(bubbleHWND),
                                                 )
                                             } else {
                                                 INSTANCE.GetForegroundWindow() == target?.hwnd
@@ -365,6 +373,7 @@ class WinAppWindowManager(
                             } else {
                                 hideMainWindowIfPresentation(mainPresentation)
                             }
+                            hideBubbleWindow()
                         }
                     },
                 )
@@ -385,6 +394,7 @@ class WinAppWindowManager(
         target: WindowsPasteTarget? = capturedPasteTarget.value,
     ) {
         if (!canHandleUserInteraction()) return
+        val auxiliaryWindows = listOfNotNull(bubbleHWND)
         if (toPaste) {
             lazyShortcutKeysListener.value.beginPasteSuppression(
                 ShortcutKeysListener.PASTE_INJECTION_SUPPRESS_TIMEOUT,
@@ -397,7 +407,13 @@ class WinAppWindowManager(
                 pasteToWindowsTarget(
                     target = target,
                     isValid = { canHandleUserInteraction() && it.isValid() },
-                    restore = { WindowsFocusUtils.backToBack(backHWND, it?.hwnd) },
+                    restore = {
+                        WindowsFocusUtils.backToBack(
+                            backHWND,
+                            it?.hwnd,
+                            auxiliaryWindows = auxiliaryWindows,
+                        )
+                    },
                     isForeground = { INSTANCE.GetForegroundWindow() == it.hwnd },
                     paste = { WindowsFocusUtils.paste(keyCodes) },
                 )
@@ -406,6 +422,7 @@ class WinAppWindowManager(
             WindowsFocusUtils.backToBack(
                 backHWND,
                 target?.takeIf { it.isValid() }?.hwnd,
+                auxiliaryWindows = auxiliaryWindows,
             )
         }
     }

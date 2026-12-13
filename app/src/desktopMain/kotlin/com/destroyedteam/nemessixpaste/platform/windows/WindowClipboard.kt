@@ -4,24 +4,120 @@ import com.destroyedteam.nemessixpaste.core.nativecore.ImXmlDialect
 import com.destroyedteam.nemessixpaste.platform.windows.api.Kernel32
 import com.destroyedteam.nemessixpaste.platform.windows.api.User32
 import com.sun.jna.WString
+import com.sun.jna.platform.win32.BaseTSD
+import com.sun.jna.platform.win32.WinDef.HWND
+import com.sun.jna.ptr.IntByReference
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.awt.datatransfer.Transferable
 import java.nio.charset.Charset
+import com.sun.jna.platform.win32.Kernel32 as Win32Kernel32
 
 object WindowClipboard {
 
     private const val CF_HTML_NAME = ClipboardFormats.HTML_FORMAT_NAME
+    private const val MAX_MARKER_DWORD_BYTES = 64
+    private const val OPEN_CLIPBOARD_MAX_ATTEMPTS = 5
+    private const val OPEN_CLIPBOARD_INITIAL_BACKOFF_MS = 5L
 
     private val logger = KotlinLogging.logger {}
 
-    private val user32 = User32.INSTANCE
-    private val kernel32 = Kernel32.INSTANCE
+    private val user32: User32 by lazy { User32.INSTANCE }
+    private val kernel32: Kernel32 by lazy { Kernel32.INSTANCE }
+
+    private data class ClipboardWriteOutcome(
+        val success: Boolean,
+        val lastError: Int = 0,
+    )
+
+    /**
+     * Pure exclusion evaluator for Windows privacy, password-manager, and cloud-history markers.
+     */
+    internal fun shouldExcludeClipboard(
+        presentFormatNames: Set<String>,
+        dwordValues: Map<String, ByteArray?> = emptyMap(),
+    ): Boolean {
+        if (presentFormatNames.isEmpty()) return false
+        val normalizedPresent = presentFormatNames.mapTo(HashSet()) { it.lowercase() }
+
+        val hasPresenceExclusion =
+            ClipboardFormats.PRESENCE_EXCLUSION_FORMAT_NAMES.any { formatName ->
+                formatName.lowercase() in normalizedPresent
+            }
+        if (hasPresenceExclusion) return true
+
+        return ClipboardFormats.ZERO_DWORD_EXCLUSION_FORMAT_NAMES.any { formatName ->
+            if (formatName.lowercase() !in normalizedPresent) {
+                false
+            } else {
+                val payload =
+                    dwordValues.entries
+                        .firstOrNull { (key, _) -> key.equals(formatName, ignoreCase = true) }
+                        ?.value
+                isZeroDwordPayload(payload)
+            }
+        }
+    }
+
+    private fun isZeroDwordPayload(bytes: ByteArray?): Boolean {
+        if (bytes == null || bytes.isEmpty()) return false
+        val checkLen = minOf(bytes.size, 4)
+        for (index in 0 until checkLen) {
+            if (bytes[index] != 0.toByte()) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Checks Windows privacy, password-manager, and cloud-history exclusion markers without
+     * touching `CF_UNICODETEXT`, `CF_HTML`, `CF_HDROP`, or image payloads.
+     */
+    fun isConcealedOrExcluded(): Boolean {
+        val hasPresenceMarker =
+            ClipboardFormats.PRESENCE_EXCLUSION_FORMAT_IDS.values.any { formatId ->
+                formatId != 0 && user32.IsClipboardFormatAvailable(formatId)
+            }
+        if (hasPresenceMarker) {
+            return true
+        }
+
+        val availableZeroDwordFormats =
+            ClipboardFormats.ZERO_DWORD_EXCLUSION_FORMAT_IDS.filter { (_, formatId) ->
+                formatId != 0 && user32.IsClipboardFormatAvailable(formatId)
+            }
+        if (availableZeroDwordFormats.isEmpty()) {
+            return false
+        }
+
+        if (!openClipboardWithRetry(ownerHwnd = null)) {
+            val lastError = lastWin32Error()
+            logger.warn {
+                "Failed to open clipboard to inspect exclusion DWORD markers (lastError=$lastError)"
+            }
+            return false
+        }
+
+        val dwordValues =
+            try {
+                availableZeroDwordFormats.mapValues { (_, formatId) ->
+                    readClipboardData(formatId, MAX_MARKER_DWORD_BYTES)
+                }
+            } finally {
+                user32.CloseClipboard()
+            }
+
+        return shouldExcludeClipboard(
+            presentFormatNames = availableZeroDwordFormats.keys,
+            dwordValues = dwordValues,
+        )
+    }
 
     /** Read the private nonce without keeping the native clipboard open during focus/input. */
     fun ownsPublication(expectedNonce: ByteArray?): Boolean {
         if (expectedNonce == null) return false
         val format = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
-        if (format == 0 || !user32.OpenClipboard(null)) return false
+        if (format == 0 || !openClipboardWithRetry(ownerHwnd = null)) return false
         return try {
             matchesClipboardOwnershipNonce(expectedNonce, readClipboardData(format))
         } finally {
@@ -31,9 +127,19 @@ object WindowClipboard {
 
     /** Captures text, lossless PNG, and Windows IM RichEdit formats before AWT normalization. */
     fun withFidelitySnapshot(delegate: Transferable): Transferable {
-        if (!user32.OpenClipboard(null)) {
-            logger.warn { "Failed to open clipboard for fidelity snapshot; using AWT data" }
-            return delegate
+        val sanitizedDelegate =
+            sanitizeWindowsCapturedTransferable(delegate) { blockedCount ->
+                logger.warn {
+                    "Filtered out $blockedCount blocked Windows network/UNC path(s) from clipboard file list"
+                }
+            } ?: return emptyWindowsCapturedTransferable()
+
+        if (!openClipboardWithRetry(ownerHwnd = null)) {
+            val lastError = lastWin32Error()
+            logger.warn {
+                "Failed to open clipboard for fidelity snapshot (lastError=$lastError); using AWT data"
+            }
+            return sanitizedDelegate
         }
 
         val rawFormats =
@@ -54,9 +160,9 @@ object WindowClipboard {
             }
 
         return if (rawFormats.isEmpty()) {
-            delegate
+            sanitizedDelegate
         } else {
-            WindowsFidelityTransferable(delegate, rawFormats)
+            WindowsFidelityTransferable(sanitizedDelegate, rawFormats)
         }
     }
 
@@ -93,12 +199,16 @@ object WindowClipboard {
 
         val ownershipFormat = user32.RegisterClipboardFormatW(WString(WINDOWS_CLIPBOARD_OWNER_NATIVE_FORMAT))
         if (ownershipFormat == 0) {
-            logger.error { "Failed to register clipboard ownership format; skipping native overlay" }
+            val lastError = lastWin32Error()
+            logger.error {
+                "Failed to register clipboard ownership format (lastError=$lastError); skipping native overlay"
+            }
             return
         }
         val htmlFormat = html?.let { user32.RegisterClipboardFormatW(WString(CF_HTML_NAME)) }
         if (html != null && htmlFormat == 0) {
-            logger.error { "Failed to register $CF_HTML_NAME clipboard format" }
+            val lastError = lastWin32Error()
+            logger.error { "Failed to register $CF_HTML_NAME clipboard format (lastError=$lastError)" }
         }
         val pngFormat =
             validPngBytes?.let {
@@ -107,17 +217,28 @@ object WindowClipboard {
                 )
             }
         if (validPngBytes != null && pngFormat == 0) {
-            logger.error { "Failed to register $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME clipboard format" }
+            val lastError = lastWin32Error()
+            logger.error {
+                "Failed to register $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME clipboard format (lastError=$lastError)"
+            }
         }
         val imFormat =
             validImRichEdit?.let {
                 user32.RegisterClipboardFormatW(WString(it.formatName))
             }
         if (validImRichEdit != null && imFormat == 0) {
-            logger.error { "Failed to register ${validImRichEdit.formatName} clipboard format" }
+            val lastError = lastWin32Error()
+            logger.error {
+                "Failed to register ${validImRichEdit.formatName} clipboard format (lastError=$lastError)"
+            }
         }
-        if (!user32.OpenClipboard(null)) {
-            logger.error { "Failed to open clipboard to supplement fidelity formats" }
+
+        val sameProcessOwnerHwnd = resolveCurrentProcessClipboardOwner()
+        if (!openClipboardWithRetry(ownerHwnd = sameProcessOwnerHwnd)) {
+            val lastError = lastWin32Error()
+            logger.error {
+                "Failed to open clipboard to supplement fidelity formats (lastError=$lastError)"
+            }
             return
         }
 
@@ -145,33 +266,39 @@ object WindowClipboard {
             // competing writers out until CloseClipboard; our own format writes may advance the
             // sequence, so rechecking it after the overlay starts would reject our transaction.
             unicodeText?.let { text ->
-                if (!addClipboardData(ClipboardFormats.CF_UNICODETEXT, buildCfUnicodeTextClipboardPayload(text))) {
-                    logger.error { "Failed to add CF_UNICODETEXT format" }
-                }
+                supplementUnicodeTextIfNeeded(text)
             }
             if (html != null && htmlFormat != null && htmlFormat != 0) {
-                if (!addClipboardData(htmlFormat, buildCfHtmlClipboardPayload(html))) {
-                    logger.error { "Failed to add $CF_HTML_NAME format" }
+                val outcome = addClipboardData(htmlFormat, CF_HTML_NAME, buildCfHtmlClipboardPayload(html))
+                if (!outcome.success) {
+                    logger.error { "Failed to add $CF_HTML_NAME format (lastError=${outcome.lastError})" }
                 }
             }
             if (validPngBytes != null && pngFormat != null && pngFormat != 0) {
-                if (!addClipboardData(pngFormat, validPngBytes)) {
-                    logger.error { "Failed to add $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME format" }
+                val outcome = addClipboardData(pngFormat, WINDOWS_PNG_CLIPBOARD_FORMAT_NAME, validPngBytes)
+                if (!outcome.success) {
+                    logger.error {
+                        "Failed to add $WINDOWS_PNG_CLIPBOARD_FORMAT_NAME format (lastError=${outcome.lastError})"
+                    }
                 }
             }
             if (validImRichEdit != null && imFormat != null && imFormat != 0) {
-                if (!addClipboardData(imFormat, validImRichEdit.bytes)) {
-                    logger.error { "Failed to add ${validImRichEdit.formatName} format" }
+                val outcome = addClipboardData(imFormat, validImRichEdit.formatName, validImRichEdit.bytes)
+                if (!outcome.success) {
+                    logger.error {
+                        "Failed to add ${validImRichEdit.formatName} format (lastError=${outcome.lastError})"
+                    }
                 }
             }
             ansiText?.let { text ->
                 // Overwrite CF_TEXT while the same clipboard sequence remains
                 // exclusively open, so legacy compatibility cannot mix owners.
-                if (addAnsiText(text)) {
+                val outcome = addAnsiText(text)
+                if (outcome.success) {
                     logger.info { "Successfully supplemented CF_TEXT format" }
                     addLocale()
                 } else {
-                    logger.error { "Failed to add CF_TEXT format" }
+                    logger.error { "Failed to add CF_TEXT format (lastError=${outcome.lastError})" }
                 }
             }
         } finally {
@@ -180,56 +307,136 @@ object WindowClipboard {
     }
 
     /**
+     * Avoids redundant `SetClipboardData(CF_UNICODETEXT, ...)` calls when AWT has already placed
+     * identical `CF_UNICODETEXT` bytes on the clipboard, while still overlaying raw UTF-16LE bytes
+     * whenever AWT normalized bare LF line endings.
+     */
+    private fun supplementUnicodeTextIfNeeded(expectedText: String) {
+        val hasUnicodeOnClipboard = user32.IsClipboardFormatAvailable(ClipboardFormats.CF_UNICODETEXT)
+        if (hasUnicodeOnClipboard && readUnicodeText() == expectedText) {
+            return
+        }
+
+        val outcome =
+            addClipboardData(
+                format = ClipboardFormats.CF_UNICODETEXT,
+                formatLabel = "CF_UNICODETEXT",
+                data = buildCfUnicodeTextClipboardPayload(expectedText),
+            )
+        if (!outcome.success) {
+            if (hasUnicodeOnClipboard) {
+                logger.warn {
+                    "Could not replace AWT CF_UNICODETEXT overlay; keeping AWT CF_UNICODETEXT " +
+                        "(lastError=${outcome.lastError})"
+                }
+            } else {
+                logger.error { "Failed to add CF_UNICODETEXT format (lastError=${outcome.lastError})" }
+            }
+        }
+    }
+
+    private fun resolveCurrentProcessClipboardOwner(): HWND? {
+        val ownerHwnd = user32.GetClipboardOwner() ?: return null
+        val ownerPidRef = IntByReference()
+        user32.GetWindowThreadProcessId(ownerHwnd, ownerPidRef)
+        val currentPid = kernel32.GetCurrentProcessId()
+        return if (ownerPidRef.value != 0 && ownerPidRef.value == currentPid) {
+            ownerHwnd
+        } else {
+            null
+        }
+    }
+
+    private fun openClipboardWithRetry(
+        ownerHwnd: HWND?,
+        maxAttempts: Int = OPEN_CLIPBOARD_MAX_ATTEMPTS,
+    ): Boolean {
+        var delayMillis = OPEN_CLIPBOARD_INITIAL_BACKOFF_MS
+        repeat(maxAttempts) { attempt ->
+            if (user32.OpenClipboard(ownerHwnd)) {
+                return true
+            }
+            if (attempt < maxAttempts - 1) {
+                try {
+                    Thread.sleep(delayMillis)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+                delayMillis *= 2
+            }
+        }
+        if (ownerHwnd != null && user32.OpenClipboard(null)) {
+            return true
+        }
+        return false
+    }
+
+    private fun lastWin32Error(): Int = Win32Kernel32.INSTANCE.GetLastError()
+
+    /**
      * Add ANSI text format
      */
-    private fun addAnsiText(text: String): Boolean =
+    private fun addAnsiText(text: String): ClipboardWriteOutcome =
         runCatching {
-            // Get system code page
             val codePage = kernel32.GetACP()
             val charsetName = getCharsetForCodePage(codePage)
 
             logger.info { "Using code page: $codePage ($charsetName)" }
 
-            // Encode using system code page, add null terminator.
             addClipboardData(
-                ClipboardFormats.CF_TEXT,
-                "$text\u0000".toByteArray(Charset.forName(charsetName)),
+                format = ClipboardFormats.CF_TEXT,
+                formatLabel = "CF_TEXT",
+                data = "$text\u0000".toByteArray(Charset.forName(charsetName)),
             )
         }.getOrElse { e ->
             logger.error(e) { "Error adding CF_TEXT format" }
-            false
+            ClipboardWriteOutcome(success = false, lastError = lastWin32Error())
         }
 
     /** Sets one format without emptying or otherwise changing the clipboard. */
     private fun addClipboardData(
         format: Int,
+        formatLabel: String,
         data: ByteArray,
-    ): Boolean {
+    ): ClipboardWriteOutcome {
         val hGlobal =
             kernel32.GlobalAlloc(
                 GlobalMemoryFlags.GMEM_MOVEABLE or GlobalMemoryFlags.GMEM_SHARE,
-                data.size,
-            ) ?: run {
-                logger.error { "Memory allocation failed for clipboard format $format" }
-                return false
+                BaseTSD.SIZE_T(data.size.toLong()),
+            )
+        if (hGlobal == null) {
+            val lastError = lastWin32Error()
+            logger.error {
+                "Memory allocation failed for clipboard format $formatLabel " +
+                    "(format=$format, size=${data.size}, lastError=$lastError)"
             }
+            return ClipboardWriteOutcome(success = false, lastError = lastError)
+        }
 
         val ptr = kernel32.GlobalLock(hGlobal)
         if (ptr == null) {
+            val lastError = lastWin32Error()
             kernel32.GlobalFree(hGlobal)
-            logger.error { "Memory lock failed for clipboard format $format" }
-            return false
+            logger.error {
+                "Memory lock failed for clipboard format $formatLabel (format=$format, lastError=$lastError)"
+            }
+            return ClipboardWriteOutcome(success = false, lastError = lastError)
         }
 
-        ptr.write(0, data, 0, data.size)
+        if (data.isNotEmpty()) {
+            ptr.write(0, data, 0, data.size)
+        }
         kernel32.GlobalUnlock(hGlobal)
 
         // The system owns the allocation after a successful SetClipboardData call.
         val result = user32.SetClipboardData(format, hGlobal)
         if (result == null) {
+            val lastError = lastWin32Error()
             kernel32.GlobalFree(hGlobal)
+            return ClipboardWriteOutcome(success = false, lastError = lastError)
         }
-        return result != null
+        return ClipboardWriteOutcome(success = true)
     }
 
     private fun readUnicodeText(): String? {
@@ -270,12 +477,12 @@ object WindowClipboard {
         maxBytes: Int = Int.MAX_VALUE,
     ): ByteArray? {
         val handle = user32.GetClipboardData(format) ?: return null
-        val size = kernel32.GlobalSize(handle)
-        if (size <= 0 || size > maxBytes) return null
+        val size = kernel32.GlobalSize(handle).toLong()
+        if (size <= 0L || size > maxBytes.toLong()) return null
 
         val ptr = kernel32.GlobalLock(handle) ?: return null
         return try {
-            ptr.getByteArray(0, size)
+            ptr.getByteArray(0, size.toInt())
         } finally {
             kernel32.GlobalUnlock(handle)
         }
@@ -286,27 +493,29 @@ object WindowClipboard {
      */
     private fun addLocale() {
         runCatching {
-            // Check if locale information already exists
             if (user32.IsClipboardFormatAvailable(ClipboardFormats.CF_LOCALE)) {
                 return
             }
 
-            // Get current locale ID
             val lcid = kernel32.GetUserDefaultLCID()
             val lcidValue = lcid.toInt()
 
-            // Allocate memory to store LCID (4 bytes)
             val hGlobal =
                 kernel32.GlobalAlloc(
                     GlobalMemoryFlags.GMEM_MOVEABLE or GlobalMemoryFlags.GMEM_SHARE,
-                    4,
+                    BaseTSD.SIZE_T(4L),
                 )
-
-            if (hGlobal == null) return
+            if (hGlobal == null) {
+                val lastError = lastWin32Error()
+                logger.warn { "Failed to allocate CF_LOCALE clipboard memory (lastError=$lastError)" }
+                return
+            }
 
             val ptr = kernel32.GlobalLock(hGlobal)
             if (ptr == null) {
+                val lastError = lastWin32Error()
                 kernel32.GlobalFree(hGlobal)
+                logger.warn { "Failed to lock CF_LOCALE clipboard memory (lastError=$lastError)" }
                 return
             }
 
@@ -315,7 +524,9 @@ object WindowClipboard {
 
             val result = user32.SetClipboardData(ClipboardFormats.CF_LOCALE, hGlobal)
             if (result == null) {
+                val lastError = lastWin32Error()
                 kernel32.GlobalFree(hGlobal)
+                logger.warn { "Failed to set CF_LOCALE clipboard data (lastError=$lastError)" }
             } else {
                 logger.info { "Added locale information: $lcidValue (0x${lcidValue.toString(16)})" }
             }
@@ -334,14 +545,12 @@ object WindowClipboard {
             1252 -> "Windows-1252" // Western European
             65001 -> "UTF-8" // UTF-8
             else -> {
-                // Try using Cp + code page number
                 runCatching {
                     val cpName = "cp$codePage"
-                    // Test if this encoding is supported
                     "test".toByteArray(Charset.forName(cpName))
                     cpName
                 }.getOrElse {
-                    "GBK" // Default to GBK
+                    "GBK"
                 }
             }
         }

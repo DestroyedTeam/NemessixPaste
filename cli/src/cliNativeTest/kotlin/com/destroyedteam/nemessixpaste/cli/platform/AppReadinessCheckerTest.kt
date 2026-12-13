@@ -59,12 +59,14 @@ class AppReadinessCheckerTest {
         dir: Path,
         socketProber: suspend (CliEndpoint) -> Boolean = { false },
         processAlive: (Long) -> Boolean = { false },
+        appLockHeld: (Path) -> Boolean = { false },
         configReader: CliConfigReader = CliConfigReader(FakePathProvider(dir)),
     ): AppReadinessChecker =
         AppReadinessChecker(
             configReader = configReader,
             socketProber = socketProber,
             processAlive = processAlive,
+            appLockHeld = appLockHeld,
         )
 
     @Test
@@ -111,6 +113,49 @@ class AppReadinessCheckerTest {
                 AppLiveness.NOT_RUNNING,
                 checker(dir, socketProber = { false }, processAlive = { false }).probe(),
             )
+        }
+
+    @Test
+    fun probeReportsStartingWhenAppLockIsHeldWithoutEndpointFile() =
+        runTest {
+            val dir = tempDir()
+            var checkedPath: Path? = null
+            val liveness =
+                checker(
+                    dir,
+                    appLockHeld = { path ->
+                        checkedPath = path
+                        true
+                    },
+                ).probe()
+            assertEquals(AppLiveness.STARTING, liveness)
+            assertEquals(dir.resolve("app.lock"), checkedPath)
+        }
+
+    @Test
+    fun probeReportsNotRunningWhenStaleAppLockIsUnlockedWithoutEndpointFile() =
+        runTest {
+            val dir = tempDir()
+            FileSystem.SYSTEM.write(dir.resolve("app.lock")) { writeUtf8("") }
+            assertEquals(
+                AppLiveness.NOT_RUNNING,
+                checker(dir, appLockHeld = { false }).probe(),
+            )
+        }
+
+    @Test
+    fun probeReportsStartingWhenAppLockIsHeldDespiteStaleEndpointPid() =
+        runTest {
+            val dir = tempDir()
+            writeEndpoint(dir, pid = 4321)
+            val liveness =
+                checker(
+                    dir,
+                    socketProber = { false },
+                    processAlive = { false },
+                    appLockHeld = { it == dir.resolve("app.lock") },
+                ).probe()
+            assertEquals(AppLiveness.STARTING, liveness)
         }
 
     @Test

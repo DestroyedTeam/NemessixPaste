@@ -31,6 +31,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.SystemFlavorMap
 import java.awt.datatransfer.Transferable
+import java.awt.datatransfer.UnsupportedFlavorException
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -305,11 +306,213 @@ internal fun projectImRichEditForCapture(
     )
 }
 
-internal fun isWindowsUncPath(path: String): Boolean {
-    val trimmed = path.trim()
-    return trimmed.startsWith("\\\\") ||
-        trimmed.startsWith("//") ||
-        trimmed.startsWith("file:////", ignoreCase = true)
+private val LOCAL_FILE_URI_AUTHORITIES = setOf("localhost", "127.0.0.1", "[::1]")
+
+/**
+ * Pure-string predicate blocking Windows UNC, NT UNC, and non-localhost `file:` network paths.
+ *
+ * Performs **zero** filesystem or network I/O so untrusted clipboard paths cannot trigger
+ * outbound SMB / WebDAV / NTLM authentication handshakes.
+ */
+fun isBlockedWindowsNetworkPath(rawPath: String): Boolean {
+    val trimmed = rawPath.trim()
+    if (trimmed.isEmpty()) return false
+
+    if (trimmed.startsWith("file:", ignoreCase = true)) {
+        return isBlockedFileUri(trimmed.substring(5))
+    }
+
+    if (isNtUncPrefix(trimmed)) return true
+    if (isExtendedLocalDrivePath(trimmed)) return false
+    if (startsWithDoubleSeparator(trimmed)) return true
+
+    return false
+}
+
+internal fun isWindowsUncPath(path: String): Boolean = isBlockedWindowsNetworkPath(path)
+
+private fun isBlockedFileUri(afterScheme: String): Boolean {
+    if (afterScheme.isEmpty()) return false
+    val decoded = decodePercentSlashes(afterScheme)
+
+    if (startsWithDoubleSeparator(decoded)) {
+        val afterTwoSlashes = decoded.substring(2)
+        if (afterTwoSlashes.isEmpty()) return false
+
+        // Three or more slashes (empty authority): file:///C:/... is local, whereas
+        // file:////host/share or file://\\host\share is a UNC URI.
+        if (isSlash(afterTwoSlashes[0])) {
+            val withoutLeadingSlash = afterTwoSlashes.substring(1)
+            if (isExtendedLocalDrivePath(withoutLeadingSlash)) {
+                return false
+            }
+            if (withoutLeadingSlash.isNotEmpty() && isSlash(withoutLeadingSlash[0])) {
+                return true
+            }
+            return isNtUncPrefix(afterTwoSlashes) || isNtUncPrefix(withoutLeadingSlash)
+        }
+
+        val authorityEnd =
+            afterTwoSlashes.indexOfFirst { ch ->
+                isSlash(ch) || ch == '?' || ch == '#'
+            }
+        val authority =
+            if (authorityEnd >= 0) {
+                afterTwoSlashes.substring(0, authorityEnd)
+            } else {
+                afterTwoSlashes
+            }
+        if (authority.lowercase() !in LOCAL_FILE_URI_AUTHORITIES) {
+            return true
+        }
+
+        val remainingPath = if (authorityEnd >= 0) afterTwoSlashes.substring(authorityEnd) else ""
+        if (remainingPath.isEmpty()) return false
+        if (startsWithDoubleSeparator(remainingPath)) return true
+        if (isSlash(remainingPath[0])) {
+            val stripped = remainingPath.substring(1)
+            if (isNtUncPrefix(remainingPath) || isNtUncPrefix(stripped)) return true
+            if (startsWithDoubleSeparator(stripped) && !isExtendedLocalDrivePath(stripped)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    if (isNtUncPrefix(decoded)) return true
+    if (isSlash(decoded[0])) {
+        val stripped = decoded.substring(1)
+        if (isNtUncPrefix(stripped)) return true
+        if (startsWithDoubleSeparator(stripped) && !isExtendedLocalDrivePath(stripped)) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun decodePercentSlashes(input: String): String {
+    if ('%' !in input) return input
+    return input
+        .replace("%5C", "\\", ignoreCase = true)
+        .replace("%2F", "/", ignoreCase = true)
+}
+
+private fun isNtUncPrefix(value: String): Boolean =
+    value.length >= 7 &&
+        isSlash(value[0]) &&
+        value[1] == '?' &&
+        value[2] == '?' &&
+        isSlash(value[3]) &&
+        value.regionMatches(4, "UNC", 0, 3, ignoreCase = true) &&
+        (value.length == 7 || isSlash(value[7]))
+
+private fun isExtendedLocalDrivePath(value: String): Boolean =
+    value.length >= 6 &&
+        value[0] == '\\' &&
+        value[1] == '\\' &&
+        (value[2] == '?' || value[2] == '.') &&
+        isSlash(value[3]) &&
+        isAsciiDriveLetter(value[4]) &&
+        value[5] == ':' &&
+        (value.length == 6 || isSlash(value[6]))
+
+private fun startsWithDoubleSeparator(value: String): Boolean =
+    value.length >= 2 && isSlash(value[0]) && isSlash(value[1])
+
+private fun isSlash(ch: Char): Boolean = ch == '\\' || ch == '/'
+
+private fun isAsciiDriveLetter(ch: Char): Boolean = ch in 'A'..'Z' || ch in 'a'..'z'
+
+/**
+ * Filters blocked Windows network/UNC entries out of [DataFlavor.javaFileListFlavor] at capture
+ * time without touching the filesystem, preventing SMB / WebDAV probing in downstream consumers.
+ *
+ * Returns `null` when the transferable only carried blocked file-list entries and no other flavors
+ * remain after filtering.
+ */
+internal fun sanitizeWindowsCapturedTransferable(
+    delegate: Transferable,
+    onBlockedPaths: ((Int) -> Unit)? = null,
+): Transferable? {
+    if (!delegate.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+        return delegate
+    }
+    val rawData =
+        runCatching {
+            delegate.getTransferData(DataFlavor.javaFileListFlavor)
+        }.getOrNull() as? List<*>
+            ?: return delegate
+
+    val rawFiles = rawData.filterIsInstance<File>()
+    if (rawFiles.isEmpty()) {
+        return delegate
+    }
+    val safeFiles = rawFiles.filterNot { isBlockedWindowsNetworkPath(it.path) }
+    val blockedCount = rawFiles.size - safeFiles.size
+    if (blockedCount == 0) {
+        return delegate
+    }
+
+    onBlockedPaths?.invoke(blockedCount)
+
+    if (safeFiles.isEmpty()) {
+        val remainingFlavors =
+            delegate.transferDataFlavors
+                .filterNot { it == DataFlavor.javaFileListFlavor }
+                .toTypedArray()
+        if (remainingFlavors.isEmpty()) {
+            return null
+        }
+        return WindowsFilteredFileListTransferable(
+            delegate = delegate,
+            filteredFiles = null,
+            exposedFlavors = remainingFlavors,
+        )
+    }
+
+    return WindowsFilteredFileListTransferable(
+        delegate = delegate,
+        filteredFiles = safeFiles,
+        exposedFlavors = delegate.transferDataFlavors.copyOf(),
+    )
+}
+
+internal fun emptyWindowsCapturedTransferable(): Transferable = EmptyWindowsCapturedTransferable
+
+private object EmptyWindowsCapturedTransferable : Transferable {
+    override fun getTransferDataFlavors(): Array<DataFlavor> = emptyArray()
+
+    override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean = false
+
+    override fun getTransferData(flavor: DataFlavor?): Any = throw UnsupportedFlavorException(flavor)
+}
+
+private class WindowsFilteredFileListTransferable(
+    private val delegate: Transferable,
+    private val filteredFiles: List<File>?,
+    private val exposedFlavors: Array<DataFlavor>,
+) : Transferable {
+
+    override fun getTransferDataFlavors(): Array<DataFlavor> = exposedFlavors.copyOf()
+
+    override fun isDataFlavorSupported(flavor: DataFlavor?): Boolean =
+        when {
+            flavor == DataFlavor.javaFileListFlavor -> filteredFiles != null
+            else ->
+                flavor != null &&
+                    exposedFlavors.any { it == flavor } &&
+                    delegate.isDataFlavorSupported(flavor)
+        }
+
+    override fun getTransferData(flavor: DataFlavor?): Any {
+        if (flavor == DataFlavor.javaFileListFlavor) {
+            return filteredFiles?.toList() ?: throw UnsupportedFlavorException(flavor)
+        }
+        if (flavor == null || !isDataFlavorSupported(flavor)) {
+            throw UnsupportedFlavorException(flavor)
+        }
+        return delegate.getTransferData(flavor)
+    }
 }
 
 private fun toLocalFileUri(rawPath: String): String {

@@ -138,20 +138,22 @@ object WindowsFocusUtils {
     fun backToBack(
         backWindow: HWND?,
         previousHwnd: HWND?,
-    ): Boolean {
-        backWindow?.let { hwnd ->
-            user32.ShowWindow(hwnd, SW_HIDE)
-        }
-
-        return bringToFront(null, previousHwnd)
-    }
+        auxiliaryWindows: List<HWND?> = emptyList(),
+    ): Boolean =
+        hideWindowsAndRestoreTarget(
+            windowsToHide = auxiliaryWindows + backWindow,
+            previousHwnd = previousHwnd,
+            hideWindow = { hwnd -> user32.ShowWindow(hwnd, SW_HIDE) },
+            restoreTarget = { targetHwnd -> bringToFront(null, targetHwnd) },
+        )
 
     fun bringToBackAndPaste(
         backWindow: HWND?,
         previousHwnd: HWND?,
         keyCodes: List<Int>,
+        auxiliaryWindows: List<HWND?> = emptyList(),
     ) {
-        if (backToBack(backWindow, previousHwnd)) paste(keyCodes)
+        if (backToBack(backWindow, previousHwnd, auxiliaryWindows)) paste(keyCodes)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -213,4 +215,21 @@ object WindowsFocusUtils {
                 )
             }
         }
+}
+
+internal fun hideWindowsAndRestoreTarget(
+    windowsToHide: List<HWND?>,
+    previousHwnd: HWND?,
+    hideWindow: (HWND) -> Unit,
+    restoreTarget: (HWND?) -> Boolean,
+): Boolean {
+    val seen = LinkedHashSet<Long>()
+    for (hwnd in windowsToHide) {
+        if (hwnd == null) continue
+        val ptr = hwnd.pointer?.let(Pointer::nativeValue) ?: 0L
+        if (ptr != 0L && seen.add(ptr)) {
+            hideWindow(hwnd)
+        }
+    }
+    return restoreTarget(previousHwnd)
 }

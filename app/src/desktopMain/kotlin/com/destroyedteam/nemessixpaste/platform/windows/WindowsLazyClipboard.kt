@@ -7,6 +7,7 @@ import com.sun.jna.Function
 import com.sun.jna.Memory
 import com.sun.jna.Pointer
 import com.sun.jna.WString
+import com.sun.jna.platform.win32.BaseTSD
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinDef.LPARAM
 import com.sun.jna.platform.win32.WinDef.WPARAM
@@ -192,7 +193,7 @@ class WindowsLazyClipboard : AutoCloseable {
             val markerMem =
                 kernel32.GlobalAlloc(
                     GlobalMemoryFlags.GMEM_MOVEABLE or GlobalMemoryFlags.GMEM_ZEROINIT,
-                    1,
+                    BaseTSD.SIZE_T(1L),
                 )
             if (markerMem != null) {
                 user32.SetClipboardData(nemessixPasteFormatId, markerMem)
@@ -241,7 +242,7 @@ class WindowsLazyClipboard : AutoCloseable {
         val hMem =
             kernel32.GlobalAlloc(
                 GlobalMemoryFlags.GMEM_MOVEABLE or GlobalMemoryFlags.GMEM_ZEROINIT,
-                totalSize,
+                BaseTSD.SIZE_T(totalSize.toLong()),
             )
         if (hMem == null) {
             logger.error { "Failed to allocate memory for DROPFILES" }
