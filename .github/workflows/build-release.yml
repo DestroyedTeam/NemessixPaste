@@ -452,6 +452,27 @@ jobs:
             rm -rf output/debian
           fi
 
+      - name: Verify Rust Core Libraries inside Packaged Linux Artifacts
+        run: |
+          verified_x64=0
+          verified_arm64=0
+          for pkg in output/*.deb output/nemessixpaste-*-linux-*.tar.gz; do
+            [ -f "$pkg" ] || continue
+            case "$(basename "$pkg")" in
+              *amd64*|*x86_64*|*x64*)
+                python3 scripts/packaged-runtime-guard.py rust-core --package "$pkg" --target linux-x86-64
+                verified_x64=$((verified_x64 + 1))
+                ;;
+              *arm64*|*aarch64*)
+                python3 scripts/packaged-runtime-guard.py rust-core --package "$pkg" --target linux-aarch64
+                verified_arm64=$((verified_arm64 + 1))
+                ;;
+            esac
+          done
+          echo "Verified packaged Linux release artifacts: x86_64=$verified_x64, aarch64=$verified_arm64"
+          test "$verified_x64" -ge 1
+          test "$verified_arm64" -ge 1
+
       - name: CheckSum
         run: |
           legacy_artifact="$(find . -maxdepth 2 -type f -iname 'crosspaste-*' -print -quit)"

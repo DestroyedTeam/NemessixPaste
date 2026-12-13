@@ -72,10 +72,38 @@ jobs:
           java-version: '21'
           check-latest: true
 
-      - name: Install FUSE
+      - name: Install Linux packaging and cross-compilation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfuse2 file
+          sudo apt-get install -y libfuse2 file gcc-aarch64-linux-gnu
+
+      - name: Set up Rust toolchain for nemessix-core (x86_64 + aarch64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: Cache Rust nemessix-core build artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/nemessix-core/target
+          key: beta-linux-cargo-${{ hashFiles('crates/nemessix-core/Cargo.lock') }}
+          restore-keys: beta-linux-cargo-
+
+      - name: Build and stage Linux Rust core libraries (x86_64 + aarch64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          (cd crates/nemessix-core && cargo test --target x86_64-unknown-linux-gnu)
+          (cd crates/nemessix-core && cargo build --release --target x86_64-unknown-linux-gnu)
+          (cd crates/nemessix-core && cargo build --release --target aarch64-unknown-linux-gnu)
+          mkdir -p app/rust-core/linux-x86-64 app/rust-core/linux-aarch64
+          cp crates/nemessix-core/target/x86_64-unknown-linux-gnu/release/libnemessix_core.so app/rust-core/linux-x86-64/libnemessix_core.so
+          cp crates/nemessix-core/target/aarch64-unknown-linux-gnu/release/libnemessix_core.so app/rust-core/linux-aarch64/libnemessix_core.so
+          python3 scripts/packaged-runtime-guard.py rust-core --staging app/rust-core --target linux-x86-64
+          python3 scripts/packaged-runtime-guard.py rust-core --staging app/rust-core --target linux-aarch64
 
       - name: Set up AppImageTool
         run: |
@@ -107,7 +135,16 @@ jobs:
           key: openssl-linux-${{ hashFiles('**/openssl.yaml') }}
 
       - name: Build with Gradle
-        run: ./gradlew app:build -PintegrationTests
+        run: ./gradlew app:build -PintegrationTests -PrequiredRustCoreTargets=linux-x86-64,linux-aarch64
+
+      - name: Verify staged Linux Rust core libraries in app JAR
+        run: |
+          python3 scripts/packaged-runtime-guard.py rust-core --staging app/build/generated/rust --target linux-x86-64
+          python3 scripts/packaged-runtime-guard.py rust-core --staging app/build/generated/rust --target linux-aarch64
+          APP_JAR="$(find app/build/libs -maxdepth 1 -type f -name 'app-desktop-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | sort | head -n 1)"
+          test -n "$APP_JAR"
+          python3 scripts/packaged-runtime-guard.py rust-core --package "$APP_JAR" --target linux-x86-64
+          python3 scripts/packaged-runtime-guard.py rust-core --package "$APP_JAR" --target linux-aarch64
 
       - name: Cache Kotlin/Native toolchain
         uses: actions/cache@v5
@@ -125,7 +162,7 @@ jobs:
 
       - name: Prepare Conveyor config (Linux only)
         run: |
-          ./gradlew -q writeConveyorConfig -PappEnv=PRODUCTION
+          ./gradlew -q writeConveyorConfig -PappEnv=PRODUCTION -PrequiredRustCoreTargets=linux-x86-64,linux-aarch64
           mv app/generated.conveyor.conf generated.conveyor.conf
           node ./.github/scripts/rewriteConveyorConf.js generated.conveyor.conf
           node ./.github/scripts/processJarFiles.js "tesseract-.*-macosx-arm64.jar" generated.conveyor.conf
@@ -168,6 +205,27 @@ jobs:
           (cd beta-dist && sha256sum * > SHA256SUMS.txt)
           echo "Collected beta artifacts:"
           ls -la beta-dist
+
+      - name: Verify Rust core libraries inside packaged Linux artifacts
+        run: |
+          verified_x64=0
+          verified_arm64=0
+          for pkg in beta-dist/*.deb beta-dist/nemessixpaste-*-linux-*.tar.gz; do
+            [ -f "$pkg" ] || continue
+            case "$(basename "$pkg")" in
+              *amd64*|*x86_64*|*x64*)
+                python3 scripts/packaged-runtime-guard.py rust-core --package "$pkg" --target linux-x86-64
+                verified_x64=$((verified_x64 + 1))
+                ;;
+              *arm64*|*aarch64*)
+                python3 scripts/packaged-runtime-guard.py rust-core --package "$pkg" --target linux-aarch64
+                verified_arm64=$((verified_arm64 + 1))
+                ;;
+            esac
+          done
+          echo "Verified Linux beta artifacts: x86_64=$verified_x64, aarch64=$verified_arm64"
+          test "$verified_x64" -ge 1
+          test "$verified_arm64" -ge 1
 
       - name: Publish rolling "beta" pre-release
         env:

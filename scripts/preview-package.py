@@ -162,6 +162,7 @@ def verify(image, target):
     if paths["license"].read_bytes() != (ROOT / "app/third-party/licenses/openssl/LICENSE.txt").read_bytes():
         raise ValueError("Packaged OpenSSL license differs")
     subprocess.run([sys.executable, str(ROOT / "scripts/packaged-runtime-guard.py"), "identity", "--config", str(paths["launcherConfig"])], check=True, capture_output=True)
+    subprocess.run([sys.executable, str(ROOT / "scripts/packaged-runtime-guard.py"), "rust-core", "--package", str(image), "--target", target], check=True, capture_output=True)
     if target.startswith("windows-"):
         verify_windows_accessibility(image)
     if not target.startswith("windows-"):
@@ -325,6 +326,12 @@ def package(image, target, tag, output, installer=None):
         installer_src = Path(installer).resolve()
         if not installer_src.is_file() or not installer_src.stat().st_size:
             raise ValueError(f"Missing or empty installer package: {installer_src}")
+        if installer_src.suffix.lower() == ".deb":
+            subprocess.run(
+                [sys.executable, str(ROOT / "scripts/packaged-runtime-guard.py"), "rust-core", "--package", str(installer_src), "--target", target],
+                check=True,
+                capture_output=True,
+            )
         installer_dst = output / f"{stem}{installer_src.suffix}"
         shutil.copy2(installer_src, installer_dst)
         installer_sha = digest(installer_dst)

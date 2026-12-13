@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Stdlib-only package identity, native Rust core, and installed-process readiness guards."""
 import argparse
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import tarfile
+import tempfile
 import time
 import zipfile
 
@@ -254,6 +258,56 @@ def _find_zip_entry(zf, expected_entry):
     return None
 
 
+def _extract_deb_data_tar_bytes(deb_path: Path) -> bytes:
+    raw = deb_path.read_bytes()
+    if not raw.startswith(b"!<arch>\n"):
+        raise ValueError(f"Invalid Debian .deb archive (missing ar magic): {deb_path}")
+    offset = 8
+    while offset + 60 <= len(raw):
+        header = raw[offset : offset + 60]
+        if header[58:60] != b"`\n":
+            raise ValueError(f"Malformed ar member header in {deb_path} at offset {offset}")
+        member_name = header[0:16].decode("ascii", errors="replace").strip().rstrip("/")
+        size_text = header[48:58].decode("ascii", errors="replace").strip()
+        try:
+            member_size = int(size_text)
+        except ValueError as exc:
+            raise ValueError(f"Malformed ar member size {size_text!r} in {deb_path}") from exc
+        data_start = offset + 60
+        data_end = data_start + member_size
+        if data_end > len(raw):
+            raise ValueError(f"Truncated ar member {member_name!r} in {deb_path}")
+        if member_name.startswith("data.tar"):
+            return raw[data_start:data_end]
+        offset = data_end + (member_size % 2)
+    raise ValueError(f"Debian .deb archive is missing data.tar.* member: {deb_path}")
+
+
+def _extract_relevant_tar_members(tf: tarfile.TarFile, dest: Path, lib_name: str) -> None:
+    for member in tf.getmembers():
+        if not member.isfile():
+            continue
+        norm_name = member.name.replace("\\", "/").lstrip("/")
+        while norm_name.startswith("./"):
+            norm_name = norm_name[2:]
+        if not norm_name or ".." in Path(norm_name).parts:
+            continue
+        base = Path(norm_name).name
+        if not (base.endswith(".jar") or base == lib_name):
+            continue
+        target_path = dest / norm_name
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        src = tf.extractfile(member)
+        if src is not None:
+            with src:
+                target_path.write_bytes(src.read())
+
+
+def _is_tar_archive_path(path: Path) -> bool:
+    name = path.name.lower()
+    return name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tar"))
+
+
 def verify_rust_core_package(path, target):
     norm_target = normalize_rust_core_target(target)
     lib_name = RUST_CORE_LIB_NAMES[norm_target]
@@ -263,7 +317,46 @@ def verify_rust_core_package(path, target):
         raise ValueError(f"Rust core package path does not exist: {package_path}")
 
     if package_path.is_file():
-        if package_path.suffix.lower() in (".jar", ".zip") or zipfile.is_zipfile(package_path):
+        suffix_lower = package_path.suffix.lower()
+        if suffix_lower == ".deb":
+            with tempfile.TemporaryDirectory(prefix="nemessix-rust-core-deb-") as tmp:
+                extracted = Path(tmp)
+                dpkg_deb = shutil.which("dpkg-deb")
+                if dpkg_deb:
+                    try:
+                        subprocess.run(
+                            [dpkg_deb, "-x", str(package_path), str(extracted)],
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                        )
+                    except subprocess.CalledProcessError as exc:
+                        detail = (exc.stderr or exc.stdout or str(exc)).strip()
+                        raise ValueError(f"Failed to extract .deb {package_path}: {detail}") from exc
+                else:
+                    data_tar = _extract_deb_data_tar_bytes(package_path)
+                    try:
+                        with tarfile.open(fileobj=io.BytesIO(data_tar), mode="r:*") as tf:
+                            _extract_relevant_tar_members(tf, extracted, lib_name)
+                    except tarfile.TarError as exc:
+                        raise ValueError(f"Invalid .deb data.tar in {package_path}: {exc}") from exc
+                result = verify_rust_core_package(extracted, norm_target)
+                result["source"] = f"{package_path}!/{Path(result['source']).name}"
+                return result
+
+        if _is_tar_archive_path(package_path):
+            with tempfile.TemporaryDirectory(prefix="nemessix-rust-core-tar-") as tmp:
+                extracted = Path(tmp)
+                try:
+                    with tarfile.open(package_path, mode="r:*") as tf:
+                        _extract_relevant_tar_members(tf, extracted, lib_name)
+                except (tarfile.TarError, OSError) as exc:
+                    raise ValueError(f"Invalid tar archive {package_path}: {exc}") from exc
+                result = verify_rust_core_package(extracted, norm_target)
+                result["source"] = f"{package_path}!/{Path(result['source']).name}"
+                return result
+
+        if suffix_lower in (".jar", ".zip") or zipfile.is_zipfile(package_path):
             try:
                 with zipfile.ZipFile(package_path, "r") as zf:
                     matched_entry = _find_zip_entry(zf, expected_entry)

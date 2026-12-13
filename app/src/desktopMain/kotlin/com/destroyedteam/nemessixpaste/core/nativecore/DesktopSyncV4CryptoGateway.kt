@@ -33,7 +33,18 @@ class DesktopSyncV4CryptoGateway(
     override val isAvailable: Boolean
         get() = apiProvider() != null
 
-    private fun requireApi(): NemessixCoreApi = apiProvider() ?: error("nemessix_core native library is not loaded")
+    private fun requireApi(): NemessixCoreApi =
+        apiProvider()
+            ?: error(
+                buildString {
+                    append("nemessix_core native library is not loaded")
+                    NemessixCoreApi.LOAD_ERROR_SUMMARY?.let {
+                        append(" (")
+                        append(it)
+                        append(")")
+                    }
+                },
+            )
 
     private fun readAndFree(
         api: NemessixCoreApi,

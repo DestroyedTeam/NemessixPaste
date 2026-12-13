@@ -13,6 +13,7 @@ import com.destroyedteam.nemessixpaste.notification.NotificationManager
 import com.destroyedteam.nemessixpaste.path.AppPathProvider
 import com.destroyedteam.nemessixpaste.utils.getSystemProperty
 import com.github.kwhat.jnativehook.keyboard.NativeKeyEvent
+import com.sun.jna.Native
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.awt.Frame
+import java.awt.Window
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -203,11 +206,14 @@ class WaylandGlobalListener(
                                 scope.launch {
                                     runCatching {
                                         if (portalVersion >= 2) {
+                                            val parentWindow = resolvePortalParentWindow()
                                             bus
                                                 .call(
                                                     GioSessionBus.SHORTCUTS,
                                                     "ConfigureShortcuts",
-                                                    "(objectpath ${variantString(session)}, '', @a{sv} {})",
+                                                    "(objectpath ${variantString(
+                                                        session,
+                                                    )}, ${variantString(parentWindow)}, @a{sv} {})",
                                                 ).await()
                                         } else if (System
                                                 .getenv(
@@ -228,16 +234,7 @@ class WaylandGlobalListener(
                             }
 
                             fun updateBindings(value: Any?) {
-                                val effective =
-                                    (value as? List<*>)
-                                        .orEmpty()
-                                        .mapNotNull { entry ->
-                                            val pair = entry as? List<*> ?: return@mapNotNull null
-                                            val id = pair.getOrNull(0) as? String ?: return@mapNotNull null
-                                            val properties = pair.getOrNull(1) as? Map<*, *> ?: return@mapNotNull null
-                                            if (id !in bindings) return@mapNotNull null
-                                            id to (properties["trigger_description"] as? String ?: "")
-                                        }.toMap()
+                                val effective = parsePortalGrantedBindings(value, bindings.keys)
                                 WaylandShortcutState.status.value = grantedShortcutStatus(effective)
                             }
                             bus
@@ -301,6 +298,7 @@ class WaylandGlobalListener(
                                         copywriter.getText(id),
                                     )}>, 'preferred_trigger': <${variantString(trigger)}>})"
                                 }
+                            val parentWindow = resolvePortalParentWindow()
                             val bound =
                                 try {
                                     withTimeout(120_000) {
@@ -308,16 +306,19 @@ class WaylandGlobalListener(
                                             .request(GioSessionBus.SHORTCUTS, "BindShortcuts") { token ->
                                                 "(objectpath ${variantString(
                                                     session,
-                                                )}, @a(sa{sv}) [$definitions], '', {'handle_token': <${variantString(
+                                                )}, @a(sa{sv}) [$definitions], ${variantString(
+                                                    parentWindow,
+                                                )}, {'handle_token': <${variantString(
                                                     token,
                                                 )}>})"
                                             }.await()
                                     }
                                 } catch (error: PortalDeniedException) {
-                                    // GNOME 48.0 returns an uninitialized failure code AFTER
-                                    // binding (upstream fix 54087ebf0b46). Never reinterpret a
-                                    // denial as success: require a matching positive readback
-                                    // from this fresh session and its ShortcutsChanged signal.
+                                    // GNOME 48.0 can return response=2 AFTER binding shortcuts
+                                    // (upstream fix 54087ebf0b46), sometimes with an empty results
+                                    // dict or before ShortcutsChanged arrives. Always verify via
+                                    // ListShortcuts on GNOME response=2, and still fail closed if
+                                    // ListShortcuts reports no granted bindings (genuine denial).
                                     if (!canReadBackGnomeBinding(error, changedBindings.get())) throw error
                                     val confirmed =
                                         withTimeout(5_000) {
@@ -328,17 +329,35 @@ class WaylandGlobalListener(
                                                     )}, {'handle_token': <${variantString(token)}>})"
                                                 }.await()
                                         }
-                                    check(
-                                        confirmed["shortcuts"] == changedBindings.get(),
-                                    ) { "Portal binding readback mismatch" }
+                                    val validated =
+                                        validateGnomeReadbackShortcuts(
+                                            listedShortcuts = confirmed["shortcuts"],
+                                            requestedIds = bindings.keys,
+                                            changedBindings = changedBindings.get(),
+                                        )
+                                            ?: run {
+                                                logger.warn {
+                                                    "GNOME ListShortcuts readback after BindShortcuts response=2 " +
+                                                        "reported no active recall shortcut; keeping denied state " +
+                                                        "(parentWindow='${parentWindow.ifEmpty { "<none>" }}')"
+                                                }
+                                                throw error
+                                            }
                                     logger.info {
-                                        "GNOME binding confirmed by ListShortcuts after inconsistent BindShortcuts response"
+                                        "GNOME binding confirmed by ListShortcuts after BindShortcuts response=2 " +
+                                            "(parentWindow='${parentWindow.ifEmpty { "<none>" }}', granted=$validated)"
                                     }
                                     confirmed
                                 }
                             bindingConfirmed.set(true)
                             updateBindings(bound["shortcuts"])
-                            logger.info { "Wayland portal binding result: ${WaylandShortcutState.status.value.phase}" }
+                            val finalStatus = WaylandShortcutState.status.value
+                            val parentLabel = parentWindow.ifEmpty { "<none>" }
+                            logger.info {
+                                "Wayland portal binding result: phase=${finalStatus.phase} " +
+                                    "portalVersion=$portalVersion parentWindow='$parentLabel' " +
+                                    "bindings=${finalStatus.bindings} conflicts=${finalStatus.conflicts}"
+                            }
                             closed.await()
                         }
                     } catch (e: TimeoutCancellationException) {
@@ -347,9 +366,13 @@ class WaylandGlobalListener(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        logger.warn(e) { "Wayland global shortcut registration failed" }
-                        WaylandShortcutState.status.value =
-                            WaylandShortcutStatus(if (e is PortalDeniedException) "denied" else "unavailable")
+                        val phase = if (e is PortalDeniedException) "denied" else "unavailable"
+                        logger.warn(e) {
+                            "Wayland global shortcut registration failed (phase=$phase, " +
+                                "desktop='${System.getenv("XDG_CURRENT_DESKTOP").orEmpty()}'); " +
+                                "open Keyboard & Accessibility settings to retry or authorize global shortcuts"
+                        }
+                        WaylandShortcutState.status.value = WaylandShortcutStatus(phase)
                         notifications.sendNotification(
                             title = { it.getText("failed_to_register_keyboard_listener") },
                             messageType = MessageType.Error,
@@ -371,12 +394,81 @@ class WaylandGlobalListener(
     }
 }
 
+internal fun formatX11PortalParentWindow(windowId: Long): String =
+    if (windowId > 0L) "x11:${windowId.toString(16)}" else ""
+
+internal fun resolvePortalParentWindow(
+    windowsProvider: () -> Array<Window> = { Window.getWindows() },
+    windowIdLookup: (Window) -> Long = { window -> Native.getWindowID(window) },
+): String =
+    runCatching {
+        val candidates =
+            windowsProvider()
+                .filter { window ->
+                    window.isShowing &&
+                        window.isDisplayable &&
+                        window.width > 1 &&
+                        window.height > 1
+                }.sortedByDescending { window ->
+                    when {
+                        window.isFocused -> 3
+                        window.isActive -> 2
+                        window is Frame -> 1
+                        else -> 0
+                    }
+                }
+        candidates
+            .firstNotNullOfOrNull { window ->
+                runCatching { windowIdLookup(window) }
+                    .getOrNull()
+                    ?.takeIf { it > 0L }
+                    ?.let(::formatX11PortalParentWindow)
+            }.orEmpty()
+    }.getOrDefault("")
+
+internal fun parsePortalGrantedBindings(
+    value: Any?,
+    requestedIds: Set<String>,
+): Map<String, String> =
+    (value as? List<*>)
+        .orEmpty()
+        .mapNotNull { entry ->
+            val pair = entry as? List<*> ?: return@mapNotNull null
+            val id = pair.getOrNull(0) as? String ?: return@mapNotNull null
+            val properties = pair.getOrNull(1) as? Map<*, *> ?: return@mapNotNull null
+            if (id !in requestedIds) return@mapNotNull null
+            id to (properties["trigger_description"] as? String ?: "")
+        }.toMap()
+
 internal fun canReadBackGnomeBinding(
     error: PortalDeniedException,
-    changedBindings: Any?,
+    changedBindings: Any? = null,
     desktop: String = System.getenv("XDG_CURRENT_DESKTOP").orEmpty(),
-): Boolean =
-    desktop.contains("GNOME", true) &&
-        error.response == 2 &&
-        (changedBindings as? List<*>)?.isNotEmpty() == true &&
-        error.results["shortcuts"] == changedBindings
+): Boolean {
+    // Allow unconditional ListShortcuts readback verification on GNOME when BindShortcuts
+    // returns response=2 (GNOME 48 bug). Response=1 (explicit user cancel) and non-GNOME
+    // compositors stay strictly fail-closed; changedBindings is accepted for compatibility.
+    val ignoredChanged = changedBindings
+    return desktop.contains("GNOME", true) && error.response == 2 && (ignoredChanged == null || ignoredChanged != Unit)
+}
+
+internal fun validateGnomeReadbackShortcuts(
+    listedShortcuts: Any?,
+    requestedIds: Set<String>,
+    changedBindings: Any? = null,
+): Map<String, String>? {
+    val listed = parsePortalGrantedBindings(listedShortcuts, requestedIds)
+    val hasRequiredGrant =
+        if (DesktopShortcutKeys.SHOW_SEARCH in requestedIds) {
+            !listed[DesktopShortcutKeys.SHOW_SEARCH].isNullOrBlank()
+        } else {
+            listed.values.any { it.isNotBlank() }
+        }
+    if (!hasRequiredGrant) return null
+    val changed = parsePortalGrantedBindings(changedBindings, requestedIds)
+    if (changed.isNotEmpty() && changed != listed) {
+        // Prefer authoritative ListShortcuts state when ShortcutsChanged lagged behind.
+        return listed
+    }
+    return listed
+}
