@@ -4,6 +4,11 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.3.3] - 2026-12-13
+
+### Bug Fixes
+- **macos,bubble**: fix paste suppression bitmask, stuck modifier defense, and Bubble 0-selection paste (#46)
+
 ## [0.3.2] - 2026-12-10
 
 ### Bug Fixes
