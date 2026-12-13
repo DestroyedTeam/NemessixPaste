@@ -26,7 +26,14 @@ internal fun windowsRecallContentFocusTarget(window: Window): Component? =
         window.focusTraversalPolicy?.getDefaultComponent(window),
     ).firstOrNull { isWindowsRecallContentFocusOwner(window, it) }
 
-/** A dispatched Win32 activation is not an AWT keyboard-focus acknowledgement. */
+/**
+ * A dispatched Win32 activation is not an AWT keyboard-focus acknowledgement.
+ *
+ * When invoked from a Windows global hotkey (especially `Win+...` / `Alt+...`), the initial
+ * foreground request can collide with Windows Foreground Lock or modifier-key release handoff.
+ * Retry focus activation at a bounded cadence ([retryIntervalChecks] * [pollMillis], capped at
+ * [maxFocusAttempts]) while the same presentation remains active and unfocused.
+ */
 internal suspend fun <T : Any> awaitWindowsRecallFocus(
     isCurrent: () -> Boolean,
     acquireReadyWindow: () -> T?,
@@ -34,8 +41,14 @@ internal suspend fun <T : Any> awaitWindowsRecallFocus(
     requestFocus: (T) -> Unit,
     checks: Int = 41,
     pollMillis: Long = 25,
+    maxFocusAttempts: Int = 6,
+    retryIntervalChecks: Int = 3,
 ): Boolean {
+    require(maxFocusAttempts >= 1) { "maxFocusAttempts must be >= 1" }
+    require(retryIntervalChecks >= 1) { "retryIntervalChecks must be >= 1" }
     var target: T? = null
+    var attempts = 0
+    var lastAttemptCheck = -retryIntervalChecks
     repeat(checks) { check ->
         currentCoroutineContext().ensureActive()
         if (!isCurrent()) return false
@@ -43,14 +56,18 @@ internal suspend fun <T : Any> awaitWindowsRecallFocus(
         if (target != null && window !== target) return false
         if (window != null) {
             if (isFocused(window)) return true
-            if (target == null) {
+            val dueForAttempt =
+                attempts == 0 ||
+                    (attempts < maxFocusAttempts && check - lastAttemptCheck >= retryIntervalChecks)
+            if (dueForAttempt) {
                 target = window
+                attempts++
+                lastAttemptCheck = check
                 requestFocus(window)
                 if (!isCurrent()) return false
                 if (isFocused(window)) return true
             }
         }
-        // A single request, never a retry loop that steals focus from another app.
         if (check < checks - 1) delay(pollMillis)
     }
     return false

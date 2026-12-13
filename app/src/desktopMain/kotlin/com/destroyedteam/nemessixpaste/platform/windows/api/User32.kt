@@ -119,6 +119,8 @@ interface User32 : com.sun.jna.platform.win32.User32 {
         fWinIni: Int,
     ): Boolean
 
+    fun AllowSetForegroundWindow(dwProcessId: Int): Boolean
+
     companion object {
         val INSTANCE =
             Native.load(
@@ -160,5 +162,12 @@ interface User32 : com.sun.jna.platform.win32.User32 {
 
         const val EVENT_SYSTEM_FOREGROUND = 0x0003
         const val WINEVENT_OUTOFCONTEXT = 0x0000
+
+        const val ASFW_ANY = -1
+        const val VK_RMENU = 0xA5
+        const val VK_MENU_MASK = 0xFF
+        const val KEYEVENTF_EXTENDEDKEY = 0x0001
+        const val KEYEVENTF_KEYUP = 0x0002
+        const val WS_EX_TOPMOST = 0x00000008
     }
 }

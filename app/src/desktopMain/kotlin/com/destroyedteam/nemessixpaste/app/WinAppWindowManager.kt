@@ -21,6 +21,7 @@ import com.destroyedteam.nemessixpaste.platform.windows.api.WndEnumProc
 import com.destroyedteam.nemessixpaste.platform.windows.pasteToWindowsTarget
 import com.destroyedteam.nemessixpaste.platform.windows.publishAndDispatchWindowsPaste
 import com.destroyedteam.nemessixpaste.platform.windows.queryWindowsSessionState
+import com.destroyedteam.nemessixpaste.platform.windows.resolveValidCachedHwnd
 import com.destroyedteam.nemessixpaste.platform.windows.runWindowsPasteSequence
 import com.destroyedteam.nemessixpaste.utils.ioDispatcher
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
@@ -50,27 +51,38 @@ class WinAppWindowManager(
 
     val mainHWND: HWND?
         get() {
-            if (_cachedMainHWND == null) {
-                _cachedMainHWND = WindowsFocusUtils.findPasteWindow(mainWindowTitle, hideFromTaskbar = false)
-            }
-            return _cachedMainHWND
+            val resolved =
+                resolveValidCachedHwnd(
+                    cached = _cachedMainHWND,
+                    isWindowValid = INSTANCE::IsWindow,
+                    findWindow = { WindowsFocusUtils.findPasteWindow(mainWindowTitle, hideFromTaskbar = false) },
+                )
+            _cachedMainHWND = resolved
+            return resolved
         }
 
     val searchHWND: HWND?
         get() {
-            if (_cachedSearchHWND == null) {
-                _cachedSearchHWND = WindowsFocusUtils.findPasteWindow(searchWindowTitle)
-            }
-            return _cachedSearchHWND
+            val resolved =
+                resolveValidCachedHwnd(
+                    cached = _cachedSearchHWND,
+                    isWindowValid = INSTANCE::IsWindow,
+                    findWindow = { WindowsFocusUtils.findPasteWindow(searchWindowTitle) },
+                )
+            _cachedSearchHWND = resolved
+            return resolved
         }
 
     val bubbleHWND: HWND?
         get() {
-            val cached = _cachedBubbleHWND
-            if (cached == null || !INSTANCE.IsWindow(cached)) {
-                _cachedBubbleHWND = WindowsFocusUtils.findPasteWindow(bubbleWindowTitle)
-            }
-            return _cachedBubbleHWND
+            val resolved =
+                resolveValidCachedHwnd(
+                    cached = _cachedBubbleHWND,
+                    isWindowValid = INSTANCE::IsWindow,
+                    findWindow = { WindowsFocusUtils.findPasteWindow(bubbleWindowTitle) },
+                )
+            _cachedBubbleHWND = resolved
+            return resolved
         }
 
     private val winAppInfoCaches = WinAppInfoCaches(appInfo, userDataPathProvider, ioScope)
@@ -217,14 +229,29 @@ class WinAppWindowManager(
                             searchHWND?.let { it == INSTANCE.GetForegroundWindow() } == true
                     },
                     requestFocus = { window ->
-                        WindowsFocusUtils.bringToFront(
-                            windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
-                            searchHWND,
-                        )
-                        // Request the renderer's ordinary AWT focus, not JFrame focus. Focusing
-                        // ComposeWindow itself can strand Right/Enter at the frame on reopen;
-                        // the global Escape hook still works and masks that failure.
-                        windowsRecallContentFocusTarget(window)?.requestFocus()
+                        // Request the renderer's ordinary AWT focus while AttachThreadInput and
+                        // native foreground ownership are confirmed. Focusing ComposeWindow itself
+                        // can strand Right/Enter at the frame on reopen; respecting bringToFront's
+                        // confirmation prevents blind AWT focus calls when Foreground Lock rejects.
+                        val foregroundConfirmed =
+                            WindowsFocusUtils.bringToFront(
+                                prevThreadId = windowFocusRecorder.lastWinAppInfo.value?.getThreadId(winAppInfoCaches),
+                                searchWindow = searchHWND,
+                                onForegroundConfirmed = {
+                                    windowsRecallContentFocusTarget(window)?.let { contentTarget ->
+                                        if (!contentTarget.requestFocusInWindow()) {
+                                            contentTarget.requestFocus()
+                                        }
+                                    }
+                                },
+                            )
+                        if (foregroundConfirmed && !isWindowsRecallContentFocusOwner(window, window.focusOwner)) {
+                            windowsRecallContentFocusTarget(window)?.let { contentTarget ->
+                                if (!contentTarget.requestFocusInWindow()) {
+                                    contentTarget.requestFocus()
+                                }
+                            }
+                        }
                     },
                 )
             logger.info {

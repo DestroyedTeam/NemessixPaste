@@ -19,12 +19,20 @@ object WindowsFocusUtils {
 
     private val logger = KotlinLogging.logger {}
 
-    private val user32 = User32.INSTANCE
+    private val user32: User32 by lazy { User32.INSTANCE }
+
+    private val hwndTopmost = HWND(Pointer.createConstant(-1L))
+    private val hwndNoTopmost = HWND(Pointer.createConstant(-2L))
+
+    private const val SWP_NOSIZE = 0x0001
+    private const val SWP_NOMOVE = 0x0002
+    private const val SWP_SHOWWINDOW = 0x0040
 
     @Synchronized
     fun bringToFront(
         prevThreadId: Int?,
         searchWindow: HWND?,
+        onForegroundConfirmed: (() -> Unit)? = null,
     ): Boolean {
         val handle = searchWindow?.takeIf { user32.IsWindow(it) } ?: return false
         val targetIdentity = windowIdentity(handle) ?: return false
@@ -76,25 +84,124 @@ object WindowsFocusUtils {
                 result
             },
         ) {
-            if (windowIdentity(handle) != targetIdentity) {
-                logger.warn { "Native foreground target changed before activation: $targetIdentity" }
-                return@withWindowsInputAttachment false
-            }
             val foregroundBeforeActivation = user32.GetForegroundWindow()
-            val previouslyVisible =
-                user32.ShowWindow(handle, if (user32.IsIconic(handle)) SW_RESTORE else WinUser.SW_SHOW)
-            val broughtToTop = user32.BringWindowToTop(handle)
-            val foregroundSet = user32.SetForegroundWindow(handle)
+            var usedFallbackNudge = false
+            val confirmed =
+                activateWindowsForeground(
+                    targetStillValid = {
+                        val valid = windowIdentity(handle) == targetIdentity
+                        if (!valid) {
+                            logger.warn { "Native foreground target changed before activation: $targetIdentity" }
+                        }
+                        valid
+                    },
+                    tryDirectActivate = { attemptNativeForegroundActivation(handle) },
+                    allowSetForeground = {
+                        runCatching { user32.AllowSetForegroundWindow(User32.ASFW_ANY) }
+                    },
+                    tryNudgeActivate = {
+                        usedFallbackNudge = true
+                        withForegroundLockBypassKey(
+                            isKeyAlreadyDown = { (user32.GetAsyncKeyState(User32.VK_RMENU).toInt() and 0x8000) != 0 },
+                            pressKey = { sendSingleKeyInput(User32.VK_RMENU, User32.KEYEVENTF_EXTENDEDKEY) },
+                            releaseKey = {
+                                sendSingleKeyInput(
+                                    User32.VK_RMENU,
+                                    User32.KEYEVENTF_EXTENDEDKEY or User32.KEYEVENTF_KEYUP,
+                                )
+                            },
+                            action = { attemptNativeForegroundActivation(handle) },
+                        )
+                    },
+                    focusNativeWindow = {
+                        runCatching { user32.SetFocus(handle) }
+                    },
+                    onForegroundConfirmed = onForegroundConfirmed,
+                )
             val foregroundAfterActivation = user32.GetForegroundWindow()
-            val confirmed = foregroundAfterActivation == handle
-            // ShowWindow returns previous visibility; SetForegroundWindow has no LastError contract.
             logger.info {
-                "Native foreground confirmed=$confirmed target=$handle " +
-                    "before=$foregroundBeforeActivation after=$foregroundAfterActivation " +
-                    "showPreviouslyVisible=$previouslyVisible bringToTopResult=$broughtToTop " +
-                    "setForegroundResult=$foregroundSet"
+                "Native foreground confirmed=$confirmed fallbackNudge=$usedFallbackNudge target=$handle " +
+                    "before=$foregroundBeforeActivation after=$foregroundAfterActivation"
             }
             confirmed
+        }
+    }
+
+    private fun attemptNativeForegroundActivation(handle: HWND): Boolean {
+        val previouslyVisible =
+            user32.ShowWindow(handle, if (user32.IsIconic(handle)) SW_RESTORE else WinUser.SW_SHOW)
+        bumpWindowZOrder(handle)
+        val broughtToTop = user32.BringWindowToTop(handle)
+        val foregroundSet = user32.SetForegroundWindow(handle)
+        val confirmed = foregroundSet && user32.GetForegroundWindow() == handle
+        if (!confirmed) {
+            logger.debug {
+                "Native foreground attempt incomplete target=$handle " +
+                    "showPreviouslyVisible=$previouslyVisible bringToTopResult=$broughtToTop " +
+                    "setForegroundResult=$foregroundSet currentForeground=${user32.GetForegroundWindow()}"
+            }
+        }
+        return confirmed
+    }
+
+    private fun bumpWindowZOrder(handle: HWND) {
+        val exStyle = user32.GetWindowLong(handle, WinUser.GWL_EXSTYLE)
+        val flags = SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW
+        if ((exStyle and User32.WS_EX_TOPMOST) != 0) {
+            user32.SetWindowPos(handle, hwndTopmost, 0, 0, 0, 0, flags)
+        } else {
+            user32.SetWindowPos(handle, hwndTopmost, 0, 0, 0, 0, flags)
+            user32.SetWindowPos(handle, hwndNoTopmost, 0, 0, 0, 0, flags)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun sendSingleKeyInput(
+        virtualKey: Int,
+        flags: Int,
+    ): Boolean {
+        val inputs: Array<INPUT> = INPUT().toArray(1) as Array<INPUT>
+        inputs[0].type = DWORD(INPUT.INPUT_KEYBOARD.toLong())
+        inputs[0].input.setType("ki")
+        inputs[0].input.ki.wVk = WORD(virtualKey.toLong())
+        inputs[0].input.ki.wScan = WORD(0)
+        inputs[0].input.ki.dwFlags = DWORD(flags.toLong())
+        inputs[0].input.ki.time = DWORD(0)
+        inputs[0].input.ki.dwExtraInfo = ULONG_PTR(0)
+        return user32.SendInput(DWORD(1L), inputs, inputs[0].size()).toInt() == 1
+    }
+
+    /**
+     * Emits a balanced unassigned virtual key (`0xFF`) down/up pair on Windows whenever a
+     * `Win+...` or `Alt+...` global shortcut is swallowed inside `WH_KEYBOARD_LL`.
+     *
+     * Without this mask key, Windows Shell observes a lone `Win` or `Alt` press-and-release after
+     * the primary key is consumed and opens the Start Menu or activates the previous window's menu
+     * bar right as `SearchWindow` appears, stealing foreground focus. Because `0xFF` is neither a
+     * modifier nor a character key and is enqueued as a paired down+up batch, it cannot stick any
+     * modifier key.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun sendMenuMaskKey() {
+        if (!System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
+            return
+        }
+        runCatching {
+            val inputs: Array<INPUT> = INPUT().toArray(2) as Array<INPUT>
+            for (i in 0..1) {
+                inputs[i].type = DWORD(INPUT.INPUT_KEYBOARD.toLong())
+                inputs[i].input.setType("ki")
+                inputs[i].input.ki.wVk = WORD(User32.VK_MENU_MASK.toLong())
+                inputs[i].input.ki.wScan = WORD(0)
+                inputs[i].input.ki.time = DWORD(0)
+                inputs[i].input.ki.dwExtraInfo = ULONG_PTR(0)
+            }
+            inputs[0].input.ki.dwFlags = DWORD(0L)
+            inputs[1].input.ki.dwFlags = DWORD(User32.KEYEVENTF_KEYUP.toLong())
+            val sent = user32.SendInput(DWORD(2L), inputs, inputs[0].size()).toInt()
+            logger.debug { "Dispatched Windows menu mask key (vk=0xFF, sent=$sent/2)" }
+        }.onFailure { e ->
+            logger.warn(e) { "Failed to dispatch Windows menu mask key" }
         }
     }
 
@@ -233,3 +340,63 @@ internal fun hideWindowsAndRestoreTarget(
     }
     return restoreTarget(previousHwnd)
 }
+
+/**
+ * Coordinates direct foreground activation with a bounded Foreground Lock fallback nudge.
+ *
+ * When Windows rejects the initial `SetForegroundWindow` (e.g., background `WH_KEYBOARD_LL` hotkey
+ * or elevated foreground window blocking `AttachThreadInput`), grants `AllowSetForegroundWindow`
+ * and retries once through [tryNudgeActivate]. Native `SetFocus` and [onForegroundConfirmed] only
+ * run once foreground ownership is confirmed for the validated target.
+ */
+internal fun activateWindowsForeground(
+    targetStillValid: () -> Boolean,
+    tryDirectActivate: () -> Boolean,
+    allowSetForeground: () -> Unit,
+    tryNudgeActivate: () -> Boolean,
+    focusNativeWindow: () -> Unit,
+    onForegroundConfirmed: (() -> Unit)? = null,
+): Boolean {
+    if (!targetStillValid()) return false
+    var confirmed = tryDirectActivate()
+    if (!confirmed && targetStillValid()) {
+        allowSetForeground()
+        confirmed = tryNudgeActivate()
+    }
+    if (confirmed && targetStillValid()) {
+        focusNativeWindow()
+        onForegroundConfirmed?.invoke()
+    }
+    return confirmed
+}
+
+/**
+ * Presses an extended menu key around [action] only when it is not already physically held, and
+ * always emits the paired release in `finally` if press succeeded so modifiers can never stick.
+ */
+internal inline fun <T> withForegroundLockBypassKey(
+    isKeyAlreadyDown: () -> Boolean,
+    pressKey: () -> Boolean,
+    releaseKey: () -> Unit,
+    action: () -> T,
+): T {
+    val pressed = !isKeyAlreadyDown() && pressKey()
+    return try {
+        action()
+    } finally {
+        if (pressed) {
+            releaseKey()
+        }
+    }
+}
+
+internal fun resolveValidCachedHwnd(
+    cached: HWND?,
+    isWindowValid: (HWND) -> Boolean,
+    findWindow: () -> HWND?,
+): HWND? =
+    if (cached != null && isWindowValid(cached)) {
+        cached
+    } else {
+        findWindow()
+    }
