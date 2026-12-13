@@ -58,8 +58,14 @@ object WindowClipboard {
         }
     }
 
+    /**
+     * Evaluates a present zero-DWORD exclusion marker (`CanIncludeInClipboardHistory` /
+     * `CanUploadClipboardContentToCloud`) fail-closed: once `IsClipboardFormatAvailable` confirms
+     * the marker exists on the clipboard, an unreadable (`null`) or empty payload cannot prove the
+     * flag is non-zero and must still exclude the snapshot.
+     */
     private fun isZeroDwordPayload(bytes: ByteArray?): Boolean {
-        if (bytes == null || bytes.isEmpty()) return false
+        if (bytes == null || bytes.isEmpty()) return true
         val checkLen = minOf(bytes.size, 4)
         for (index in 0 until checkLen) {
             if (bytes[index] != 0.toByte()) {
@@ -93,9 +99,10 @@ object WindowClipboard {
         if (!openClipboardWithRetry(ownerHwnd = null)) {
             val lastError = lastWin32Error()
             logger.warn {
-                "Failed to open clipboard to inspect exclusion DWORD markers (lastError=$lastError)"
+                "Failed to open clipboard to inspect exclusion DWORD markers " +
+                    "(lastError=$lastError); failing closed to avoid capturing protected data"
             }
-            return false
+            return true
         }
 
         val dwordValues =

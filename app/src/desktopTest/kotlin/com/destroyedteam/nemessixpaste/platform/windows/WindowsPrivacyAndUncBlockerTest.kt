@@ -77,7 +77,7 @@ class WindowsPrivacyAndUncBlockerTest {
     }
 
     @Test
-    fun `CanIncludeInClipboardHistory and CanUploadClipboardContentToCloud exclude only when DWORD is zero`() {
+    fun `CanIncludeInClipboardHistory and CanUploadClipboardContentToCloud exclude when DWORD is zero or unreadable`() {
         val historyFmt = ClipboardFormats.CAN_INCLUDE_IN_CLIPBOARD_HISTORY_FORMAT_NAME
         val cloudFmt = ClipboardFormats.CAN_UPLOAD_TO_CLOUD_FORMAT_NAME
 
@@ -99,16 +99,24 @@ class WindowsPrivacyAndUncBlockerTest {
                 dwordValues = mapOf(historyFmt to dwordOne),
             ),
         )
-        assertFalse(
+        // Fail-closed: when the marker format is present on the clipboard, an unreadable (null)
+        // or empty payload cannot prove it is non-zero and must still exclude the snapshot.
+        assertTrue(
             WindowClipboard.shouldExcludeClipboard(
                 presentFormatNames = setOf(historyFmt),
                 dwordValues = mapOf(historyFmt to null),
             ),
         )
-        assertFalse(
+        assertTrue(
             WindowClipboard.shouldExcludeClipboard(
                 presentFormatNames = setOf(historyFmt),
                 dwordValues = mapOf(historyFmt to ByteArray(0)),
+            ),
+        )
+        assertTrue(
+            WindowClipboard.shouldExcludeClipboard(
+                presentFormatNames = setOf(cloudFmt),
+                dwordValues = emptyMap(),
             ),
         )
 

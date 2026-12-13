@@ -33,6 +33,16 @@ class CliTypeAndExitCodeTest {
     }
 
     @Test
+    fun pickRejectsInvalidTypeWithUsageErrorMappingToExitTwo() {
+        val error =
+            assertFailsWith<UsageError> {
+                PickCommand().parse(listOf("--type", "bogus"))
+            }
+        assertEquals(EXIT_CODE_USAGE, exitCodeForCliktError(error))
+        assertEquals(2, exitCodeForCliktError(error))
+    }
+
+    @Test
     fun historyAcceptsAllSupportedTypesCaseInsensitively() {
         var parsedTypes: List<String> = emptyList()
         val command = HistoryCommand { parsedTypes = types }
@@ -64,6 +74,34 @@ class CliTypeAndExitCodeTest {
     fun watchAcceptsAllSupportedTypesCaseInsensitively() {
         var parsedTypes: List<String> = emptyList()
         val command = WatchCommand { parsedTypes = types }
+        command.parse(
+            listOf(
+                "-t",
+                "TEXT",
+                "-t",
+                "Link",
+                "-t",
+                "IMAGE",
+                "-t",
+                "File",
+                "-t",
+                "HTML",
+                "-t",
+                "RTF",
+                "-t",
+                "CoLoR",
+            ),
+        )
+        assertEquals(
+            listOf("text", "link", "image", "file", "html", "rtf", "color"),
+            parsedTypes,
+        )
+    }
+
+    @Test
+    fun pickAcceptsAllSupportedTypesCaseInsensitively() {
+        var parsedTypes: List<String> = emptyList()
+        val command = PickCommand { parsedTypes = types }
         command.parse(
             listOf(
                 "-t",

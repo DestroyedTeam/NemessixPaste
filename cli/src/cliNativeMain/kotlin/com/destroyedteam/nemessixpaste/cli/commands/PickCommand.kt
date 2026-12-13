@@ -30,7 +30,11 @@ import kotlinx.serialization.builtins.ListSerializer
 /** fzf convention: cancelling an interactive picker exits 130. */
 const val EXIT_CODE_CANCELLED = 130
 
-class PickCommand : CliktCommand(name = "pick") {
+class PickCommand internal constructor(
+    private val runOverride: (PickCommand.() -> Unit)?,
+) : CliktCommand(name = "pick") {
+
+    constructor() : this(null)
 
     override fun help(context: Context): String = "Interactively search paste history and copy the selected paste"
 
@@ -47,11 +51,11 @@ class PickCommand : CliktCommand(name = "pick") {
         help = "Size of the fetched history window",
     ).int().default(100)
 
-    private val types by option(
+    internal val types by option(
         "--type",
         "-t",
         help = "Initial type filter (text, link, image, file, html, rtf, color); repeat for several",
-    ).multiple()
+    ).choice(*SUPPORTED_PASTE_TYPES, ignoreCase = true).multiple()
 
     private val tag by option("--tag", "-g", help = "Initial tag filter")
 
@@ -70,6 +74,10 @@ class PickCommand : CliktCommand(name = "pick") {
     private var sessionState: PickState? = null
 
     override fun run() {
+        runOverride?.let {
+            it()
+            return
+        }
         val info = terminal.terminalInfo
         if (!info.inputInteractive || !info.outputInteractive) {
             throw usageError(
