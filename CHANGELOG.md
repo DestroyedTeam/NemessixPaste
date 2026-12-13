@@ -4,6 +4,16 @@ All notable changes to **NemessixPaste** (maintained independently by DestroyedT
 
 For archived pre-fork history from upstream CrossPaste (`2.2.0` and earlier), see [`doc/UPSTREAM_CHANGELOG.md`](doc/UPSTREAM_CHANGELOG.md) and [`UPSTREAM_NOTICES.md`](UPSTREAM_NOTICES.md).
 
+## [0.3.4] - 2026-12-13
+
+### Bug Fixes
+- **syncv4**: reuse originSeq/eventId per pasteDataId on fanout/retry and dedup catch-up (#54)
+- **windows**: do not swallow WM_KEYUP in WH_KEYBOARD_LL to prevent stuck VK_SPACE (V034-LIVE-01) (#53)
+- **windows**: close v0.3.3 4-endpoint Windows audit findings (P0/P1/P2) (#51)
+- **mac,ui,i18n**: fix bubble focus bounce, CLI hot-reload, 10-locale parity, and macOS UX (#48)
+- **linux**: bundle ARM64 nemessix-core and harden GNOME Wayland window clamp & shortcuts (#49)
+- **syncv4**: v0.3.4 SyncGroup v4 reliability (catch-up, relay, WS pull, revoke/rejoin, rename) (#50)
+
 ## [0.3.3] - 2026-12-13
 
 ### Bug Fixes
