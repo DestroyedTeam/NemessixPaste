@@ -242,6 +242,13 @@ interface MacosApi : Library {
 
     fun requestAccessibilityPermissions(): Boolean
 
+    /**
+     * Live hardware modifier bitmask from `CGEventSource.flagsState(.combinedSessionState)`.
+     * `libuiohook` keeps its own static modifier mask that can stay stuck on macOS; this is the
+     * authoritative WindowServer view used to sanitize phantom modifiers.
+     */
+    fun getCurrentModifierFlags(): Int
+
     fun checkInputMonitoringPermissions(): Boolean
 
     fun requestInputMonitoringPermissions(): Boolean

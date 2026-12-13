@@ -73,6 +73,7 @@ import com.composables.icons.materialsymbols.rounded.Exit_to_app
 import com.composables.icons.materialsymbols.rounded.Image
 import com.composables.icons.materialsymbols.rounded.Link
 import com.composables.icons.materialsymbols.rounded.Title
+import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
@@ -102,10 +103,12 @@ private enum class SubItemFilter {
 fun SubItemInspectorView(
     pasteData: PasteData,
     onOpenBigBangWithText: (String) -> Unit,
+    fromSearchWindow: Boolean = false,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
     val inspectorCache = koinInject<InspectorAnalysisCache>()
     val menuService = koinInject<DesktopPasteMenuService>()
+    val appWindowManager = koinInject<DesktopAppWindowManager>()
 
     val cachedSubItems =
         remember(pasteData.id, pasteData.hash) {
@@ -121,6 +124,30 @@ fun SubItemInspectorView(
         subItems = subItems,
         copywriter = copywriter,
         onCopySubItems = { picked -> menuService.copyExtractedSubItems(picked) },
+        // Never leave the SUB_ITEMS tab without a Paste affordance: paste the picked sub-items, or
+        // the whole original item when nothing is picked (mirrors Big Bang's 0-selection behavior).
+        onPasteSubItems = { picked ->
+            if (picked.isNotEmpty()) {
+                menuService.pasteExtractedSubItems(picked, fromSearchWindow = fromSearchWindow)
+            } else if (fromSearchWindow) {
+                menuService.quickPasteFromSearchWindow(pasteData)
+            } else {
+                menuService.quickPasteFromMainWindow(pasteData)
+            }
+            if (!fromSearchWindow) {
+                appWindowManager.hideBubbleWindow()
+            }
+        },
+        onPasteWholeItem = {
+            if (fromSearchWindow) {
+                menuService.quickPasteFromSearchWindow(pasteData)
+            } else {
+                menuService.quickPasteFromMainWindow(pasteData)
+            }
+            if (!fromSearchWindow) {
+                appWindowManager.hideBubbleWindow()
+            }
+        },
         onSaveSubItemAs = { item -> menuService.saveSubItemAs(item) },
         onSaveSubItemsToFolder = { picked -> menuService.saveSubItemsToFolder(picked) },
         onOpenSubItem = { item -> menuService.openExtractedSubItem(item) },
@@ -136,6 +163,8 @@ fun SubItemInspectorPanel(
     subItems: List<ExtractedSubItem>,
     copywriter: GlobalCopywriter,
     onCopySubItems: (List<ExtractedSubItem>) -> Unit,
+    onPasteSubItems: (List<ExtractedSubItem>) -> Unit = {},
+    onPasteWholeItem: (() -> Unit)? = null,
     onSaveSubItemAs: (ExtractedSubItem) -> Unit,
     onSaveSubItemsToFolder: (List<ExtractedSubItem>) -> Unit,
     onOpenSubItem: (ExtractedSubItem) -> Unit,
@@ -387,6 +416,36 @@ fun SubItemInspectorPanel(
                         } else {
                             copywriter.getText("copy_selected")
                         },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            val pasteWholeOriginal =
+                selectedIds.isEmpty() && activeFilter == SubItemFilter.ALL && onPasteWholeItem != null
+            FilledTonalButton(
+                onClick = {
+                    if (pasteWholeOriginal) {
+                        onPasteWholeItem.invoke()
+                    } else if (effectiveTargetItems.isNotEmpty()) {
+                        onPasteSubItems(effectiveTargetItems)
+                    } else {
+                        onPasteWholeItem?.invoke()
+                    }
+                },
+                enabled = effectiveTargetItems.isNotEmpty() || onPasteWholeItem != null,
+                shape = actionShape,
+                colors =
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = AppUIColors.searchPrimary.copy(alpha = if (isDark) 0.22f else 0.14f),
+                        contentColor = AppUIColors.searchOnSurface,
+                    ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp).testTag("subitem_paste_selected"),
+            ) {
+                Icon(MaterialSymbols.Rounded.Content_paste, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = copywriter.getText("paste"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )

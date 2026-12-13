@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.app
 
+import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
 import com.destroyedteam.nemessixpaste.paste.PasteboardCommit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -9,7 +10,8 @@ import kotlin.time.Duration.Companion.milliseconds
 class TestWindowManager(
     appSize: DesktopAppSize,
     private val mockOS: MockOS,
-) : DesktopAppWindowManager(appSize) {
+    lazyConfigManager: Lazy<DesktopConfigManager>? = null,
+) : DesktopAppWindowManager(appSize, lazyConfigManager) {
 
     private var prevApp: MutableStateFlow<String?> = MutableStateFlow(null)
 

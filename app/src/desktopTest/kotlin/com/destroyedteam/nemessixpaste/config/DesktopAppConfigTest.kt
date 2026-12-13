@@ -221,4 +221,27 @@ class DesktopAppConfigTest {
         assertEquals("de", updated.language)
         assertTrue(updated.enableEncryptSync)
     }
+
+    @Test
+    fun `autoBubbleEnabled defaults to true, survives decoding, and updates via copy`() {
+        val defaultConfig = createDefaultConfig()
+        assertTrue(defaultConfig.autoBubbleEnabled)
+
+        val legacyDecoded =
+            getJsonUtils().JSON.decodeFromString(
+                DesktopAppConfig.serializer(),
+                """{"language":"zh"}""",
+            )
+        assertTrue(legacyDecoded.autoBubbleEnabled)
+
+        val explicitFalse =
+            getJsonUtils().JSON.decodeFromString(
+                DesktopAppConfig.serializer(),
+                """{"language":"en","autoBubbleEnabled":false}""",
+            )
+        assertFalse(explicitFalse.autoBubbleEnabled)
+
+        val toggled = defaultConfig.copy("autoBubbleEnabled", false)
+        assertFalse(toggled.autoBubbleEnabled)
+    }
 }

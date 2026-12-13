@@ -3,8 +3,15 @@ package com.destroyedteam.nemessixpaste.paste
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.config.TestAppConfig
 import com.destroyedteam.nemessixpaste.config.TestConfigManager
+import com.destroyedteam.nemessixpaste.i18n.DesktopCopywriter
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
+import com.destroyedteam.nemessixpaste.i18n.SupportedLanguages
+import com.destroyedteam.nemessixpaste.notification.MessageType
 import com.destroyedteam.nemessixpaste.notification.NotificationManager
+import com.destroyedteam.nemessixpaste.paste.extract.ExtractedSubItem
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemExtractorService
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemKind
+import com.destroyedteam.nemessixpaste.paste.extract.SubItemPayload
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createHtmlPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createRtfPasteItem
 import com.destroyedteam.nemessixpaste.paste.item.CreatePasteItemHelper.createTextPasteItem
@@ -23,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -47,7 +55,10 @@ class DesktopPasteMenuServiceTest {
     private val notifications = mockk<NotificationManager>(relaxed = true)
     private val copywriter = mockk<GlobalCopywriter> { every { getText(any()) } answers { firstArg() } }
 
-    private fun service(scope: CoroutineScope): DesktopPasteMenuService =
+    private fun service(
+        scope: CoroutineScope,
+        subItemExtractorService: SubItemExtractorService? = null,
+    ): DesktopPasteMenuService =
         DesktopPasteMenuService(
             appControl = mockk(relaxed = true),
             appInfo = mockk(relaxed = true),
@@ -64,6 +75,7 @@ class DesktopPasteMenuServiceTest {
             uiSupport = mockk(relaxed = true),
             userDataPathProvider = mockk(relaxed = true),
             menuScope = scope,
+            subItemExtractorService = subItemExtractorService,
         )
 
     @Test
@@ -272,6 +284,78 @@ class DesktopPasteMenuServiceTest {
             advanceUntilIdle()
             assertNotNull(cancelled)
             verify(exactly = 0) { notifications.sendNotification(any(), any(), any(), any()) }
+        }
+
+    @Test
+    fun `pasteExtractedSubItems notifies with paste_failed when builder returns null or throws IOException`() =
+        runTest {
+            val subItem =
+                ExtractedSubItem(
+                    id = "file-1",
+                    kind = SubItemKind.TEXT,
+                    displayName = "note.txt",
+                    extension = "txt",
+                    sizeBytes = 5L,
+                    sourceLabel = "Text",
+                    payload = SubItemPayload.TextContent("hello"),
+                )
+            val titleProviders = mutableListOf<(GlobalCopywriter) -> String>()
+            every {
+                notifications.sendNotification(
+                    title = capture(titleProviders),
+                    message = any(),
+                    messageType = MessageType.Error,
+                    duration = any(),
+                )
+            } returns Unit
+
+            // Case 1: buildPasteItemForSubItems returns null
+            val nullExtractor =
+                mockk<SubItemExtractorService> {
+                    every { buildPasteItemForSubItems(listOf(subItem)) } returns null
+                }
+            var preparedNull: Boolean? = null
+            coEvery { windowManager.hideSearchWindowAndPaste(1, any()) } coAnswers {
+                preparedNull = secondArg<suspend (Int, PasteboardCommit) -> Boolean>()(0, PasteboardCommit.IMMEDIATE)
+            }
+            service(this, subItemExtractorService = nullExtractor)
+                .pasteExtractedSubItems(listOf(subItem), fromSearchWindow = true)
+            advanceUntilIdle()
+            assertEquals(false, preparedNull)
+
+            // Case 2: buildPasteItemForSubItems throws IOException
+            val throwingExtractor =
+                mockk<SubItemExtractorService> {
+                    every { buildPasteItemForSubItems(listOf(subItem)) } throws IOException("disk full")
+                }
+            var preparedThrow: Boolean? = null
+            coEvery { windowManager.hideMainWindowAndPaste(any()) } coAnswers {
+                preparedThrow = firstArg<suspend () -> Boolean>()()
+            }
+            service(this, subItemExtractorService = throwingExtractor)
+                .pasteExtractedSubItems(listOf(subItem), fromSearchWindow = false)
+            advanceUntilIdle()
+            assertEquals(false, preparedThrow)
+
+            assertEquals(2, titleProviders.size, "both null and IOException must trigger paste_failed notification")
+            coVerify(exactly = 0) { pasteboard.tryWritePasteboard(any<PasteData>(), any(), any(), any(), any()) }
+
+            // Verify every supported locale resolves a non-empty paste_failed string cleanly.
+            assertEquals(10, SupportedLanguages.LANGUAGE_LIST.size)
+            for (lang in SupportedLanguages.LANGUAGE_LIST) {
+                val catalog = DesktopCopywriter(lang)
+                val localizedCopywriter =
+                    mockk<GlobalCopywriter> {
+                        every { getText(any()) } answers { catalog.getText(firstArg()) }
+                    }
+                for (provider in titleProviders) {
+                    val resolved = provider(localizedCopywriter)
+                    assertTrue(
+                        resolved.isNotBlank() && resolved != "paste_failed",
+                        "locale=$lang must provide non-empty localized paste_failed translation, got '$resolved'",
+                    )
+                }
+            }
         }
 
     private fun scope(data: PasteData): PasteDataScope = mockk { every { pasteData } returns data }

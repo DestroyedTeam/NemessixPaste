@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -62,6 +63,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -99,6 +102,7 @@ import com.destroyedteam.nemessixpaste.core.nativecore.RejoinMode
 import com.destroyedteam.nemessixpaste.core.nativecore.TokenGranularity
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
+import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
@@ -321,12 +325,49 @@ private fun OptionToggleRow(
     }
 }
 
+/**
+ * Paste target chosen by a Big Bang footer action.
+ *
+ * [OriginalItem] means the whole card should be pasted through `quickPasteFromSearchWindow`, which
+ * preserves the full rich/original representations. [PlainText] carries the text to paste through
+ * `quickPastePlainText`.
+ */
+internal sealed interface BigBangPasteTarget {
+    data object OriginalItem : BigBangPasteTarget
+
+    data class PlainText(
+        val text: String,
+    ) : BigBangPasteTarget
+}
+
+/**
+ * Resolves what a footer Paste press should paste.
+ *
+ * With zero chips selected and no overridden Big Bang text, `activeText` is the untouched source
+ * text, so pasting the original item is both richer and semantically what the user asked for. Any
+ * selection or override must paste exactly the text shown in the preview.
+ */
+internal fun resolveBigBangPasteTarget(
+    activeText: String,
+    hasSelection: Boolean,
+    hasOverriddenText: Boolean,
+    hasOriginalItem: Boolean,
+): BigBangPasteTarget =
+    if (!hasSelection && !hasOverriddenText && hasOriginalItem && activeText.isNotEmpty()) {
+        BigBangPasteTarget.OriginalItem
+    } else {
+        BigBangPasteTarget.PlainText(activeText)
+    }
+
 @Composable
 fun BigBangContentView(
     sourceText: String,
     optionsState: BigBangOptionsState = remember(sourceText) { BigBangOptionsState() },
     showInlineOptionsButton: Boolean = false,
     fromSearchWindow: Boolean = true,
+    pasteData: PasteData? = null,
+    hasOverriddenText: Boolean = false,
+    requestInitialFocus: Boolean = true,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
     val menuService = koinInject<DesktopPasteMenuService>()
@@ -341,9 +382,48 @@ fun BigBangContentView(
         showInlineOptionsButton = showInlineOptionsButton,
         isMac = platform.isMacos(),
         tokenCache = inspectorCache.tokenCache,
-        onPaste = { text ->
-            appWindowManager.hideBubbleWindow()
-            menuService.quickPastePlainText(text, fromSearchWindow = fromSearchWindow)
+        requestInitialFocus = requestInitialFocus,
+        onPaste = {},
+        onPasteWithSelectionState = { text, hasSelection ->
+            // Invoke the paste BEFORE hiding the bubble. The search paste action asynchronously
+            // claims its captured focus target, and ordering is load-bearing:
+            //  * hide first -> `isBubbleWindowVisible()` turns false, and SearchWindow's windowLostFocus
+            //    handler retires the captured search target before the paste can claim it (0-selection
+            //    Enter silently pasting nothing);
+            //  * hide first -> BubbleWindow's own windowLostFocus handler may cancel or reorder the
+            //    bubble paste.
+            // `pasteFromSearchSession` already hides the search window and the Bubble atomically
+            // after freezing and claiming the focus generation.
+            val target =
+                resolveBigBangPasteTarget(
+                    activeText = text,
+                    hasSelection = hasSelection,
+                    // An override replaces the source text with extracted/edited content, so pasting
+                    // the original item would paste something the user is no longer looking at.
+                    hasOverriddenText = hasOverriddenText,
+                    hasOriginalItem = pasteData != null,
+                )
+            when (target) {
+                is BigBangPasteTarget.OriginalItem -> {
+                    val original = pasteData
+                    if (original != null) {
+                        if (fromSearchWindow) {
+                            menuService.quickPasteFromSearchWindow(original)
+                        } else {
+                            menuService.quickPasteFromMainWindow(original)
+                        }
+                    } else {
+                        menuService.quickPastePlainText(text, fromSearchWindow = fromSearchWindow)
+                    }
+                }
+                is BigBangPasteTarget.PlainText -> {
+                    menuService.quickPastePlainText(target.text, fromSearchWindow = fromSearchWindow)
+                }
+            }
+            if (!fromSearchWindow) {
+                // Main-window Big Bang owns no search focus transaction; dismissal stays local.
+                appWindowManager.hideBubbleWindow()
+            }
         },
         onCopy = { text ->
             menuService.copyPlainText(text)
@@ -374,9 +454,17 @@ fun BigBangPanel(
     onSaveAsClip: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onClose: () -> Unit,
+    onPasteWithSelectionState: ((text: String, hasSelection: Boolean) -> Unit)? = null,
+    requestInitialFocus: Boolean = true,
 ) {
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val reducedMotion = LocalSearchShelfReducedMotion.current
+    val panelFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(requestInitialFocus) {
+        if (requestInitialFocus) {
+            runCatching { panelFocusRequester.requestFocus() }
+        }
+    }
     val granularity = optionsState.granularity
     val subSplitIdentifiers = optionsState.subSplitIdentifiers
     val hidePunctuation = optionsState.hidePunctuation
@@ -472,6 +560,21 @@ fun BigBangPanel(
             }
         }
 
+    // Keyboard Copy/Enter must match the footer buttons: with zero chips selected they act on the
+    // full source text instead of no-oping because `joinedText` is empty.
+    val activeText = joinedText.ifEmpty { sourceText }
+    val hasSelection = selectedIndices.isNotEmpty()
+    val invokePaste: () -> Unit = {
+        if (activeText.isNotEmpty()) {
+            val withSelection = onPasteWithSelectionState
+            if (withSelection != null) {
+                withSelection(activeText, hasSelection)
+            } else {
+                onPaste(activeText)
+            }
+        }
+    }
+
     val isJoinedUrl =
         remember(joinedText) {
             val trimmed = joinedText.trim()
@@ -559,6 +662,8 @@ fun BigBangPanel(
         modifier =
             Modifier
                 .fillMaxSize()
+                .focusRequester(panelFocusRequester)
+                .focusable()
                 .onPreviewKeyEvent { event ->
                     shiftHeld = event.isShiftPressed
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -572,12 +677,12 @@ fun BigBangPanel(
                             selectedIndices = visibleTokens.map { it.index }.toSet()
                             true
                         }
-                        mod && event.key == Key.C && joinedText.isNotEmpty() -> {
-                            onCopy(joinedText)
+                        mod && event.key == Key.C && activeText.isNotEmpty() -> {
+                            onCopy(activeText)
                             true
                         }
-                        event.key == Key.Enter && joinedText.isNotEmpty() -> {
-                            onPaste(joinedText)
+                        (event.key == Key.Enter || event.key == Key.NumPadEnter) && activeText.isNotEmpty() -> {
+                            invokePaste()
                             true
                         }
                         else -> false
@@ -855,8 +960,6 @@ fun BigBangPanel(
         }
 
         // Zone 3: Unified Smart Footer (replaces both old preview box and divider row)
-        val activeText = joinedText.ifEmpty { sourceText }
-        val hasSelection = joinedText.isNotEmpty()
         val actionShape = RoundedCornerShape(9.dp)
 
         Row(
@@ -1007,7 +1110,7 @@ fun BigBangPanel(
                 reducedMotion = reducedMotion,
             ) { scaleMod ->
                 Button(
-                    onClick = { onPaste(activeText) },
+                    onClick = invokePaste,
                     enabled = activeText.isNotEmpty(),
                     shape = actionShape,
                     colors =

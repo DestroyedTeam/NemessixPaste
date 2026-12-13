@@ -829,6 +829,89 @@ class DesktopPasteMenuService(
         }
     }
 
+    /**
+     * Pastes extracted sub-items into the previously focused application.
+     *
+     * Freezes the active search focus session synchronously on click (matching
+     * [quickPastePlainText]) and builds the combined transient [PasteData] off EDT when the
+     * frozen action executes, so Bubble's SUB_ITEMS tab never races passive focus loss.
+     */
+    fun pasteExtractedSubItems(
+        subItems: List<ExtractedSubItem>,
+        fromSearchWindow: Boolean,
+    ) {
+        if (subItems.isEmpty()) return
+        val buildLock = Any()
+        var buildAttempted = false
+        var cachedTransientData: PasteData? = null
+        val resolveTransientPasteData: () -> PasteData? = {
+            synchronized(buildLock) {
+                if (!buildAttempted) {
+                    buildAttempted = true
+                    cachedTransientData =
+                        runCatching { extractor.buildPasteItemForSubItems(subItems) }
+                            .onFailure {
+                                logger.warn(it) { "Failed to materialize extracted sub-items for paste" }
+                            }.getOrNull()
+                            ?.let { pasteItem ->
+                                PasteData(
+                                    id = -1L,
+                                    appInstanceId = appInfo.appInstanceId,
+                                    pasteAppearItem = pasteItem,
+                                    pasteCollection = PasteCollection(emptyList()),
+                                    pasteType = pasteItem.getPasteType().type,
+                                    size = pasteItem.size,
+                                    hash = pasteItem.hash,
+                                    pasteState = PasteState.LOADED,
+                                )
+                            }
+                }
+                cachedTransientData
+            }
+        }
+        val prepareSubItemPaste: suspend (PasteboardCommit) -> Boolean = { commit ->
+            val transientPasteData = resolveTransientPasteData()
+            if (transientPasteData == null) {
+                notificationManager.sendNotification(
+                    title = { it.getText("paste_failed") },
+                    messageType = MessageType.Error,
+                )
+                false
+            } else {
+                pasteboardService
+                    .tryWritePasteboard(
+                        pasteData = transientPasteData,
+                        localOnly = true,
+                        primary = true,
+                        commit = commit,
+                    ).getOrNull() != null
+            }
+        }
+        val action =
+            if (fromSearchWindow) {
+                (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                    ?.createSearchPasteActionWithInterop(
+                        pasteDataProvider = resolveTransientPasteData,
+                        preparePaste = { _, commit -> prepareSubItemPaste(commit) },
+                        onInteropDelivered = { pasteboardService.updatePasteRecency(it) },
+                    )
+                    ?: desktopAppWindowManager.createSearchPasteAction(1) { _, commit ->
+                        prepareSubItemPaste(commit)
+                    }
+            } else {
+                (desktopAppWindowManager as? com.destroyedteam.nemessixpaste.app.MacAppWindowManager)
+                    ?.createMainPasteActionWithInterop(
+                        pasteDataProvider = resolveTransientPasteData,
+                        preparePaste = prepareSubItemPaste,
+                        onInteropDelivered = {
+                            resolveTransientPasteData()?.let { pasteboardService.updatePasteRecency(it) }
+                        },
+                    )
+                    ?: desktopAppWindowManager.createMainPasteAction(prepareSubItemPaste)
+            }
+        menuScope.launch { action() }
+    }
+
     private fun createCopyContextMenuItem(pasteData: PasteData): ContextMenuItem =
         ContextMenuItem(copywriter.getText("copy")) {
             copyPasteData(pasteData)

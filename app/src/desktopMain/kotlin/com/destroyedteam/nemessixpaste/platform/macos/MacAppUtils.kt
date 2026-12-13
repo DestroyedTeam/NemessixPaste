@@ -202,6 +202,18 @@ object MacAppUtils {
 
     fun checkAccessibilityPermissions(): Boolean = INSTANCE.checkAccessibilityPermissions()
 
+    /**
+     * Live hardware modifier families from `CGEventSource.flagsState(.combinedSessionState)`,
+     * or `null` when the native library is unavailable.
+     *
+     * `libuiohook` caches a global modifier mask that can latch on macOS (for example a stale
+     * `SHIFT` bit after a Secure Input or Keychain prompt). The shortcut listener compares every
+     * candidate paste/show-search shortcut against this authoritative mask so a phantom modifier
+     * can never hijack a physical `Cmd+V` or defeat synthetic paste suppression.
+     */
+    fun getCurrentModifierFamilyMask(): Int? =
+        runCatching { decodeLiveModifierFamilyMask(INSTANCE.getCurrentModifierFlags()) }.getOrNull()
+
     fun requestAccessibilityPermissions(): Boolean =
         runCatching { INSTANCE.requestAccessibilityPermissions() }.getOrDefault(false)
 
@@ -352,3 +364,26 @@ internal fun parseMacScreenRect(raw: String?): MacScreenRect? {
     val height = parts[3].toIntOrNull()?.takeIf { it > 0 } ?: return null
     return MacScreenRect(x = x, y = y, width = width, height = height)
 }
+
+/**
+ * Independently testable half of `MacosApi.getCurrentModifierFlags()`.
+ *
+ * Native layout (must stay in sync with `getCurrentModifierFlags` in MacosApi.swift and
+ * `DesktopShortcutKeysListener.MODIFIER_FAMILY_*`):
+ * bit 0 = Shift, bit 1 = Control, bit 2 = Option, bit 3 = Command, bit 4 = Caps Lock,
+ * bit 5 = Function, bit 6 = Numeric Pad. Only the four logical modifier families survive
+ * decoding; Caps Lock / Fn / NumPad are deliberately dropped because they never form a
+ * shortcut chord and Caps Lock is a lock state that can stay set indefinitely.
+ */
+internal fun decodeLiveModifierFamilyMask(nativeFlags: Int): Int =
+    nativeFlags and (
+        LIVE_MODIFIER_SHIFT_FLAG or
+            LIVE_MODIFIER_CONTROL_FLAG or
+            LIVE_MODIFIER_OPTION_FLAG or
+            LIVE_MODIFIER_COMMAND_FLAG
+    )
+
+private const val LIVE_MODIFIER_SHIFT_FLAG: Int = 1 shl 0
+private const val LIVE_MODIFIER_CONTROL_FLAG: Int = 1 shl 1
+private const val LIVE_MODIFIER_OPTION_FLAG: Int = 1 shl 2
+private const val LIVE_MODIFIER_COMMAND_FLAG: Int = 1 shl 3

@@ -79,6 +79,8 @@ data class DesktopAppConfig(
     // Highest app version whose changelog the user has already seen. Empty until seeded on
     // first launch; drives the highlight badge on the changelog menu entry after an upgrade.
     val lastSeenChangelogVersion: String = "",
+    // Auto-pop BubbleWindow inspector above SearchWindow when selecting an inspectable card.
+    val autoBubbleEnabled: Boolean = true,
 ) : AppConfig {
     override fun copy(
         key: String,
@@ -200,5 +202,6 @@ data class DesktopAppConfig(
                 } else {
                     lastSeenChangelogVersion
                 },
+            autoBubbleEnabled = if (key == "autoBubbleEnabled") toBoolean(value) else autoBubbleEnabled,
         )
 }
