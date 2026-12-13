@@ -1,9 +1,11 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -372,6 +374,75 @@ class RustCoreBinaryGuardTest(unittest.TestCase):
             )
             self.assertNotEqual(0, bad_staging.returncode)
             self.assertIn("architecture mismatch", bad_staging.stderr)
+
+    def _make_ar_deb(self, data_tar_bytes, data_member_name="data.tar.gz"):
+        def _ar_entry(name, payload):
+            header = (
+                f"{name:<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(payload):<10}`\n"
+            ).encode("ascii")
+            pad = b"\n" if len(payload) % 2 else b""
+            return header + payload + pad
+
+        return (
+            b"!<arch>\n"
+            + _ar_entry("debian-binary", b"2.0\n")
+            + _ar_entry("control.tar.gz", b"")
+            + _ar_entry(data_member_name, data_tar_bytes)
+        )
+
+    def _make_tar_gz_with_jar(self, jar_bytes, jar_member="opt/nemessixpaste/lib/app/app-desktop-0.3.4.jar"):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(name=jar_member)
+            info.size = len(jar_bytes)
+            tf.addfile(info, io.BytesIO(jar_bytes))
+        return buf.getvalue()
+
+    def test_verify_rust_core_package_inspects_deb_and_tar_gz_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            arm64_jar_buf = io.BytesIO()
+            with zipfile.ZipFile(arm64_jar_buf, "w") as zf:
+                zf.writestr("linux-aarch64/libnemessix_core.so", make_elf64(0x00B7))
+                zf.writestr("linux-x86-64/libnemessix_core.so", make_elf64(0x003E))
+            arm64_tar_bytes = self._make_tar_gz_with_jar(arm64_jar_buf.getvalue())
+
+            tar_path = Path(directory) / "NemessixPaste-linux-arm64.tar.gz"
+            tar_path.write_bytes(arm64_tar_bytes)
+            self.assertEqual("linux-aarch64", guard.verify_rust_core_package(tar_path, "linux-arm64")["target"])
+            self.assertEqual("linux-x86-64", guard.verify_rust_core_package(tar_path, "linux-x64")["target"])
+
+            deb_path = Path(directory) / "nemessixpaste_0.3.4_arm64.deb"
+            deb_path.write_bytes(self._make_ar_deb(arm64_tar_bytes))
+            self.assertEqual("linux-aarch64", guard.verify_rust_core_package(deb_path, "linux-arm64")["target"])
+
+            # x86-64-only .deb must fail closed when verifying linux-aarch64
+            x64_only_jar_buf = io.BytesIO()
+            with zipfile.ZipFile(x64_only_jar_buf, "w") as zf:
+                zf.writestr("linux-x86-64/libnemessix_core.so", make_elf64(0x003E))
+            bad_deb = Path(directory) / "nemessixpaste_0.3.4_x64_only.deb"
+            bad_deb.write_bytes(self._make_ar_deb(self._make_tar_gz_with_jar(x64_only_jar_buf.getvalue())))
+            self.assertEqual("linux-x86-64", guard.verify_rust_core_package(bad_deb, "linux-x64")["target"])
+            with self.assertRaisesRegex(ValueError, r"linux-aarch64/libnemessix_core\.so"):
+                guard.verify_rust_core_package(bad_deb, "linux-arm64")
+
+    def test_linux_workflows_enforce_arm64_rust_core_build_and_verification(self):
+        workflows_dir = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+        beta_linux = (workflows_dir / "build-beta-linux.yml").read_text(encoding="utf-8")
+        self.assertIn("gcc-aarch64-linux-gnu", beta_linux)
+        self.assertIn("aarch64-unknown-linux-gnu", beta_linux)
+        self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", beta_linux)
+        self.assertIn("-PrequiredRustCoreTargets=linux-x86-64,linux-aarch64", beta_linux)
+        self.assertIn("packaged-runtime-guard.py rust-core", beta_linux)
+
+        release_yml = (workflows_dir / "build-release.yml").read_text(encoding="utf-8")
+        self.assertIn("packaged-runtime-guard.py rust-core --package", release_yml)
+        self.assertIn("linux-aarch64", release_yml)
+
+        preview_yml = (workflows_dir / "build-preview.yml").read_text(encoding="utf-8")
+        self.assertIn("build-linux-arm64-cli", preview_yml)
+        self.assertIn("package-linux-arm64", preview_yml)
+        self.assertIn("ubuntu-24.04-arm", preview_yml)
+        self.assertIn("-PrequiredRustCoreTargets=linux-aarch64", preview_yml)
 
 
 if __name__ == "__main__":

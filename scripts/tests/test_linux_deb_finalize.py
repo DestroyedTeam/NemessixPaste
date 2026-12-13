@@ -2,8 +2,10 @@ import importlib.util
 import os
 from pathlib import Path
 import stat
+import struct
 import tempfile
 import unittest
+import zipfile
 
 SPEC = importlib.util.spec_from_file_location(
     "linux_deb_finalize",
@@ -157,6 +159,52 @@ class LinuxDebFinalizeTest(unittest.TestCase):
                     icon_source=icon_src,
                     crypto_sha256="0" * 64,
                 )
+
+    def test_rust_core_target_verification_accepts_matching_arm64_and_rejects_x64_only(self):
+        def make_elf64(e_machine: int) -> bytes:
+            header = bytearray(64)
+            header[0:4] = b"\x7fELF"
+            header[4] = 2
+            header[5] = 1
+            header[6] = 1
+            struct.pack_into("<H", header, 18, e_machine)
+            return bytes(header)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "pkg"
+            (root / "DEBIAN").mkdir(parents=True)
+            (root / "DEBIAN/control").write_text(
+                "Package: nemessixpaste\nVersion: 0.3.4\nArchitecture: arm64\nDepends: libc6\nDescription: NemessixPaste\n",
+                encoding="utf-8",
+            )
+            for rel in (deb_finalize.CLI_REL_PATH, deb_finalize.START_HELPER_REL_PATH, deb_finalize.CRYPTO_REL_PATH):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"payload")
+            icon_src = Path(directory) / "icon.png"
+            icon_src.write_bytes(b"\x89PNG\r\n\x1a\nfake-icon")
+
+            jar_path = root / "opt/nemessixpaste/lib/app/app-desktop-0.3.4.jar"
+            jar_path.parent.mkdir(parents=True, exist_ok=True)
+
+            # Missing linux-aarch64 (only linux-x86-64 present) must fail closed
+            with zipfile.ZipFile(jar_path, "w") as zf:
+                zf.writestr("linux-x86-64/libnemessix_core.so", make_elf64(0x003E))
+            with self.assertRaisesRegex(ValueError, "No Rust core library"):
+                deb_finalize.finalize_extracted_tree(
+                    root,
+                    icon_source=icon_src,
+                    rust_core_target="linux-aarch64",
+                )
+
+            # Matching linux-aarch64 ELF succeeds
+            with zipfile.ZipFile(jar_path, "w") as zf:
+                zf.writestr("linux-aarch64/libnemessix_core.so", make_elf64(0x00B7))
+            deb_finalize.finalize_extracted_tree(
+                root,
+                icon_source=icon_src,
+                rust_core_target="linux-aarch64",
+            )
 
 
 if __name__ == "__main__":

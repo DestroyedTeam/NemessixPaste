@@ -1,9 +1,13 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
+import struct
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 SPEC = importlib.util.spec_from_file_location("preview_package", Path(__file__).resolve().parents[1] / "preview-package.py")
 preview = importlib.util.module_from_spec(SPEC)
@@ -181,28 +185,72 @@ class PreviewPackageTest(unittest.TestCase):
             self.assertIn(packaged_msi.name, sums)
 
     def test_package_with_linux_deb_installer_emits_checksums_and_manifest_entry(self):
+        def make_elf64(e_machine: int) -> bytes:
+            header = bytearray(64)
+            header[0:4] = b"\x7fELF"
+            header[4] = 2
+            header[5] = 1
+            header[6] = 1
+            struct.pack_into("<H", header, 18, e_machine)
+            return bytes(header)
+
+        def write_deb(dest: Path, entry: str, elf_bytes: bytes) -> Path:
+            jar_buf = io.BytesIO()
+            with zipfile.ZipFile(jar_buf, "w") as zf:
+                zf.writestr(entry, elf_bytes)
+            tar_buf = io.BytesIO()
+            with tarfile.open(fileobj=tar_buf, mode="w:gz") as tf:
+                info = tarfile.TarInfo("opt/nemessixpaste/lib/app/app-desktop-0.3.4.jar")
+                info.size = len(jar_buf.getvalue())
+                tf.addfile(info, io.BytesIO(jar_buf.getvalue()))
+            data_tar = tar_buf.getvalue()
+
+            def ar_member(name: str, payload: bytes) -> bytes:
+                hdr = f"{name:<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(payload):<10}`\n".encode("ascii")
+                return hdr + payload + (b"\n" if len(payload) % 2 else b"")
+
+            dest.write_bytes(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n") + ar_member("data.tar.gz", data_tar))
+            return dest
+
+        for target, deb_name, jna_entry, machine in (
+            ("linux-x64", "nemessixpaste_0.3.4_amd64.deb", "linux-x86-64/libnemessix_core.so", 0x003E),
+            ("linux-arm64", "nemessixpaste_0.3.4_arm64.deb", "linux-aarch64/libnemessix_core.so", 0x00B7),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                image = Path(directory) / "NemessixPaste"
+                paths = preview.layout(image, target)
+                for file in paths.values():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(b"synthetic test payload")
+                    file.chmod(0o755)
+                installer = write_deb(Path(directory) / deb_name, jna_entry, make_elf64(machine))
+                output = Path(directory) / "output"
+                revision = "c" * 40
+                with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value=revision):
+                    preview.package(image, target, preview.default_tag(), output, installer=installer)
+                packaged_deb = output / f"NemessixPaste-{preview.default_tag()}-{target}.deb"
+                self.assertTrue(packaged_deb.is_file())
+                self.assertTrue((output / f"{packaged_deb.name}.sha256").is_file())
+                manifest = json.loads((output / f"NemessixPaste-{preview.default_tag()}-{target}.json").read_text())
+                self.assertEqual(packaged_deb.name, manifest["installer"]["filename"])
+                self.assertEqual(preview.digest(installer), manifest["installer"]["sha256"])
+                sums = (output / f"SHA256SUMS-{preview.default_tag()}-{target}.txt").read_text()
+                self.assertIn(f"NemessixPaste-{preview.default_tag()}-{target}.tar.gz", sums)
+                self.assertIn(packaged_deb.name, sums)
+
+        # Wrong-arch .deb (x86_64 binary for linux-arm64 target) must fail closed during package()
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "NemessixPaste"
-            paths = preview.layout(image, "linux-x64")
+            paths = preview.layout(image, "linux-arm64")
             for file in paths.values():
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"synthetic test payload")
                 file.chmod(0o755)
-            installer = Path(directory) / "nemessixpaste_0.0.1_amd64.deb"
-            installer.write_bytes(b"synthetic-deb-payload")
+            bad_deb = write_deb(Path(directory) / "bad_arm64.deb", "linux-x86-64/libnemessix_core.so", make_elf64(0x003E))
             output = Path(directory) / "output"
-            revision = "c" * 40
-            with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value=revision):
-                preview.package(image, "linux-x64", preview.default_tag(), output, installer=installer)
-            packaged_deb = output / f"NemessixPaste-{preview.default_tag()}-linux-x64.deb"
-            self.assertTrue(packaged_deb.is_file())
-            self.assertTrue((output / f"{packaged_deb.name}.sha256").is_file())
-            manifest = json.loads((output / f"NemessixPaste-{preview.default_tag()}-linux-x64.json").read_text())
-            self.assertEqual(packaged_deb.name, manifest["installer"]["filename"])
-            self.assertEqual(preview.digest(installer), manifest["installer"]["sha256"])
-            sums = (output / f"SHA256SUMS-{preview.default_tag()}-linux-x64.txt").read_text()
-            self.assertIn(f"NemessixPaste-{preview.default_tag()}-linux-x64.tar.gz", sums)
-            self.assertIn(packaged_deb.name, sums)
+            with patch.object(preview, "verify", return_value=paths), patch.object(preview.subprocess, "check_output", return_value="d" * 40):
+                with self.assertRaises(preview.subprocess.CalledProcessError):
+                    preview.package(image, "linux-arm64", preview.default_tag(), output, installer=bad_deb)
 
 
 if __name__ == "__main__":

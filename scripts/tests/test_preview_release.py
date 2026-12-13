@@ -22,6 +22,7 @@ def _seed_platform_artifacts(root: Path, tag: str, commit: str) -> None:
         ("windows-x64", f"NemessixPaste-{tag}-windows-x64.zip", f"NemessixPaste-{tag}-windows-x64.msi"),
         ("macos-arm64", f"NemessixPaste-{tag}-macos-arm64.tar.gz", None),
         ("linux-x64", f"NemessixPaste-{tag}-linux-x64.tar.gz", f"NemessixPaste-{tag}-linux-x64.deb"),
+        ("linux-arm64", f"NemessixPaste-{tag}-linux-arm64.tar.gz", f"NemessixPaste-{tag}-linux-arm64.deb"),
     ]
     for target, archive_name, installer_name in specs:
         art_dir = root / f"preview-{target}-{commit}"
@@ -141,6 +142,11 @@ class PreviewReleaseTest(unittest.TestCase):
                 f"NemessixPaste-{tag}-linux-x64.deb",
                 f"NemessixPaste-{tag}-linux-x64.deb.sha256",
                 f"NemessixPaste-{tag}-linux-x64.json",
+                f"NemessixPaste-{tag}-linux-arm64.tar.gz",
+                f"NemessixPaste-{tag}-linux-arm64.sha256",
+                f"NemessixPaste-{tag}-linux-arm64.deb",
+                f"NemessixPaste-{tag}-linux-arm64.deb.sha256",
+                f"NemessixPaste-{tag}-linux-arm64.json",
                 f"SHA256SUMS-{tag}.txt",
             }
             self.assertEqual(expected_files, {p.name for p in out.iterdir()})
@@ -151,6 +157,8 @@ class PreviewReleaseTest(unittest.TestCase):
                 f"NemessixPaste-{tag}-macos-arm64.tar.gz",
                 f"NemessixPaste-{tag}-linux-x64.deb",
                 f"NemessixPaste-{tag}-linux-x64.tar.gz",
+                f"NemessixPaste-{tag}-linux-arm64.deb",
+                f"NemessixPaste-{tag}-linux-arm64.tar.gz",
             ):
                 self.assertIn(deliverable, sums_text)
             notes_text = notes.read_text(encoding="utf-8")

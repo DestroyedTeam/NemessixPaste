@@ -19,6 +19,7 @@ RELEASE_PLATFORMS = (
     ("windows-x64", "Windows (x64)", ".zip", ".msi"),
     ("macos-arm64", "macOS (Apple Silicon arm64)", ".tar.gz", None),
     ("linux-x64", "Linux — Debian / Ubuntu (x64)", ".tar.gz", ".deb"),
+    ("linux-arm64", "Linux — Debian / Ubuntu (arm64)", ".tar.gz", ".deb"),
 )
 
 
@@ -261,7 +262,7 @@ def prepare_assets(
     notes_parts = [
         f"# NemessixPaste `{tag}`",
         "",
-        f"Automated multi-platform {release_kind} built and smoke-verified on GitHub Actions (`Windows x64`, `macOS arm64`, `Linux Debian/Ubuntu x64`).",
+        f"Automated multi-platform {release_kind} built and smoke-verified on GitHub Actions (`Windows x64`, `macOS arm64`, `Linux Debian/Ubuntu x64`, `Linux Debian/Ubuntu arm64`).",
         "",
         f"- **Source commit**: `{verified_commit or 'unknown'}`",
     ]

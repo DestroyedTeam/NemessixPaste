@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.Rectangle
 import kotlin.time.Duration.Companion.milliseconds
 
 class LinuxAppWindowManager(
@@ -201,6 +202,22 @@ class LinuxAppWindowManager(
                     },
                     isFocused = { it.isFocused },
                     requestFocus = { window ->
+                        enforceWindowBoundsInUsableArea(
+                            window = window,
+                            target =
+                                Rectangle(
+                                    presentation.state.position.x.value
+                                        .toInt(),
+                                    presentation.state.position.y.value
+                                        .toInt(),
+                                    presentation.state.size.width.value
+                                        .toInt(),
+                                    presentation.state.size.height.value
+                                        .toInt(),
+                                ),
+                            usable = presentation.monitorUsableBounds?.toRectangle(),
+                            label = "SearchWindow",
+                        )?.let(::updateRealizedSearchBounds)
                         val timestamp =
                             linuxActivationTimestamp(
                                 windowTrigger,
@@ -231,6 +248,15 @@ class LinuxAppWindowManager(
             val latest = bubbleWindowInfo.value
             if (!latest.show || !latest.requestFocus) return@withContext
             bubbleComposeWindow?.let { window ->
+                val usable = getCurrentSearchWindowInfo().monitorUsableBounds?.toRectangle()
+                if (usable != null && window.width > 0 && window.height > 0) {
+                    enforceWindowBoundsInUsableArea(
+                        window = window,
+                        target = window.bounds,
+                        usable = usable,
+                        label = "BubbleWindow",
+                    )
+                }
                 window.toFront()
                 window.requestFocus()
             }
@@ -338,6 +364,34 @@ class LinuxAppWindowManager(
     override fun onBubbleComposeWindowChanged(window: ComposeWindow?) {
         logger.debug { "Bubble ComposeWindow changed (Linux), invalidating X11 Window cache" }
         _cachedBubbleWindow = null
+    }
+
+    internal fun enforceWindowBoundsInUsableArea(
+        window: ComposeWindow,
+        target: Rectangle,
+        usable: Rectangle?,
+        label: String,
+    ): RealizedWindowBounds? {
+        val actual = window.bounds
+        if (usable == null || usable.width <= 0 || usable.height <= 0) {
+            return RealizedWindowBounds.fromRectangle(actual)
+        }
+        val clamped = clampWindowBoundsToUsableArea(actual = actual, target = target, usableBounds = usable)
+        if (clamped != actual) {
+            logger.info {
+                "Clamping Linux $label bounds from $actual to $clamped (target=$target usable=$usable " +
+                    "wayland=${WaylandSession.enabled})"
+            }
+            runCatching {
+                window.setBounds(clamped)
+                window.revalidate()
+                window.repaint()
+            }.onFailure { e ->
+                logger.warn(e) { "Failed to clamp Linux $label bounds to $clamped" }
+            }
+            return RealizedWindowBounds.fromRectangle(window.bounds) ?: RealizedWindowBounds.fromRectangle(clamped)
+        }
+        return RealizedWindowBounds.fromRectangle(actual)
     }
 }
 

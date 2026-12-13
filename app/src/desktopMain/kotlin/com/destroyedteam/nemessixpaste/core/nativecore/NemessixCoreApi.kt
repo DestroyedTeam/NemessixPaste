@@ -3,6 +3,7 @@ package com.destroyedteam.nemessixpaste.core.nativecore
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import io.github.oshai.kotlinlogging.KotlinLogging
 
 /**
  * JNA bindings to the shared Rust `nemessix-core` dynamic library
@@ -223,16 +224,89 @@ interface NemessixCoreApi : Library {
     fun nemessix_core_sync_channel_arbiter_op(reqJson: String): Pointer?
 
     companion object {
-        val INSTANCE: NemessixCoreApi? by lazy {
-            runCatching {
-                // Force UTF-8 marshaling for all C string arguments regardless of host ANSI codepage
-                // (e.g. Windows Cp1252 would otherwise corrupt CJK/non-ASCII JSON payloads into '????').
-                Native.load(
-                    "nemessix_core",
-                    NemessixCoreApi::class.java,
-                    mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
-                )
-            }.getOrNull()
+        private val logger = KotlinLogging.logger {}
+
+        private val loadResult: NemessixCoreLoadResult by lazy {
+            loadNemessixCoreApi(
+                onError = { message, error ->
+                    logger.error(error) { message }
+                },
+            )
         }
+
+        val INSTANCE: NemessixCoreApi?
+            get() = loadResult.api
+
+        val LOAD_ERROR: Throwable?
+            get() = loadResult.failure
+
+        val LOAD_ERROR_SUMMARY: String?
+            get() = loadResult.diagnosticMessage
     }
 }
+
+internal data class NemessixCoreLoadResult(
+    val api: NemessixCoreApi?,
+    val failure: Throwable? = null,
+    val diagnosticMessage: String? = null,
+)
+
+internal fun expectedNemessixCoreResourcePath(
+    osName: String,
+    osArch: String,
+): String {
+    val normalizedOs = osName.lowercase()
+    val normalizedArch = osArch.lowercase()
+    val isArm = normalizedArch.contains("arm") || normalizedArch.contains("aarch64")
+    val jnaDir =
+        when {
+            normalizedOs.contains("mac") || normalizedOs.contains("darwin") ->
+                if (isArm) "darwin-aarch64" else "darwin-x86-64"
+            normalizedOs.contains("win") ->
+                if (isArm) "win32-aarch64" else "win32-x86-64"
+            normalizedOs.contains("linux") ->
+                if (isArm) "linux-aarch64" else "linux-x86-64"
+            else -> "unknown"
+        }
+    val libName =
+        when {
+            normalizedOs.contains("mac") || normalizedOs.contains("darwin") -> "libnemessix_core.dylib"
+            normalizedOs.contains("win") -> "nemessix_core.dll"
+            else -> "libnemessix_core.so"
+        }
+    return "$jnaDir/$libName"
+}
+
+internal fun loadNemessixCoreApi(
+    osName: String = System.getProperty("os.name").orEmpty(),
+    osArch: String = System.getProperty("os.arch").orEmpty(),
+    jnaLibraryPath: String? = System.getProperty("jna.library.path"),
+    onError: (String, Throwable) -> Unit = { _, _ -> },
+    loader: () -> NemessixCoreApi = {
+        // Force UTF-8 marshaling for all C string arguments regardless of host ANSI codepage
+        // (e.g. Windows Cp1252 would otherwise corrupt CJK/non-ASCII JSON payloads into '????').
+        Native.load(
+            "nemessix_core",
+            NemessixCoreApi::class.java,
+            mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"),
+        )
+    },
+): NemessixCoreLoadResult =
+    try {
+        NemessixCoreLoadResult(api = loader())
+    } catch (error: Throwable) {
+        val expectedResource = expectedNemessixCoreResourcePath(osName, osArch)
+        val pathSummary = jnaLibraryPath?.takeIf { it.isNotBlank() } ?: "<unset>"
+        val errorClass = error::class.qualifiedName ?: error.javaClass.name
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: "<no message>"
+        val message =
+            "Failed to load nemessix_core native library " +
+                "(os.name=$osName, os.arch=$osArch, expectedResource=$expectedResource, " +
+                "jna.library.path=$pathSummary): $errorClass: $detail"
+        onError(message, error)
+        NemessixCoreLoadResult(
+            api = null,
+            failure = error,
+            diagnosticMessage = message,
+        )
+    }

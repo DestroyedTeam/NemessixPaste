@@ -576,7 +576,15 @@ object NemessixCoreBridge {
 
     private fun requireApi(): NemessixCoreApi =
         NemessixCoreApi.INSTANCE
-            ?: throw UnsatisfiedLinkError("nemessix_core native library is not loaded on classpath")
+            ?: throw UnsatisfiedLinkError(
+                buildString {
+                    append("nemessix_core native library is not loaded on classpath")
+                    NemessixCoreApi.LOAD_ERROR_SUMMARY?.let {
+                        append(": ")
+                        append(it)
+                    }
+                },
+            )
 
     fun version(): Result<String> =
         runCatching {
