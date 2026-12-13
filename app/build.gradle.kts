@@ -585,6 +585,36 @@ compose.desktop {
                 .gradleProperty("requireAllRustCoreTargets")
                 .map { it.equals("true", ignoreCase = true) }
                 .getOrElse(false)
+        val rustCoreTargetMap =
+            mapOf(
+                "darwin-aarch64" to "darwin-aarch64/libnemessix_core.dylib",
+                "macos-arm64" to "darwin-aarch64/libnemessix_core.dylib",
+                "darwin-x86-64" to "darwin-x86-64/libnemessix_core.dylib",
+                "macos-x64" to "darwin-x86-64/libnemessix_core.dylib",
+                "win32-x86-64" to "win32-x86-64/nemessix_core.dll",
+                "windows-x64" to "win32-x86-64/nemessix_core.dll",
+                "win32-aarch64" to "win32-aarch64/nemessix_core.dll",
+                "windows-arm64" to "win32-aarch64/nemessix_core.dll",
+                "linux-x86-64" to "linux-x86-64/libnemessix_core.so",
+                "linux-x64" to "linux-x86-64/libnemessix_core.so",
+                "linux-aarch64" to "linux-aarch64/libnemessix_core.so",
+                "linux-arm64" to "linux-aarch64/libnemessix_core.so",
+            )
+        val explicitRequiredRustCoreTargets =
+            providers
+                .gradleProperty("requiredRustCoreTargets")
+                .orNull
+                ?.split(",")
+                ?.map { it.trim().lowercase() }
+                ?.filter { it.isNotEmpty() }
+                ?.map { raw ->
+                    rustCoreTargetMap[raw]
+                        ?: throw GradleException(
+                            "Unsupported target '$raw' in -PrequiredRustCoreTargets. " +
+                                "Supported values: ${rustCoreTargetMap.keys.sorted().joinToString(", ")}",
+                        )
+                }?.distinct()
+                .orEmpty()
         val prebuiltHostRustLib = File(rustCorePrebuiltDir, "$rustJnaArchDir/$rustLibFileName")
         val hasPrebuiltHostRustLib = prebuiltHostRustLib.isFile && prebuiltHostRustLib.length() > 0L
         val hostBuiltRustLibDir =
@@ -633,6 +663,13 @@ compose.desktop {
                 "linux-x86-64/libnemessix_core.so",
                 "linux-aarch64/libnemessix_core.so",
             )
+        val effectiveRequiredRustCoreTargets =
+            buildList {
+                if (requireAllRustCoreTargets) {
+                    addAll(requiredReleaseRustCoreTargets)
+                }
+                addAll(explicitRequiredRustCoreTargets)
+            }.distinct()
         val stageNemessixCoreTask =
             tasks.register("stageNemessixCore") {
                 group = "build"
@@ -642,6 +679,7 @@ compose.desktop {
                     inputs.file(hostBuiltRustLibFile)
                 }
                 inputs.property("requireAllRustCoreTargets", requireAllRustCoreTargets)
+                inputs.property("effectiveRequiredRustCoreTargets", effectiveRequiredRustCoreTargets)
                 inputs.property("rustJnaArchDir", rustJnaArchDir)
                 inputs.property("rustLibFileName", rustLibFileName)
                 inputs.property("hasPrebuiltHostRustLib", hasPrebuiltHostRustLib)
@@ -681,14 +719,14 @@ compose.desktop {
                         stagedHostLib.parentFile.mkdirs()
                         hostBuiltRustLibFile.copyTo(stagedHostLib, overwrite = true)
                     }
-                    if (requireAllRustCoreTargets) {
+                    if (effectiveRequiredRustCoreTargets.isNotEmpty()) {
                         val missingTargets =
-                            requiredReleaseRustCoreTargets.filter { relPath ->
+                            effectiveRequiredRustCoreTargets.filter { relPath ->
                                 val targetFile = File(stagedRustRootDir, relPath)
                                 !targetFile.isFile || targetFile.length() == 0L
                             }
                         check(missingTargets.isEmpty()) {
-                            "Missing required release nemessix-core libraries in $stagedRustRootDir: " +
+                            "Missing required nemessix-core libraries in $stagedRustRootDir: " +
                                 missingTargets.joinToString(", ")
                         }
                     }
@@ -933,6 +971,12 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isLinux) {
         doLast {
             val cryptoTarget = checkNotNull(currentOpenSslTarget())
             val crypto = loadOpenSslReleases(projectDir.resolve("openssl.yaml")).openssl.targets.getValue(cryptoTarget)
+            val rustCoreTarget =
+                when (cryptoTarget) {
+                    "linux-arm64" -> "linux-aarch64"
+                    "linux-x64" -> "linux-x86-64"
+                    else -> cryptoTarget
+                }
             val debDir =
                 layout.buildDirectory
                     .dir("compose/binaries/$buildType/deb")
@@ -957,6 +1001,8 @@ if (DefaultNativePlatform.getCurrentOperatingSystem().isLinux) {
                     releaseVersion,
                     "--crypto-sha256",
                     crypto.sha256,
+                    "--rust-core-target",
+                    rustCoreTarget,
                 ).redirectErrorStream(true).start()
             val output = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0) { "Linux .deb finalization failed: $output" }

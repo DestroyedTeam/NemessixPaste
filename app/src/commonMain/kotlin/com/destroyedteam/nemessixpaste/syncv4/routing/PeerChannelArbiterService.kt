@@ -1,5 +1,7 @@
 package com.destroyedteam.nemessixpaste.syncv4.routing
 
+import com.destroyedteam.nemessixpaste.db.syncgroup.PeerEndpointHealthRecord
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.syncv4.contracts.ChannelProbeMeasurement
 import com.destroyedteam.nemessixpaste.syncv4.contracts.EndpointDiscoverySource
 import kotlinx.coroutines.CancellationException
@@ -128,9 +130,11 @@ class PeerChannelArbiterService(
             .nowEpochMilliseconds()
     },
     private val localDeviceIdProvider: () -> String = { localDeviceId },
+    private val syncGroupDao: SyncGroupDao? = null,
 ) {
     private val mutex = Mutex()
     private val candidatesByPeer = HashMap<String, MutableMap<String, PeerCandidateEndpoint>>()
+    private val liveCandidateKeys = HashSet<String>()
     private val breakers = HashMap<String, EndpointBreakerState>()
     private val primaryByPeer = HashMap<String, ActivePeerChannel>()
     private val drainingExpiryByPeer = HashMap<String, MutableMap<Long, Long>>()
@@ -147,19 +151,82 @@ class PeerChannelArbiterService(
 
     fun isLocalChannelOwner(peerDeviceId: String): Boolean = localDeviceIdProvider() < peerDeviceId
 
+    suspend fun loadPersistedEndpoints() {
+        val dao = syncGroupDao ?: return
+        runCatching { dao.clearAllQuarantines() }
+            .onFailure { err -> if (err is CancellationException) throw err }
+        val records =
+            runCatching { dao.getAllEndpointHealth() }
+                .getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    return
+                }
+        mutex.withLock {
+            for (record in records) {
+                val tier = tierFromInt(record.localRouteHintTier)
+                if (tier == LocalRouteTier.EXCLUDED) continue
+                val key = breakerKey(record.deviceId, record.endpoint)
+                val map = candidatesByPeer.getOrPut(record.deviceId) { LinkedHashMap() }
+                val existing = map[record.endpoint]
+                val supersededByLive =
+                    key in liveCandidateKeys &&
+                        existing != null &&
+                        (
+                            existing.source == EndpointDiscoverySource.MDNS ||
+                                existing.source == EndpointDiscoverySource.MANUAL ||
+                                existing.lastSeenAtMs >= record.lastSeenAt
+                        )
+                if (!supersededByLive) {
+                    map[record.endpoint] =
+                        PeerCandidateEndpoint(
+                            deviceId = record.deviceId,
+                            endpoint = record.endpoint,
+                            localTier = tier,
+                            source = sourceFromRecord(record.source),
+                            lastSeenAtMs = record.lastSeenAt,
+                        )
+                }
+                val state = breakers.getOrPut(key) { EndpointBreakerState(record.deviceId, record.endpoint) }
+                if (state.ewmaRttMs == null && record.ewmaRttMs != null) {
+                    state.ewmaRttMs = record.ewmaRttMs
+                }
+                if (key !in liveCandidateKeys) {
+                    state.consecutiveFailures = 0
+                    state.quarantineUntilMs = 0L
+                }
+            }
+        }
+    }
+
+    suspend fun clearAllState() {
+        mutex.withLock {
+            candidatesByPeer.clear()
+            liveCandidateKeys.clear()
+            breakers.clear()
+            primaryByPeer.clear()
+            drainingExpiryByPeer.clear()
+            generationByPeer.clear()
+            osNetworkChangeBypassUntilByPeer.clear()
+            _activeChannels.value = emptyMap()
+        }
+    }
+
     suspend fun upsertCandidate(candidate: PeerCandidateEndpoint) {
         if (candidate.localTier == LocalRouteTier.EXCLUDED) return
+        val key = breakerKey(candidate.deviceId, candidate.endpoint)
         mutex.withLock {
             val map = candidatesByPeer.getOrPut(candidate.deviceId) { LinkedHashMap() }
             map[candidate.endpoint] = candidate
+            liveCandidateKeys.add(key)
             if (candidate.source == EndpointDiscoverySource.MDNS) {
                 // Fresh mDNS discovery immediately clears endpoint quarantine (RFC §3.2.2)
-                breakers[breakerKey(candidate.deviceId, candidate.endpoint)]?.let {
+                breakers[key]?.let {
                     it.quarantineUntilMs = 0L
                     it.consecutiveFailures = 0
                 }
             }
         }
+        persistEndpointHealth(candidate.deviceId, candidate.endpoint)
     }
 
     suspend fun removeCandidate(
@@ -168,7 +235,10 @@ class PeerChannelArbiterService(
     ) {
         mutex.withLock {
             candidatesByPeer[deviceId]?.remove(endpoint)
+            liveCandidateKeys.remove(breakerKey(deviceId, endpoint))
         }
+        runCatching { syncGroupDao?.deleteEndpointHealth(deviceId, endpoint) }
+            .onFailure { err -> if (err is CancellationException) throw err }
     }
 
     suspend fun onOsNetworkChanged() {
@@ -186,6 +256,8 @@ class PeerChannelArbiterService(
                 osNetworkChangeBypassUntilByPeer[peerId] = now + OS_NETWORK_CHANGE_EXEMPT_WINDOW_MS
             }
         }
+        runCatching { syncGroupDao?.clearAllQuarantines() }
+            .onFailure { err -> if (err is CancellationException) throw err }
     }
 
     suspend fun getBreakerState(
@@ -241,9 +313,16 @@ class PeerChannelArbiterService(
                 promotedAtMs = promotedAt,
             )
         mutex.withLock {
+            candidatesByPeer[peerDeviceId]?.get(winner.first.endpoint)?.let { existing ->
+                candidatesByPeer[peerDeviceId]?.put(
+                    winner.first.endpoint,
+                    existing.copy(lastSeenAtMs = maxOf(existing.lastSeenAtMs, promotedAt)),
+                )
+            }
             primaryByPeer[peerDeviceId] = active
             publishChannelsLocked()
         }
+        persistEndpointHealth(peerDeviceId, winner.first.endpoint)
         return active
     }
 
@@ -335,10 +414,17 @@ class PeerChannelArbiterService(
                         promotedAtMs = promoteTs,
                         drainingGenerations = draining.keys.toSet(),
                     )
+                candidatesByPeer[peerDeviceId]?.get(best.endpoint)?.let { existing ->
+                    candidatesByPeer[peerDeviceId]?.put(
+                        best.endpoint,
+                        existing.copy(lastSeenAtMs = maxOf(existing.lastSeenAtMs, promoteTs)),
+                    )
+                }
                 primaryByPeer[peerDeviceId] = nextActive
                 publishChannelsLocked()
                 nextActive
             }
+        persistEndpointHealth(peerDeviceId, best.endpoint)
 
         scope?.launch {
             delay(DRAIN_TIMEOUT_MS.milliseconds)
@@ -532,16 +618,30 @@ class PeerChannelArbiterService(
         deviceId: String,
         endpoint: String,
         rttMs: Double,
-    ): Int =
-        mutex.withLock {
-            val state = breakers.getOrPut(breakerKey(deviceId, endpoint)) { EndpointBreakerState(deviceId, endpoint) }
-            state.consecutiveFailures = 0
-            state.quarantineUntilMs = 0L
-            state.consecutiveProbeSuccesses += 1
-            state.ewmaRttMs =
-                state.ewmaRttMs?.let { prev -> prev * 0.7 + rttMs * 0.3 } ?: rttMs
-            state.consecutiveProbeSuccesses
-        }
+    ): Int {
+        val now = nowMs()
+        val successes =
+            mutex.withLock {
+                val state =
+                    breakers.getOrPut(breakerKey(deviceId, endpoint)) {
+                        EndpointBreakerState(deviceId, endpoint)
+                    }
+                state.consecutiveFailures = 0
+                state.quarantineUntilMs = 0L
+                state.consecutiveProbeSuccesses += 1
+                state.ewmaRttMs =
+                    state.ewmaRttMs?.let { prev -> prev * 0.7 + rttMs * 0.3 } ?: rttMs
+                candidatesByPeer[deviceId]?.get(endpoint)?.let { existing ->
+                    candidatesByPeer[deviceId]?.put(
+                        endpoint,
+                        existing.copy(lastSeenAtMs = maxOf(existing.lastSeenAtMs, now)),
+                    )
+                }
+                state.consecutiveProbeSuccesses
+            }
+        persistEndpointHealth(deviceId, endpoint)
+        return successes
+    }
 
     private suspend fun recordEndpointFailure(
         deviceId: String,
@@ -549,7 +649,10 @@ class PeerChannelArbiterService(
     ) {
         val now = nowMs()
         mutex.withLock {
-            val state = breakers.getOrPut(breakerKey(deviceId, endpoint)) { EndpointBreakerState(deviceId, endpoint) }
+            val state =
+                breakers.getOrPut(breakerKey(deviceId, endpoint)) {
+                    EndpointBreakerState(deviceId, endpoint)
+                }
             state.consecutiveFailures += 1
             state.consecutiveProbeSuccesses = 0
             if (state.consecutiveFailures >= QUARANTINE_FAILURE_THRESHOLD) {
@@ -557,7 +660,58 @@ class PeerChannelArbiterService(
                 state.quarantineUntilMs = now + backoffMs
             }
         }
+        persistEndpointHealth(deviceId, endpoint)
     }
+
+    private suspend fun persistEndpointHealth(
+        deviceId: String,
+        endpoint: String,
+    ) {
+        val dao = syncGroupDao ?: return
+        val record =
+            mutex.withLock {
+                val candidate = candidatesByPeer[deviceId]?.get(endpoint) ?: return@withLock null
+                if (candidate.localTier == LocalRouteTier.EXCLUDED) return@withLock null
+                val breaker = breakers[breakerKey(deviceId, endpoint)]
+                PeerEndpointHealthRecord(
+                    deviceId = deviceId,
+                    endpoint = endpoint,
+                    localRouteHintTier = candidate.localTier.weight,
+                    source = sourceToRecord(candidate.source),
+                    ewmaRttMs = breaker?.ewmaRttMs,
+                    consecutiveFailures = breaker?.consecutiveFailures ?: 0,
+                    quarantineUntil = breaker?.quarantineUntilMs ?: 0L,
+                    lastSeenAt = candidate.lastSeenAtMs,
+                )
+            } ?: return
+        runCatching { dao.upsertEndpointHealth(record) }
+            .onFailure { err -> if (err is CancellationException) throw err }
+    }
+
+    private fun tierFromInt(hint: Int): LocalRouteTier =
+        when (hint) {
+            LocalRouteTier.TIER_1A.weight -> LocalRouteTier.TIER_1A
+            LocalRouteTier.TIER_1B.weight, 1 -> LocalRouteTier.TIER_1B
+            LocalRouteTier.TIER_2.weight, 2 -> LocalRouteTier.TIER_2
+            LocalRouteTier.TIER_3.weight, 3 -> LocalRouteTier.TIER_3
+            else -> LocalRouteTier.EXCLUDED
+        }
+
+    private fun sourceFromRecord(raw: String): EndpointDiscoverySource =
+        when (raw.uppercase()) {
+            PeerEndpointHealthRecord.SOURCE_MDNS -> EndpointDiscoverySource.MDNS
+            PeerEndpointHealthRecord.SOURCE_MANUAL -> EndpointDiscoverySource.MANUAL
+            PeerEndpointHealthRecord.SOURCE_COORD -> EndpointDiscoverySource.COORD
+            else -> EndpointDiscoverySource.GOSSIP
+        }
+
+    private fun sourceToRecord(source: EndpointDiscoverySource): String =
+        when (source) {
+            EndpointDiscoverySource.MDNS -> PeerEndpointHealthRecord.SOURCE_MDNS
+            EndpointDiscoverySource.GOSSIP -> PeerEndpointHealthRecord.SOURCE_GOSSIP
+            EndpointDiscoverySource.MANUAL -> PeerEndpointHealthRecord.SOURCE_MANUAL
+            EndpointDiscoverySource.COORD -> PeerEndpointHealthRecord.SOURCE_COORD
+        }
 
     private fun isQuarantinedLocked(
         deviceId: String,

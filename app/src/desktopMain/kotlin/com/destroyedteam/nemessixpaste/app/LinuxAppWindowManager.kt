@@ -15,6 +15,7 @@ import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api.Companion.bring
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
+import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import com.sun.jna.platform.unix.X11.Window
 import io.ktor.util.collections.ConcurrentSet
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.Rectangle
 import kotlin.time.Duration.Companion.milliseconds
 
 class LinuxAppWindowManager(
@@ -51,28 +53,47 @@ class LinuxAppWindowManager(
     private var _cachedBubbleWindow: Window? = null
 
     val mainWindow: Window?
-        get() {
-            if (_cachedMainWindow == null) {
-                _cachedMainWindow = X11Api.getWindow(mainWindowTitle)
-            }
-            return _cachedMainWindow
-        }
+        get() = resolveCachedX11Window(mainComposeWindow, mainWindowTitle, _cachedMainWindow) { _cachedMainWindow = it }
 
     val searchWindow: Window?
-        get() {
-            if (_cachedSearchWindow == null) {
-                _cachedSearchWindow = X11Api.getWindow(searchWindowTitle)
+        get() =
+            resolveCachedX11Window(searchComposeWindow, searchWindowTitle, _cachedSearchWindow) {
+                _cachedSearchWindow = it
             }
-            return _cachedSearchWindow
-        }
 
     val bubbleWindow: Window?
-        get() {
-            if (_cachedBubbleWindow == null) {
-                _cachedBubbleWindow = X11Api.getWindow(bubbleWindowTitle)
+        get() =
+            resolveCachedX11Window(bubbleComposeWindow, bubbleWindowTitle, _cachedBubbleWindow) {
+                _cachedBubbleWindow = it
             }
-            return _cachedBubbleWindow
+
+    private fun resolveCachedX11Window(
+        composeWindow: ComposeWindow?,
+        windowTitle: String,
+        cachedWindow: Window?,
+        forceRefresh: Boolean = false,
+        updateCache: (Window?) -> Unit,
+    ): Window? {
+        val resolved =
+            resolveLinuxX11Window(
+                isPeerDisplayable = composeWindow?.isDisplayable == true,
+                cachedWindow = cachedWindow,
+                forceRefresh = forceRefresh,
+                resolveLivePeerWindow = {
+                    composeWindow?.let { awtWindow ->
+                        runCatching { Native.getWindowID(awtWindow) }
+                            .getOrNull()
+                            ?.takeIf { it > 0L }
+                            ?.let(::Window)
+                    }
+                },
+                findWindowByTitle = { X11Api.getWindow(windowTitle) },
+            )
+        if (resolved?.toLong() != cachedWindow?.toLong()) {
+            updateCache(resolved)
         }
+        return resolved
+    }
 
     override fun getCurrentActiveAppName(): String? =
         activeAppResolver.getActiveApp()?.let { activeApp ->
@@ -188,6 +209,7 @@ class LinuxAppWindowManager(
             val presentation = getCurrentSearchWindowInfo()
             if (!presentation.show || windowTrigger == WindowTrigger.PREVIEW) return@withContext false
             val startedAt = System.nanoTime()
+            var activationAttempt = 0
             val confirmed =
                 awaitLinuxWindowFocus(
                     isCurrent = {
@@ -201,24 +223,51 @@ class LinuxAppWindowManager(
                     },
                     isFocused = { it.isFocused },
                     requestFocus = { window ->
+                        activationAttempt++
+                        enforceWindowBoundsInUsableArea(
+                            window = window,
+                            target =
+                                Rectangle(
+                                    presentation.state.position.x.value
+                                        .toInt(),
+                                    presentation.state.position.y.value
+                                        .toInt(),
+                                    presentation.state.size.width.value
+                                        .toInt(),
+                                    presentation.state.size.height.value
+                                        .toInt(),
+                                ),
+                            usable = presentation.monitorUsableBounds?.toRectangle(),
+                            label = "SearchWindow",
+                        )?.let(::updateRealizedSearchBounds)
                         val timestamp =
                             linuxActivationTimestamp(
                                 windowTrigger,
                                 WaylandSession.enabled,
                                 lazyShortcutKeysAction.value.event?.`when`,
                             )
+                        val resolvedX11Window =
+                            resolveCachedX11Window(
+                                composeWindow = window,
+                                windowTitle = searchWindowTitle,
+                                cachedWindow = _cachedSearchWindow,
+                                forceRefresh = activationAttempt > 1,
+                            ) { _cachedSearchWindow = it }
                         X11Api.bringToFront(
-                            searchWindow,
+                            resolvedX11Window,
                             source = NativeLong(if (windowTrigger == WindowTrigger.SHORTCUT) 2L else 1L),
                             xServerTime = timestamp?.let { NativeLong(it) },
                         )
-                        // The XWayland peer and AWT focus owner must agree before
+                        // The XWayland/X11 peer and AWT focus owner must agree before
                         // Compose can accept the recall-list FocusRequester.
+                        window.toFront()
                         window.requestFocus()
+                        window.requestFocusInWindow()
                     },
                 )
             logger.info {
-                "Linux recall focus confirmed=$confirmed presentation=${presentation.presentationId} " +
+                "Linux recall focus confirmed=$confirmed attempts=$activationAttempt " +
+                    "presentation=${presentation.presentationId} " +
                     "wayland=${WaylandSession.enabled} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
             }
             confirmed
@@ -231,6 +280,16 @@ class LinuxAppWindowManager(
             val latest = bubbleWindowInfo.value
             if (!latest.show || !latest.requestFocus) return@withContext
             bubbleComposeWindow?.let { window ->
+                val usable = getCurrentSearchWindowInfo().monitorUsableBounds?.toRectangle()
+                val targetBounds = getCurrentTargetBubbleBounds()?.toRectangle()
+                if (usable != null && window.isShowing && window.width > 0 && window.height > 0) {
+                    enforceWindowBoundsInUsableArea(
+                        window = window,
+                        target = targetBounds ?: window.bounds,
+                        usable = usable,
+                        label = "BubbleWindow",
+                    )
+                }
                 window.toFront()
                 window.requestFocus()
             }
@@ -338,6 +397,34 @@ class LinuxAppWindowManager(
     override fun onBubbleComposeWindowChanged(window: ComposeWindow?) {
         logger.debug { "Bubble ComposeWindow changed (Linux), invalidating X11 Window cache" }
         _cachedBubbleWindow = null
+    }
+
+    internal fun enforceWindowBoundsInUsableArea(
+        window: ComposeWindow,
+        target: Rectangle,
+        usable: Rectangle?,
+        label: String,
+    ): RealizedWindowBounds? {
+        val actual = window.bounds
+        if (usable == null || usable.width <= 0 || usable.height <= 0) {
+            return RealizedWindowBounds.fromRectangle(actual)
+        }
+        val clamped = clampWindowBoundsToUsableArea(actual = actual, target = target, usableBounds = usable)
+        if (clamped != actual) {
+            logger.info {
+                "Clamping Linux $label bounds from $actual to $clamped (target=$target usable=$usable " +
+                    "wayland=${WaylandSession.enabled})"
+            }
+            runCatching {
+                window.setBounds(clamped)
+                window.revalidate()
+                window.repaint()
+            }.onFailure { e ->
+                logger.warn(e) { "Failed to clamp Linux $label bounds to $clamped" }
+            }
+            return RealizedWindowBounds.fromRectangle(window.bounds) ?: RealizedWindowBounds.fromRectangle(clamped)
+        }
+        return RealizedWindowBounds.fromRectangle(actual)
     }
 }
 

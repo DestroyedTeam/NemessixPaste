@@ -9,14 +9,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
+import com.destroyedteam.nemessixpaste.app.LinuxAppWindowManager
 import com.destroyedteam.nemessixpaste.app.MacAppWindowManager
 import com.destroyedteam.nemessixpaste.app.MacWindowFocusGenerationSource
+import com.destroyedteam.nemessixpaste.app.RealizedWindowBounds
 import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.paste.MacShelfPasteDecisionController
 import com.destroyedteam.nemessixpaste.platform.Platform
@@ -46,6 +49,7 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
+import java.awt.Rectangle
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
@@ -70,12 +74,18 @@ fun SearchWindow(windowIcon: Painter?) {
 
     val isMac = remember { platform.isMacos() }
     val isWindows = remember { platform.isWindows() }
+    val isLinux = remember { platform.isLinux() }
     val macPasteDecisionController = if (isMac) koinInject<MacShelfPasteDecisionController>() else null
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
     val macAppWindowManager =
         remember(isMac, appWindowManager) {
             if (isMac) appWindowManager as? MacAppWindowManager else null
         }
+    val linuxAppWindowManager =
+        remember(isLinux, appWindowManager) {
+            if (isLinux) appWindowManager as? LinuxAppWindowManager else null
+        }
+    val latestSearchWindowInfo by rememberUpdatedState(searchWindowInfo)
 
     val windowState =
         remember {
@@ -335,6 +345,51 @@ fun SearchWindow(windowIcon: Painter?) {
         DisposableEffect(Unit) {
             appWindowManager.searchComposeWindow = window
 
+            fun syncRealizedSearchBounds(enforceLinuxClamp: Boolean) {
+                val info = latestSearchWindowInfo
+                if (!info.show || !window.isShowing) return
+                val realized =
+                    if (enforceLinuxClamp && linuxAppWindowManager != null) {
+                        val targetRect =
+                            Rectangle(
+                                info.state.position.x.value
+                                    .toInt(),
+                                info.state.position.y.value
+                                    .toInt(),
+                                info.state.size.width.value
+                                    .toInt(),
+                                info.state.size.height.value
+                                    .toInt(),
+                            )
+                        linuxAppWindowManager.enforceWindowBoundsInUsableArea(
+                            window = window,
+                            target = targetRect,
+                            usable = info.monitorUsableBounds?.toRectangle(),
+                            label = "SearchWindow",
+                        )
+                    } else {
+                        RealizedWindowBounds.fromRectangle(window.bounds)
+                    }
+                if (realized != null) {
+                    appWindowManager.updateRealizedSearchBounds(realized)
+                }
+            }
+
+            val componentListener =
+                object : ComponentAdapter() {
+                    override fun componentShown(e: ComponentEvent?) {
+                        syncRealizedSearchBounds(enforceLinuxClamp = isLinux)
+                    }
+
+                    override fun componentMoved(e: ComponentEvent?) {
+                        syncRealizedSearchBounds(enforceLinuxClamp = false)
+                    }
+
+                    override fun componentResized(e: ComponentEvent?) {
+                        syncRealizedSearchBounds(enforceLinuxClamp = false)
+                    }
+                }
+
             val windowListener =
                 object : WindowAdapter() {
                     override fun windowGainedFocus(e: WindowEvent) {
@@ -370,11 +425,59 @@ fun SearchWindow(windowIcon: Painter?) {
                     }
                 }
 
+            window.addComponentListener(componentListener)
             window.addWindowFocusListener(windowListener)
 
             onDispose {
+                window.removeComponentListener(componentListener)
                 window.removeWindowFocusListener(windowListener)
                 appWindowManager.searchComposeWindow = null
+            }
+        }
+
+        LaunchedEffect(
+            window,
+            searchWindowInfo.show,
+            searchWindowInfo.presentationId,
+            searchWindowInfo.state,
+            searchWindowInfo.monitorUsableBounds,
+        ) {
+            if (!searchWindowInfo.show) return@LaunchedEffect
+            snapshotFlow { window.isDisplayable }.first { it }
+            val targetRect =
+                Rectangle(
+                    searchWindowInfo.state.position.x.value
+                        .toInt(),
+                    searchWindowInfo.state.position.y.value
+                        .toInt(),
+                    searchWindowInfo.state.size.width.value
+                        .toInt(),
+                    searchWindowInfo.state.size.height.value
+                        .toInt(),
+                )
+            val usableRect = searchWindowInfo.monitorUsableBounds?.toRectangle()
+            val verifyAndPublish = {
+                val realized =
+                    if (isLinux && linuxAppWindowManager != null) {
+                        linuxAppWindowManager.enforceWindowBoundsInUsableArea(
+                            window = window,
+                            target = targetRect,
+                            usable = usableRect,
+                            label = "SearchWindow",
+                        )
+                    } else {
+                        RealizedWindowBounds.fromRectangle(window.bounds)
+                    }
+                if (realized != null) {
+                    appWindowManager.updateRealizedSearchBounds(realized)
+                }
+            }
+            verifyAndPublish()
+            if (isLinux) {
+                delay(60.milliseconds)
+                if (latestSearchWindowInfo.show && window.isShowing) {
+                    verifyAndPublish()
+                }
             }
         }
 

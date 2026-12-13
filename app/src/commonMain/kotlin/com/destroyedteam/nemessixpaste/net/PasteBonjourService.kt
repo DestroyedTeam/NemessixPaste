@@ -18,5 +18,11 @@ interface PasteBonjourService {
      */
     fun setPairingV4Beacon(beacon: LocalPairingV4Beacon?) {}
 
+    /**
+     * Rebuild and re-advertise mDNS TXT records so the current SyncGroup v4 `v4id`
+     * is reflected immediately after initialization or local identity rotation.
+     */
+    fun refreshV4IdentityTxt() {}
+
     fun close()
 }

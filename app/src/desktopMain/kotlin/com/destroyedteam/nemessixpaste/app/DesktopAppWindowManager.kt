@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.awt.Frame
+import java.awt.Rectangle
 
 fun getDesktopAppWindowManager(
     appInfo: AppInfo,
@@ -81,12 +82,46 @@ enum class WindowTrigger {
     PREVIEW,
 }
 
+data class RealizedWindowBounds(
+    val x: Dp,
+    val y: Dp,
+    val width: Dp,
+    val height: Dp,
+) {
+    val right: Dp get() = x + width
+    val bottom: Dp get() = y + height
+    val isValid: Boolean get() = width > 0.dp && height > 0.dp
+
+    fun toRectangle(): Rectangle =
+        Rectangle(
+            x.value.toInt(),
+            y.value.toInt(),
+            width.value.toInt(),
+            height.value.toInt(),
+        )
+
+    companion object {
+        fun fromRectangle(rect: Rectangle): RealizedWindowBounds? =
+            if (rect.width > 0 && rect.height > 0) {
+                RealizedWindowBounds(
+                    x = rect.x.dp,
+                    y = rect.y.dp,
+                    width = rect.width.dp,
+                    height = rect.height.dp,
+                )
+            } else {
+                null
+            }
+    }
+}
+
 data class WindowInfo(
     val show: Boolean,
     val state: WindowState,
     val trigger: WindowTrigger,
     val presentationId: Long = 0L,
     val monitorTopY: Dp = 0.dp,
+    val monitorUsableBounds: RealizedWindowBounds? = null,
 )
 
 abstract class DesktopAppWindowManager(
@@ -145,9 +180,28 @@ abstract class DesktopAppWindowManager(
                 state = appSize.getSearchWindowState(true),
                 trigger = WindowTrigger.INIT,
                 monitorTopY = appSize.lastSearchUsableTopY,
+                monitorUsableBounds = RealizedWindowBounds.fromRectangle(appSize.lastSearchUsableBounds),
             ),
         )
     var searchWindowInfo: StateFlow<WindowInfo> = _searchWindowInfo
+
+    private val _realizedSearchBounds = MutableStateFlow<RealizedWindowBounds?>(null)
+    val realizedSearchBounds: StateFlow<RealizedWindowBounds?> = _realizedSearchBounds
+
+    fun updateRealizedSearchBounds(bounds: RealizedWindowBounds?) {
+        if (_realizedSearchBounds.value != bounds) {
+            _realizedSearchBounds.value = bounds
+        }
+    }
+
+    @Volatile
+    private var targetBubbleBounds: RealizedWindowBounds? = null
+
+    fun updateTargetBubbleBounds(bounds: RealizedWindowBounds?) {
+        targetBubbleBounds = bounds
+    }
+
+    fun getCurrentTargetBubbleBounds(): RealizedWindowBounds? = targetBubbleBounds
 
     var searchComposeWindow: ComposeWindow? = null
         set(value) {
@@ -234,6 +288,7 @@ abstract class DesktopAppWindowManager(
     }
 
     fun hideBubbleWindow() {
+        targetBubbleBounds = null
         _bubbleWindowInfo.value = BubbleWindowInfo(show = false, requestFocus = false)
     }
 
@@ -375,6 +430,7 @@ abstract class DesktopAppWindowManager(
     fun hideSearchWindow() {
         hideBubbleWindow()
         _searchWindowInfo.update { it.copy(show = false) }
+        _realizedSearchBounds.value = null
     }
 
     @Synchronized
@@ -413,6 +469,9 @@ abstract class DesktopAppWindowManager(
                 current
             }
         }
+        if (!_searchWindowInfo.value.show) {
+            _realizedSearchBounds.value = null
+        }
     }
 
     suspend fun switchSearchWindow(
@@ -436,6 +495,8 @@ abstract class DesktopAppWindowManager(
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
         val monitorTopY = appSize.lastSearchUsableTopY
+        val usableBounds = RealizedWindowBounds.fromRectangle(appSize.lastSearchUsableBounds)
+        _realizedSearchBounds.value = null
         _searchWindowInfo.update { current ->
             current.copy(
                 show = true,
@@ -447,6 +508,7 @@ abstract class DesktopAppWindowManager(
                 // native generation merely because the final show/trigger values are unchanged.
                 presentationId = current.presentationId + 1L,
                 monitorTopY = monitorTopY,
+                monitorUsableBounds = usableBounds,
             )
         }
     }
@@ -456,6 +518,7 @@ abstract class DesktopAppWindowManager(
         if (!canHandleUserInteraction()) return
         val state = appSize.getSearchWindowState(false)
         val monitorTopY = appSize.lastSearchUsableTopY
+        val usableBounds = RealizedWindowBounds.fromRectangle(appSize.lastSearchUsableBounds)
         _searchWindowInfo.update { current ->
             current.copy(
                 show = true,
@@ -470,6 +533,7 @@ abstract class DesktopAppWindowManager(
                         current.presentationId + 1L
                     },
                 monitorTopY = monitorTopY,
+                monitorUsableBounds = usableBounds,
             )
         }
     }
@@ -477,7 +541,14 @@ abstract class DesktopAppWindowManager(
     fun refreshSearchWindowState() {
         val state = appSize.getSearchWindowState(false)
         val monitorTopY = appSize.lastSearchUsableTopY
-        _searchWindowInfo.update { current -> current.copy(state = state, monitorTopY = monitorTopY) }
+        val usableBounds = RealizedWindowBounds.fromRectangle(appSize.lastSearchUsableBounds)
+        _searchWindowInfo.update { current ->
+            current.copy(
+                state = state,
+                monitorTopY = monitorTopY,
+                monitorUsableBounds = usableBounds,
+            )
+        }
     }
 
     /**

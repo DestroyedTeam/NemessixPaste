@@ -42,9 +42,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -73,6 +76,8 @@ import com.composables.icons.materialsymbols.rounded.Settings
 import com.composables.icons.materialsymbols.rounded.Stacks
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager.BubbleWindowTab
+import com.destroyedteam.nemessixpaste.app.LinuxAppWindowManager
+import com.destroyedteam.nemessixpaste.app.RealizedWindowBounds
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.i18n.GlobalCopywriter
 import com.destroyedteam.nemessixpaste.paste.PasteData
@@ -95,9 +100,16 @@ import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
+import java.awt.GraphicsDevice
+import java.awt.GraphicsEnvironment
+import java.awt.Rectangle
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.awt.geom.RoundRectangle2D
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -136,10 +148,49 @@ internal data class BubbleAnchorLayout(
  * - Short or high-DPI displays clamp height to the usable band above `SearchWindow` so the
  *   bubble never overlaps the search bar or extends above [monitorTopY].
  */
+internal fun resolveEffectiveSearchAnchorFrame(
+    plannedState: WindowState,
+    realizedSearchBounds: RealizedWindowBounds?,
+    monitorUsableBounds: RealizedWindowBounds?,
+): RealizedWindowBounds {
+    val planned =
+        RealizedWindowBounds(
+            x = plannedState.position.x,
+            y = plannedState.position.y,
+            width = plannedState.size.width,
+            height = plannedState.size.height,
+        )
+    val usable = monitorUsableBounds?.takeIf { it.isValid }
+    val candidate =
+        if (realizedSearchBounds != null && realizedSearchBounds.isValid) {
+            if (usable == null || (realizedSearchBounds.y < usable.bottom && realizedSearchBounds.bottom > usable.y)) {
+                realizedSearchBounds
+            } else {
+                planned
+            }
+        } else {
+            planned
+        }
+    if (usable == null) return candidate
+    val clampedWidth = candidate.width.coerceIn(1.dp, usable.width)
+    val clampedHeight = candidate.height.coerceIn(1.dp, usable.height)
+    val minX = usable.x
+    val maxX = (usable.right - clampedWidth).coerceAtLeast(minX)
+    val minY = usable.y
+    val maxY = (usable.bottom - clampedHeight).coerceAtLeast(minY)
+    return RealizedWindowBounds(
+        x = candidate.x.coerceIn(minX, maxX),
+        y = candidate.y.coerceIn(minY, maxY),
+        width = clampedWidth,
+        height = clampedHeight,
+    )
+}
+
 internal fun computeBubbleWindowSize(
     searchWindowWidth: Dp = 1440.dp,
     searchWindowY: Dp = 820.dp,
     monitorTopY: Dp = 0.dp,
+    monitorBottomY: Dp? = null,
     desiredWidth: Dp = BUBBLE_DEFAULT_WIDTH,
     desiredHeight: Dp = BUBBLE_DEFAULT_HEIGHT,
     edgeMargin: Dp = BUBBLE_EDGE_MARGIN,
@@ -154,12 +205,20 @@ internal fun computeBubbleWindowSize(
         }
     val width = minOf(desiredWidth, maxUsableWidth).coerceAtLeast(1.dp)
 
-    val availableAboveShelf = searchWindowY - monitorTopY - verticalGap - topMargin
+    val anchorBottomLimit =
+        if (monitorBottomY != null && monitorBottomY > monitorTopY) {
+            minOf(searchWindowY, monitorBottomY)
+        } else {
+            searchWindowY
+        }
+    val availableAboveShelf = anchorBottomLimit - monitorTopY - verticalGap - topMargin
     val height =
-        if (searchWindowY > monitorTopY + verticalGap) {
-            val hardCap = (searchWindowY - monitorTopY - verticalGap).coerceAtLeast(1.dp)
+        if (anchorBottomLimit > monitorTopY + verticalGap) {
+            val hardCap = (anchorBottomLimit - monitorTopY - verticalGap).coerceAtLeast(1.dp)
             val targetCap = availableAboveShelf.coerceAtLeast(minOf(BUBBLE_MIN_HEIGHT, hardCap))
             minOf(desiredHeight, targetCap, hardCap).coerceAtLeast(1.dp)
+        } else if (monitorBottomY != null && monitorBottomY > monitorTopY) {
+            minOf(desiredHeight, (monitorBottomY - monitorTopY).coerceAtLeast(1.dp)).coerceAtLeast(1.dp)
         } else {
             desiredHeight.coerceAtLeast(1.dp)
         }
@@ -179,6 +238,7 @@ internal fun computeBubbleAnchorLayout(
     searchWindowY: Dp,
     searchWindowWidth: Dp,
     monitorTopY: Dp = 0.dp,
+    monitorBottomY: Dp? = null,
     bubbleWidth: Dp = BUBBLE_DEFAULT_WIDTH,
     bubbleHeight: Dp = BUBBLE_DEFAULT_HEIGHT,
     edgeMargin: Dp = BUBBLE_EDGE_MARGIN,
@@ -190,6 +250,7 @@ internal fun computeBubbleAnchorLayout(
             searchWindowWidth = searchWindowWidth,
             searchWindowY = searchWindowY,
             monitorTopY = monitorTopY,
+            monitorBottomY = monitorBottomY,
             desiredWidth = bubbleWidth,
             desiredHeight = bubbleHeight,
             edgeMargin = edgeMargin,
@@ -213,13 +274,26 @@ internal fun computeBubbleAnchorLayout(
         }
     val centeredBubbleX = (searchWindowX + (searchWindowWidth - effectiveWidth) / 2).coerceIn(minX, maxX)
 
-    val bubbleY =
+    val anchorBottomLimit =
+        if (monitorBottomY != null && monitorBottomY > monitorTopY) {
+            minOf(searchWindowY, monitorBottomY)
+        } else {
+            searchWindowY
+        }
+    val rawBubbleY =
         computeBubbleWindowY(
-            searchWindowY = searchWindowY,
+            searchWindowY = anchorBottomLimit,
             bubbleWindowHeight = effectiveHeight,
             gap = verticalGap,
             monitorTopY = monitorTopY,
         )
+    val bubbleY =
+        if (monitorBottomY != null && monitorBottomY > monitorTopY) {
+            val maxY = (monitorBottomY - effectiveHeight).coerceAtLeast(monitorTopY)
+            rawBubbleY.coerceIn(monitorTopY, maxY)
+        } else {
+            rawBubbleY
+        }
     return BubbleAnchorLayout(
         bubbleX = centeredBubbleX,
         bubbleY = bubbleY,
@@ -240,12 +314,19 @@ fun BubbleWindow(windowIcon: Painter?) {
 
     val bubbleWindowInfo by appWindowManager.bubbleWindowInfo.collectAsState()
     val searchWindowInfo by appWindowManager.searchWindowInfo.collectAsState()
+    val realizedSearchBounds by appWindowManager.realizedSearchBounds.collectAsState()
     val searchResults by pasteSearchViewModel.searchResults.collectAsState()
     val reducedMotion by reducedMotionDetector.reducedMotion.collectAsState()
 
     val isMac = remember { platform.isMacos() }
     val isWindows = remember { platform.isWindows() }
+    val isLinux = remember { platform.isLinux() }
+    val linuxAppWindowManager =
+        remember(isLinux, appWindowManager) {
+            if (isLinux) appWindowManager as? LinuxAppWindowManager else null
+        }
     val isCurrentThemeDark = LocalThemeState.current.isCurrentThemeDark
+    val latestBubbleShow by rememberUpdatedState(bubbleWindowInfo.show)
 
     var activeTab by remember(
         bubbleWindowInfo.pasteId,
@@ -327,12 +408,21 @@ fun BubbleWindow(windowIcon: Painter?) {
     val logger = remember { KotlinLogging.logger("BubbleWindow") }
     val ignoreFocusLoss = remember { AtomicBoolean(true) }
 
+    val effectiveSearchFrame =
+        resolveEffectiveSearchAnchorFrame(
+            plannedState = searchWindowInfo.state,
+            realizedSearchBounds = realizedSearchBounds,
+            monitorUsableBounds = searchWindowInfo.monitorUsableBounds,
+        )
+    val monitorTopY = searchWindowInfo.monitorUsableBounds?.y ?: searchWindowInfo.monitorTopY
+    val monitorBottomY = searchWindowInfo.monitorUsableBounds?.bottom
     val anchorLayout =
         computeBubbleAnchorLayout(
-            searchWindowX = searchWindowInfo.state.position.x,
-            searchWindowY = searchWindowInfo.state.position.y,
-            searchWindowWidth = searchWindowInfo.state.size.width,
-            monitorTopY = searchWindowInfo.monitorTopY,
+            searchWindowX = effectiveSearchFrame.x,
+            searchWindowY = effectiveSearchFrame.y,
+            searchWindowWidth = effectiveSearchFrame.width,
+            monitorTopY = monitorTopY,
+            monitorBottomY = monitorBottomY,
         )
     val windowSize = DpSize(width = anchorLayout.bubbleWidth, height = anchorLayout.bubbleHeight)
 
@@ -360,6 +450,14 @@ fun BubbleWindow(windowIcon: Painter?) {
     // native window already sits at exact display coordinates on the very first visible frame.
     remember(bubbleWindowInfo.show, anchorLayout, windowSize) {
         if (bubbleWindowInfo.show) {
+            appWindowManager.updateTargetBubbleBounds(
+                RealizedWindowBounds(
+                    x = anchorLayout.bubbleX,
+                    y = anchorLayout.bubbleY,
+                    width = anchorLayout.bubbleWidth,
+                    height = anchorLayout.bubbleHeight,
+                ),
+            )
             if (windowState.size != windowSize) {
                 windowState.size = windowSize
             }
@@ -367,6 +465,8 @@ fun BubbleWindow(windowIcon: Painter?) {
             if (windowState.position != targetPosition) {
                 windowState.position = targetPosition
             }
+        } else {
+            appWindowManager.updateTargetBubbleBounds(null)
         }
     }
 
@@ -407,6 +507,16 @@ fun BubbleWindow(windowIcon: Painter?) {
             LaunchedEffect(window, isCurrentThemeDark, showGeneration) {
                 applyWindowsDwmWindowChrome(window, isDark = isCurrentThemeDark)
             }
+        } else {
+            LinuxBubbleWindowEffect(
+                window = this.window,
+                linuxAppWindowManager = linuxAppWindowManager,
+                anchorLayout = anchorLayout,
+                monitorUsableBounds = searchWindowInfo.monitorUsableBounds,
+                visible = bubbleWindowInfo.show,
+                isVisibleNow = { latestBubbleShow },
+                refreshKey = showGeneration,
+            )
         }
 
         DisposableEffect(Unit) {
@@ -1061,3 +1171,89 @@ internal fun computeBubbleWindowY(
     gap: Dp = BUBBLE_VERTICAL_GAP,
     monitorTopY: Dp = 0.dp,
 ): Dp = (searchWindowY - bubbleWindowHeight - gap).coerceAtLeast(monitorTopY)
+
+@Composable
+private fun LinuxBubbleWindowEffect(
+    window: ComposeWindow,
+    linuxAppWindowManager: LinuxAppWindowManager?,
+    anchorLayout: BubbleAnchorLayout,
+    monitorUsableBounds: RealizedWindowBounds?,
+    visible: Boolean,
+    isVisibleNow: () -> Boolean,
+    refreshKey: Long,
+) {
+    val cornerRadius = 16.0
+    LaunchedEffect(window, visible, refreshKey, anchorLayout, monitorUsableBounds) {
+        if (!visible) return@LaunchedEffect
+        snapshotFlow { window.isDisplayable }.first { it }
+        val device =
+            runCatching {
+                window.graphicsConfiguration?.device
+                    ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice
+            }.getOrNull()
+        val supportsTranslucent =
+            device?.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT) == true
+        if (supportsTranslucent) {
+            runCatching { window.background = java.awt.Color(0, 0, 0, 0) }
+        } else if (
+            device?.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT) == true
+        ) {
+            applyRoundedBubbleWindowShape(window, cornerRadius)
+        }
+
+        val targetRect =
+            Rectangle(
+                anchorLayout.bubbleX.value.toInt(),
+                anchorLayout.bubbleY.value.toInt(),
+                anchorLayout.bubbleWidth.value.toInt(),
+                anchorLayout.bubbleHeight.value.toInt(),
+            )
+        val usableRect = monitorUsableBounds?.toRectangle()
+        linuxAppWindowManager?.enforceWindowBoundsInUsableArea(
+            window = window,
+            target = targetRect,
+            usable = usableRect,
+            label = "BubbleWindow",
+        )
+        delay(60.milliseconds)
+        if (isVisibleNow() && window.isShowing) {
+            linuxAppWindowManager?.enforceWindowBoundsInUsableArea(
+                window = window,
+                target = targetRect,
+                usable = usableRect,
+                label = "BubbleWindow",
+            )
+        }
+    }
+
+    DisposableEffect(window) {
+        val listener =
+            object : ComponentAdapter() {
+                override fun componentResized(e: ComponentEvent?) {
+                    val device = window.graphicsConfiguration?.device ?: return
+                    val supportsTranslucent =
+                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)
+                    if (!supportsTranslucent &&
+                        device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)
+                    ) {
+                        applyRoundedBubbleWindowShape(window, cornerRadius)
+                    }
+                }
+            }
+        window.addComponentListener(listener)
+        onDispose { window.removeComponentListener(listener) }
+    }
+}
+
+private fun applyRoundedBubbleWindowShape(
+    window: java.awt.Window,
+    radius: Double,
+) {
+    val width = window.width.toDouble()
+    val height = window.height.toDouble()
+    if (width <= 0.0 || height <= 0.0) return
+    val arc = minOf(radius * 2.0, width, height)
+    runCatching {
+        window.shape = RoundRectangle2D.Double(0.0, 0.0, width, height, arc, arc)
+    }
+}

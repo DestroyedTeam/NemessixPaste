@@ -2,11 +2,15 @@ package com.destroyedteam.nemessixpaste.ui.paste.inspector
 
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.WindowState
+import com.destroyedteam.nemessixpaste.app.RealizedWindowBounds
 import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_HEIGHT
 import com.destroyedteam.nemessixpaste.ui.BUBBLE_DEFAULT_WIDTH
 import com.destroyedteam.nemessixpaste.ui.computeBubbleAnchorLayout
 import com.destroyedteam.nemessixpaste.ui.computeBubbleWindowSize
 import com.destroyedteam.nemessixpaste.ui.paste.side.computeOffscreenSelectionScrollDelta
+import com.destroyedteam.nemessixpaste.ui.resolveEffectiveSearchAnchorFrame
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -213,5 +217,46 @@ class BubbleAnchorAndScrollTrackingTest {
         assertEquals(300.dp, ultraNarrow300.bubbleWidth)
         assertEquals(0.dp, ultraNarrow300.bubbleX)
         assertTrue(ultraNarrow300.bubbleX + ultraNarrow300.bubbleWidth <= 300.dp)
+    }
+
+    @Test
+    fun `effective anchor prefers realized SearchWindow bounds and clamps BubbleWindow to workarea`() {
+        val usable = RealizedWindowBounds(x = 0.dp, y = 32.dp, width = 1800.dp, height = 1061.dp)
+        val planned =
+            WindowState(
+                position = WindowPosition(0.dp, 761.dp),
+                size = DpSize(1800.dp, 332.dp),
+            )
+
+        // When Mutter shifts SearchWindow slightly upward (e.g. dock/panel adjustment),
+        // BubbleWindow anchors to the actual realized frame instead of stale planned coords.
+        val shiftedRealized = RealizedWindowBounds(x = 0.dp, y = 700.dp, width = 1800.dp, height = 332.dp)
+        val effective = resolveEffectiveSearchAnchorFrame(planned, shiftedRealized, usable)
+        assertEquals(shiftedRealized, effective)
+
+        // When a stale off-screen init frame (y=1093) is reported, clamp back inside usable workarea.
+        val offscreenRealized = RealizedWindowBounds(x = 0.dp, y = 1093.dp, width = 1800.dp, height = 332.dp)
+        val clampedFallback = resolveEffectiveSearchAnchorFrame(planned, offscreenRealized, usable)
+        assertEquals(761.dp, clampedFallback.y)
+
+        // Compact / vertically constrained viewport (e.g. 490dp height) keeps BubbleWindow strictly
+        // inside [monitorTopY, min(searchWindowY - 10dp, monitorBottomY)] with zero clipping.
+        val compact =
+            computeBubbleAnchorLayout(
+                searchWindowX = 0.dp,
+                searchWindowY = 232.dp,
+                searchWindowWidth = 1800.dp,
+                monitorTopY = 32.dp,
+                monitorBottomY = 490.dp,
+            )
+        assertTrue(compact.bubbleY >= 32.dp, "Bubble top must stay >= monitorTopY: ${compact.bubbleY}")
+        assertTrue(
+            compact.bubbleY + compact.bubbleHeight <= 232.dp - 10.dp,
+            "Bubble bottom must stay above SearchWindow: ${compact.bubbleY + compact.bubbleHeight}",
+        )
+        assertTrue(
+            compact.bubbleY + compact.bubbleHeight <= 490.dp,
+            "Bubble bottom must stay <= monitorBottomY: ${compact.bubbleY + compact.bubbleHeight}",
+        )
     }
 }

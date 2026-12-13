@@ -41,12 +41,51 @@ class MdnsPairingV4BeaconRegistry(
     private val _activeBeacons = MutableStateFlow<List<PairingV4Beacon>>(emptyList())
     override val activeBeacons: StateFlow<List<PairingV4Beacon>> = _activeBeacons.asStateFlow()
 
+    private val _appInstanceV4Ids = MutableStateFlow<Map<String, String>>(emptyMap())
+    val appInstanceV4Ids: StateFlow<Map<String, String>> = _appInstanceV4Ids.asStateFlow()
+
+    private val _knownPeerEndpoints = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val knownPeerEndpoints: StateFlow<Map<String, Set<String>>> = _knownPeerEndpoints.asStateFlow()
+
     private val _discoveredEndpoints =
         MutableSharedFlow<DiscoveredPeerEndpoint>(
             extraBufferCapacity = 128,
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
     override val discoveredEndpoints: Flow<DiscoveredPeerEndpoint> = _discoveredEndpoints.asSharedFlow()
+
+    fun recordAppInstanceV4Mapping(
+        appInstanceId: String,
+        v4DeviceId: String,
+    ) {
+        val normalizedAppId = appInstanceId.trim()
+        val normalizedV4Id = v4DeviceId.trim()
+        if (normalizedAppId.isEmpty() || normalizedV4Id.isEmpty()) return
+        _appInstanceV4Ids.update { current ->
+            if (current[normalizedAppId] == normalizedV4Id) {
+                current
+            } else {
+                current + (normalizedAppId to normalizedV4Id)
+            }
+        }
+    }
+
+    fun recordKnownPeerEndpoint(
+        deviceId: String,
+        endpoint: String,
+    ) {
+        val normalizedDeviceId = deviceId.trim()
+        val normalizedEndpoint = endpoint.trim().lowercase()
+        if (normalizedDeviceId.isEmpty() || normalizedEndpoint.isEmpty()) return
+        _knownPeerEndpoints.update { current ->
+            val existing = current[normalizedDeviceId].orEmpty()
+            if (normalizedEndpoint in existing) {
+                current
+            } else {
+                current + (normalizedDeviceId to (existing + normalizedEndpoint))
+            }
+        }
+    }
 
     fun upsertBeacon(
         p4Tag: String,
@@ -58,6 +97,7 @@ class MdnsPairingV4BeaconRegistry(
         localDeviceId: String? = null,
     ) {
         if (localDeviceId != null && deviceId == localDeviceId) return
+        recordKnownPeerEndpoint(deviceId, endpoint)
         val now = nowMs()
         _activeBeacons.update { current ->
             val existing = current.firstOrNull { it.deviceId == deviceId && it.p4Tag == p4Tag }
@@ -94,6 +134,9 @@ class MdnsPairingV4BeaconRegistry(
         endpoint: String,
         removed: Boolean = false,
     ) {
+        if (!removed) {
+            recordKnownPeerEndpoint(deviceId, endpoint)
+        }
         _discoveredEndpoints.tryEmit(
             DiscoveredPeerEndpoint(
                 deviceId = deviceId,
@@ -110,6 +153,7 @@ class MdnsPairingV4BeaconRegistry(
         hostAddress: String,
     ) {
         val now = nowMs()
+        val normalizedHost = hostAddress.trim().removeSurrounding("[", "]").lowercase()
         var removedEndpoint: String? = null
         _activeBeacons.update { current ->
             current.mapNotNull { beacon ->
@@ -118,7 +162,13 @@ class MdnsPairingV4BeaconRegistry(
                 } else {
                     val remaining =
                         beacon.endpoints.filterNot { ep ->
-                            val matches = ep.substringBeforeLast(":") == hostAddress || ep == hostAddress
+                            val epHost =
+                                ep
+                                    .substringBeforeLast(":")
+                                    .trim()
+                                    .removeSurrounding("[", "]")
+                                    .lowercase()
+                            val matches = epHost == normalizedHost || ep.trim().lowercase() == normalizedHost
                             if (matches) removedEndpoint = ep
                             matches
                         }

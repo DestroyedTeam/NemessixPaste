@@ -17,6 +17,7 @@ Fixes jpackage packaging gaps so the .deb meets Debian/Ubuntu desktop standards:
 
 import argparse
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,7 @@ RUNTIME_DEPENDS = (
     "libxtst6",
     "libxi6",
     "libgl1",
+    "libegl1",
 )
 
 CLI_REL_PATH = Path("opt/nemessixpaste/lib/app/resources/bin/nemessixpaste-cli")
@@ -198,11 +200,22 @@ def render_postrm() -> str:
     )
 
 
+def _verify_rust_core_in_tree(root: Path, rust_core_target: str) -> None:
+    guard_path = Path(__file__).resolve().with_name("packaged-runtime-guard.py")
+    spec = importlib.util.spec_from_file_location("packaged_runtime_guard", guard_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load packaged-runtime-guard.py from {guard_path}")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    guard.verify_rust_core_package(root, rust_core_target)
+
+
 def finalize_extracted_tree(
     root: Path,
     icon_source: Path,
     release_version: str | None = None,
     crypto_sha256: str | None = None,
+    rust_core_target: str | None = None,
 ) -> None:
     """Apply all Debian packaging fixes to an extracted .deb staging tree."""
     debian_dir = root / "DEBIAN"
@@ -227,6 +240,10 @@ def finalize_extracted_tree(
             raise ValueError(
                 f"Packaged OpenSSL SHA-256 mismatch: expected {crypto_sha256}, got {actual}"
             )
+
+    # 2b. Verify matching-architecture native Rust core library if requested.
+    if rust_core_target is not None:
+        _verify_rust_core_in_tree(root, rust_core_target)
 
     # 3. Wire /usr/bin/nemessixpaste symlink to bundled CLI.
     usr_bin = root / "usr/bin"
@@ -351,6 +368,7 @@ def finalize_deb(
     icon_source: Path,
     release_version: str | None = None,
     crypto_sha256: str | None = None,
+    rust_core_target: str | None = None,
 ) -> None:
     deb_path = deb_path.resolve()
     if not deb_path.is_file():
@@ -364,6 +382,7 @@ def finalize_deb(
             icon_source=icon_source.resolve(),
             release_version=release_version,
             crypto_sha256=crypto_sha256,
+            rust_core_target=rust_core_target,
         )
         rebuilt = Path(tmp) / deb_path.name
         subprocess.run(
@@ -381,12 +400,18 @@ def main() -> None:
     parser.add_argument("--icon", type=Path, required=True, help="Path to application PNG icon")
     parser.add_argument("--version", default=None, help="Release version (e.g. 0.0.1-preview.3)")
     parser.add_argument("--crypto-sha256", default=None, help="Expected pinned OpenSSL libcrypto.so.3 SHA-256")
+    parser.add_argument(
+        "--rust-core-target",
+        default=None,
+        help="Expected JNA/Rust core target inside the .deb (e.g. linux-aarch64 or linux-x86-64)",
+    )
     args = parser.parse_args()
     finalize_deb(
         deb_path=args.deb,
         icon_source=args.icon,
         release_version=args.version,
         crypto_sha256=args.crypto_sha256,
+        rust_core_target=args.rust_core_target,
     )
 
 

@@ -17,6 +17,23 @@ import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.time.Duration.Companion.milliseconds
 
+private const val MAX_X11_SERVER_TIME: Long = 0xFFFF_FFFFL
+
+/**
+ * Sanitizes an X11 `_NET_ACTIVE_WINDOW` timestamp against accidental JVM epoch
+ * milliseconds (`System.currentTimeMillis()`, ~1.7e12) or negative values.
+ * X11 `Time` is an unsigned 32-bit server-uptime millisecond counter (`1..0xFFFFFFFF`),
+ * or `0` (`X11.CurrentTime`) to let the WM use its own current server time.
+ */
+internal fun sanitizeX11ServerTime(xServerTime: Long?): Long {
+    val raw = xServerTime ?: return X11.CurrentTime.toLong()
+    return if (raw in 1L..MAX_X11_SERVER_TIME) {
+        raw
+    } else {
+        X11.CurrentTime.toLong()
+    }
+}
+
 interface X11Api : X11 {
 
     // libX11 selection APIs that JNA's bundled X11 interface does not declare;
@@ -82,7 +99,12 @@ interface X11Api : X11 {
             val display = INSTANCE.XOpenDisplay(null) ?: return
             try {
                 window?.let { window ->
-                    WMCtrl.activeWindow(display, window, source, xServerTime ?: NativeLong(X11.CurrentTime.toLong()))
+                    WMCtrl.activeWindow(
+                        display,
+                        window,
+                        source,
+                        NativeLong(sanitizeX11ServerTime(xServerTime?.toLong())),
+                    )
                 }
             } finally {
                 INSTANCE.XCloseDisplay(display)
@@ -97,7 +119,12 @@ interface X11Api : X11 {
             val display = INSTANCE.XOpenDisplay(null) ?: return
             try {
                 prevLinuxAppInfo?.let {
-                    WMCtrl.activeWindow(display, it.window, source, xServerTime ?: NativeLong(X11.CurrentTime.toLong()))
+                    WMCtrl.activeWindow(
+                        display,
+                        it.window,
+                        source,
+                        NativeLong(sanitizeX11ServerTime(xServerTime?.toLong())),
+                    )
                 }
             } finally {
                 INSTANCE.XCloseDisplay(display)
@@ -117,7 +144,7 @@ interface X11Api : X11 {
                         display,
                         target.window,
                         source,
-                        xServerTime ?: NativeLong(X11.CurrentTime.toLong()),
+                        NativeLong(sanitizeX11ServerTime(xServerTime?.toLong())),
                     )
                     // Give the X11 WM time to transfer focus before injecting Ctrl+V.
                     var settled = false

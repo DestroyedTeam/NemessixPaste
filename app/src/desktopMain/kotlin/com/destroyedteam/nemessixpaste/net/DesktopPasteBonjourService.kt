@@ -4,6 +4,7 @@ import com.destroyedteam.nemessixpaste.app.AppInfo
 import com.destroyedteam.nemessixpaste.app.EndpointInfoFactory
 import com.destroyedteam.nemessixpaste.db.sync.HostInfo
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
+import com.destroyedteam.nemessixpaste.formatHostPort
 import com.destroyedteam.nemessixpaste.sync.NearbyDeviceManager
 import com.destroyedteam.nemessixpaste.syncv4.discovery.LocalPairingV4Beacon
 import com.destroyedteam.nemessixpaste.syncv4.discovery.MdnsPairingV4BeaconRegistry
@@ -110,6 +111,10 @@ class DesktopPasteBonjourService(
         actionChannel.trySend(latestInterfaces)
     }
 
+    override fun refreshV4IdentityTxt() {
+        actionChannel.trySend(latestInterfaces)
+    }
+
     /**
      * RFC-004 §3.2.1 incremental JmDNS lifecycle:
      * NEVER calls full `closeServices()` when a single NIC flaps. Computes exact diff by
@@ -210,10 +215,15 @@ class DesktopPasteBonjourService(
     private fun buildTxtRecordDict(syncInfo: SyncInfo): Map<String, String> {
         val base = TxtRecordUtils.encodeToTxtRecordDict(syncInfo).toMutableMap()
         val beacon = activePairingV4Beacon
+        val v4Id =
+            beacon?.deviceId?.takeIf { it.isNotBlank() }
+                ?: localV4DeviceIdProvider()?.takeIf { it.isNotBlank() }
+        if (v4Id != null) {
+            base[TXT_PAIRING_V4_ID] = v4Id
+        }
         if (beacon != null) {
             base[TXT_PAIRING_V4_TAG] = beacon.p4Tag
             base[TXT_PAIRING_V4_DEV] = beacon.deviceName.take(48)
-            base[TXT_PAIRING_V4_ID] = beacon.deviceId
             base[TXT_PAIRING_V4_FP] = beacon.signPubFingerprint
         }
         return base
@@ -400,15 +410,19 @@ class DesktopServiceListener(
                 logger.debug { "Processing incremental service removed: $serviceName" }
                 serviceName.split("@").takeIf { it.size == 3 }?.let { parts ->
                     val appInstanceId = parts[1]
-                    val removedIp = parts[2].replace("_", ".")
+                    val removedIp = parseRemovedHostFromServiceName(parts[2])
+                    if (removedIp.isBlank()) return@let
                     // RFC-004 §3.2.1: Remove ONLY the withdrawn IP, never wipe the entire peer.
                     nearbyDeviceManager.removeDeviceAddress(appInstanceId, removedIp)
                     val v4Id =
-                        event.info.textBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
-                            val map: MutableMap<String, ByteArray> = mutableMapOf()
-                            ByteWrangler.readProperties(map, bytes)
-                            map[DesktopPasteBonjourService.TXT_PAIRING_V4_ID]?.decodeToString()
-                        }
+                        event.info.textBytes
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { bytes ->
+                                val map: MutableMap<String, ByteArray> = mutableMapOf()
+                                ByteWrangler.readProperties(map, bytes)
+                                map[DesktopPasteBonjourService.TXT_PAIRING_V4_ID]?.decodeToString()?.trim()
+                            }?.takeIf { it.isNotBlank() }
+                            ?: pairingV4BeaconRegistry?.appInstanceV4Ids?.value?.get(appInstanceId)
                     if (!v4Id.isNullOrBlank()) {
                         pairingV4BeaconRegistry?.removeEndpoint(v4Id, removedIp)
                     }
@@ -438,32 +452,107 @@ class DesktopServiceListener(
                 map[DesktopPasteBonjourService.TXT_PAIRING_V4_DEV]?.decodeToString()?.trim()
                     ?: syncInfo.endpointInfo.deviceName
             val port = event.info.port.takeIf { it > 0 } ?: syncInfo.endpointInfo.port
-            val resolvedHost =
-                event.info.inet4Addresses
-                    .firstOrNull()
-                    ?.hostAddress
+            val inet4Addresses = event.info.inet4Addresses.orEmpty()
+            val inet6Addresses = event.info.inet6Addresses.orEmpty()
+            val rawResolvedHost =
+                inet4Addresses.firstOrNull()?.hostAddress
+                    ?: inet6Addresses.firstOrNull { !it.isLinkLocalAddress }?.hostAddress
+                    ?: inet6Addresses.firstOrNull()?.hostAddress
                     ?: syncInfo.endpointInfo.hostInfoList
                         .firstOrNull()
                         ?.hostAddress
-            if (!v4Id.isNullOrBlank() && !resolvedHost.isNullOrBlank() && port > 0) {
-                val endpoint = "$resolvedHost:$port"
-                if (!p4Tag.isNullOrBlank()) {
-                    pairingV4BeaconRegistry?.upsertBeacon(
-                        p4Tag = p4Tag,
-                        deviceName = v4Dev,
-                        deviceId = v4Id,
-                        signPubFingerprint = v4Fp,
-                        endpoint = endpoint,
-                        port = port,
-                        localDeviceId = localV4DeviceIdProvider(),
-                    )
-                } else {
-                    pairingV4BeaconRegistry?.clearBeaconByDeviceId(v4Id)
-                    pairingV4BeaconRegistry?.emitPeerEndpoint(v4Id, endpoint, removed = false)
+            val resolvedHost = rawResolvedHost?.let(::normalizeMdnsHostAddress)?.takeIf { it.isNotEmpty() }
+            if (!v4Id.isNullOrBlank()) {
+                pairingV4BeaconRegistry?.recordAppInstanceV4Mapping(syncInfo.appInfo.appInstanceId, v4Id)
+                if (port > 0) {
+                    val allHosts =
+                        buildList {
+                            inet4Addresses.mapNotNullTo(this) { it.hostAddress }
+                            inet6Addresses.mapNotNullTo(this) { it.hostAddress }
+                            syncInfo.endpointInfo.hostInfoList.mapTo(this) { it.hostAddress }
+                        }.map(::normalizeMdnsHostAddress)
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                    allHosts.forEach { host ->
+                        pairingV4BeaconRegistry?.recordKnownPeerEndpoint(v4Id, formatHostPort(host, port))
+                    }
+                }
+                if (!resolvedHost.isNullOrBlank() && port > 0) {
+                    val endpoint = formatHostPort(resolvedHost, port)
+                    if (!p4Tag.isNullOrBlank()) {
+                        pairingV4BeaconRegistry?.upsertBeacon(
+                            p4Tag = p4Tag,
+                            deviceName = v4Dev,
+                            deviceId = v4Id,
+                            signPubFingerprint = v4Fp,
+                            endpoint = endpoint,
+                            port = port,
+                            localDeviceId = localV4DeviceIdProvider(),
+                        )
+                    } else {
+                        pairingV4BeaconRegistry?.clearBeaconByDeviceId(v4Id)
+                        if (v4Id != localV4DeviceIdProvider()) {
+                            pairingV4BeaconRegistry?.emitPeerEndpoint(v4Id, endpoint, removed = false)
+                        }
+                    }
                 }
             }
         }.onFailure { e ->
             logger.debug(e) { "Failed to decode service resolved event: ${event.info}" }
         }
     }
+}
+
+private val IPV6_HEX_GROUP_REGEX = Regex("^[0-9a-fA-F]{1,4}$")
+
+internal fun normalizeMdnsHostAddress(rawHost: String): String =
+    rawHost
+        .trim()
+        .removeSurrounding("[", "]")
+        .substringBefore('%')
+        .trim()
+
+internal fun parseRemovedHostFromServiceName(rawEncodedHost: String): String {
+    val cleaned = normalizeMdnsHostAddress(rawEncodedHost)
+    if (cleaned.isEmpty()) return ""
+    if (isUnderscoredIpv4(cleaned)) {
+        return cleaned.replace('_', '.')
+    }
+    if (cleaned.contains(':')) {
+        val lastColon = cleaned.lastIndexOf(':')
+        val tail = cleaned.substring(lastColon + 1)
+        return if (isUnderscoredIpv4(tail)) {
+            cleaned.substring(0, lastColon + 1) + tail.replace('_', '.')
+        } else {
+            cleaned
+        }
+    }
+    if (isUnderscoredIpv6(cleaned)) {
+        return cleaned.replace('_', ':')
+    }
+    return cleaned
+}
+
+private fun isUnderscoredIpv4(value: String): Boolean {
+    val parts = value.split('_')
+    if (parts.size != 4) return false
+    return parts.all { part ->
+        part.isNotEmpty() && part.length <= 3 && part.all(Char::isDigit) && part.toInt() in 0..255
+    }
+}
+
+private fun isUnderscoredIpv6(value: String): Boolean {
+    if (!value.contains('_') || value.contains(':')) return false
+    val candidate = value.replace('_', ':')
+    if (candidate.contains(":::")) return false
+    if (candidate.startsWith(':') && !candidate.startsWith("::")) return false
+    if (candidate.endsWith(':') && !candidate.endsWith("::")) return false
+    val doubleColonCount = candidate.windowed(2).count { it == "::" }
+    if (doubleColonCount > 1) return false
+    val segments = candidate.split(':')
+    if (doubleColonCount == 0) {
+        return segments.size == 8 && segments.all { IPV6_HEX_GROUP_REGEX.matches(it) }
+    }
+    val nonEmpty = segments.filter { it.isNotEmpty() }
+    return nonEmpty.size <= 7 && nonEmpty.all { IPV6_HEX_GROUP_REGEX.matches(it) }
 }

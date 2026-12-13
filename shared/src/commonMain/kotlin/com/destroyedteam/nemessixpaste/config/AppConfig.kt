@@ -41,6 +41,7 @@ interface AppConfig {
 
     // Master sync switch
     val enableSync: Boolean get() = true
+    val enableClipboardRelay: Boolean get() = false
 
     // Sync content type controls
     val enableSyncText: Boolean

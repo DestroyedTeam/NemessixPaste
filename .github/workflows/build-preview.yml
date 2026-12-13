@@ -10,7 +10,7 @@ on:
         required: false
         default: ''
       publish_release:
-        description: Automatically tag and publish a GitHub Release after all 3 platforms pass
+        description: Automatically tag and publish a GitHub Release after all 4 platforms pass
         required: false
         type: boolean
         default: true
@@ -18,6 +18,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-preview.yml'
+      - '.github/workflows/build-beta-linux.yml'
+      - '.github/workflows/build-release.yml'
       - '.github/workflows/release-pr.yml'
       - 'scripts/preview-package.py'
       - 'scripts/preview-release.py'
@@ -80,6 +82,46 @@ jobs:
           git fetch --tags origin
           python scripts/preview-release.py resolve-tag \
             --requested-tag "${{ inputs.preview_tag || '' }}"
+
+  build-linux-arm64-cli:
+    needs: [resolve-tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PREVIEW_TAG: ${{ needs.resolve-tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
+      - name: Cache Kotlin/Native toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: preview-konan-linux-arm64-cross-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: preview-konan-linux-arm64-cross-
+      - name: Cross-compile Linux ARM64 CLI binary
+        # Kotlin/Native does not support linux-aarch64 as a compiler host, so cross-compile
+        # the Linux ARM64 CLI on ubuntu-24.04 (x86_64) for the native ubuntu-24.04-arm job.
+        run: |
+          ./gradlew :cli:assembleDistLinuxArm64 "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+          chmod 0755 cli/dist/linuxArm64/nemessixpaste-cli
+          file cli/dist/linuxArm64/nemessixpaste-cli | grep -E "ARM aarch64"
+      - name: Upload Linux ARM64 CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-linux-arm64-${{ github.sha }}
+          path: cli/dist/linuxArm64/nemessixpaste-cli
+          if-no-files-found: error
+          retention-days: 1
 
   package:
     needs: [resolve-tag]
@@ -158,7 +200,7 @@ jobs:
           # fonts-noto-cjk: same parity argument as ci.yml — the render tests lay
           # out real zh/zh_hant copy, and a bare image has no CJK face, so the
           # 200%-scaled labels cannot wrap and fail on font coverage, not layout.
-          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth fonts-noto-cjk
+          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 libegl1 libfontconfig1 xvfb xauth fonts-noto-cjk
       - name: Set up Rust toolchain for nemessix-core
         uses: dtolnay/rust-toolchain@stable
 
@@ -187,13 +229,13 @@ jobs:
       - name: Build unsigned portable application
         # Keep the existing installation's data/Keychain namespace. The
         # prerelease property and GitHub release flag carry preview status.
-        run: ./gradlew :app:createDistributable -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+        run: ./gradlew :app:createDistributable -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" "-PrequiredRustCoreTargets=${{ matrix.target }}" --no-daemon --max-workers=2
       - name: Build Windows MSI installer
         if: runner.os == 'Windows'
-        run: ./gradlew :app:packageMsi -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+        run: ./gradlew :app:packageMsi -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" "-PrequiredRustCoreTargets=${{ matrix.target }}" --no-daemon --max-workers=2
       - name: Build Linux DEB installer
         if: runner.os == 'Linux'
-        run: ./gradlew :app:packageDeb -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" --no-daemon --max-workers=2
+        run: ./gradlew :app:packageDeb -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" "-PrequiredRustCoreTargets=${{ matrix.target }}" --no-daemon --max-workers=2
       - name: Verify macOS installer in isolated staging (no installation)
         if: runner.os == 'macOS'
         run: bash scripts/install-nemessixpaste-macos-local.sh --no-build --verify-only
@@ -263,8 +305,136 @@ jobs:
           TEST_OUTCOME: ${{ steps.native_tests.outcome }}
         run: test "$TEST_OUTCOME" = success
 
+  package-linux-arm64:
+    needs: [resolve-tag, build-linux-arm64-cli]
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      PREVIEW_INPUT: ${{ needs.resolve-tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare packaging tools
+        run: python -m pip install PyYAML==6.0.3
+      - name: Verify packaging contracts
+        run: |
+          python scripts/check-product-identity.py
+          bash .github/scripts/check-fork-release-isolation.sh
+          python -m unittest discover -s scripts/tests -p 'test_preview_package.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_preview_release.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_release_pr.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_macos_bundle_version.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_linux_deb_finalize.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_packaged_runtime_guard.py' -v
+          python -m unittest discover -s scripts/tests -p 'test_retry_transient_release_run.py' -v
+      - name: Download cross-compiled Linux ARM64 CLI binary
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-linux-arm64-${{ github.sha }}
+          path: cli/dist/linuxArm64
+      - name: Verify Linux ARM64 CLI binary runs natively
+        run: |
+          chmod 0755 cli/dist/linuxArm64/nemessixpaste-cli
+          ./cli/dist/linuxArm64/nemessixpaste-cli --json version
+      - name: Cache pinned JBR archive
+        uses: actions/cache@v5
+        with:
+          path: app/jbr/*.tar.gz
+          key: preview-jbr-linux-arm64-${{ hashFiles('app/jbr.yaml') }}
+      - name: Verify and select pinned JetBrains Runtime
+        run: python scripts/preview-package.py prepare --target 'linux-arm64' --tag "$PREVIEW_INPUT"
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
+      - name: Linux runtime and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 libegl1 libfontconfig1 xvfb xauth fonts-noto-cjk
+      - name: Set up Rust toolchain for nemessix-core
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust nemessix-core build artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/nemessix-core/target
+          key: preview-cargo-linux-arm64-${{ hashFiles('crates/nemessix-core/Cargo.lock') }}
+          restore-keys: preview-cargo-linux-arm64-
+      - name: Test shared Rust core (native aarch64)
+        working-directory: crates/nemessix-core
+        run: cargo test
+      - name: Format before build
+        run: |
+          ./gradlew ktlintFormat --no-daemon
+          git diff --exit-code -- '*.kt' '*.kts'
+      - name: Native host tests including integration tier (ARM64 JVM)
+        id: native_tests
+        continue-on-error: true
+        run: ./gradlew :core:desktopTest :shared:desktopTest :app:desktopTest -PintegrationTests --continue --no-daemon --max-workers=2
+      - name: Build unsigned portable application (linux-arm64)
+        run: ./gradlew :app:createDistributable -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" -PrequiredRustCoreTargets=linux-aarch64 -x :cli:assembleDistLinuxArm64 --no-daemon --max-workers=2
+      - name: Build Linux DEB installer (linux-arm64)
+        run: ./gradlew :app:packageDeb -PappEnv=PRODUCTION "-PcliVersion=${PREVIEW_TAG#v}" -PrequiredRustCoreTargets=linux-aarch64 -x :cli:assembleDistLinuxArm64 --no-daemon --max-workers=2
+      - name: Validate native payload and headless lifecycle
+        run: python scripts/preview-package.py smoke --target 'linux-arm64'
+      - name: Linux graphical startup smoke (X11 virtual display, not full desktop acceptance)
+        run: xvfb-run -a python scripts/preview-package.py smoke --target 'linux-arm64' --gui
+      - name: Archive verified application and SHA-256 manifest
+        run: |
+          DEB_PATH="$(ls app/build/compose/binaries/main/deb/nemessixpaste_*.deb | head -n 1)"
+          python scripts/preview-package.py package --target 'linux-arm64' --tag "$PREVIEW_TAG" --installer "$DEB_PATH"
+      - name: Generate GitHub SLSA build provenance attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            build/preview/NemessixPaste-*.tar.gz
+            build/preview/NemessixPaste-*.deb
+      - name: Upload private preview packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-linux-arm64-${{ github.sha }}
+          path: |
+            build/preview/NemessixPaste-*
+            build/preview/SHA256SUMS-*
+            build/preview/*-smoke.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload test reports and synthetic smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-diagnostics-linux-arm64-${{ github.sha }}
+          path: |
+            **/build/reports/tests/
+            app/build/reports/management-scenes/
+            build/preview/*-process.log
+            build/preview/*-smoke.json
+            build/preview/*-home/**/logs/*.log
+            app/build/compose/logs/
+          retention-days: 7
+          include-hidden-files: true
+      - name: Require the complete native test gate
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.native_tests.outcome }}
+        run: test "$TEST_OUTCOME" = success
+
   publish-release:
-    needs: [resolve-tag, package]
+    needs: [resolve-tag, package, package-linux-arm64]
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && inputs.publish_release)
@@ -300,6 +470,11 @@ jobs:
         with:
           name: preview-linux-x64-${{ github.sha }}
           path: downloaded-artifacts/linux-x64
+      - name: Download verified Linux (Debian) arm64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: preview-linux-arm64-${{ github.sha }}
+          path: downloaded-artifacts/linux-arm64
       - name: Verify cross-platform artifacts, checksums, and render release notes
         run: |
           python scripts/preview-release.py prepare-assets \
