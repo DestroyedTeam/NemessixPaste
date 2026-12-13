@@ -543,12 +543,201 @@ class ShelfSelectionScrollAndFocusTest {
             selectionVm.clickSelectedIndex(8, isShiftPressed = false)
             pumpFrames(4)
             assertNotNull(findByTag(scene, "nemessix.shelf.selection-overlay.windows"))
+            // Reduced motion must disable sliding overlay and use instant per-card 3dp border
             reducedMotionState = true
             pumpFrames(4)
             assertNull(
                 findByTag(scene, "nemessix.shelf.selection-overlay.windows"),
                 "Reduced motion must disable sliding overlay and use instant per-card 3dp border",
             )
+        } finally {
+            scene.close()
+            stopKoin()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `shelfSelectionScrollDelta aligns ultra-narrow viewport to left edge without oscillating`() {
+        // Card wider than viewport (218px card in 180px viewport): always align leading edge.
+        assertEquals(0f, shelfSelectionScrollDelta(itemStart = 0, itemSize = 218, viewportStart = 0, viewportEnd = 180))
+        assertEquals(
+            14f,
+            shelfSelectionScrollDelta(itemStart = 14, itemSize = 218, viewportStart = 0, viewportEnd = 180),
+        )
+        assertEquals(
+            -20f,
+            shelfSelectionScrollDelta(itemStart = -20, itemSize = 218, viewportStart = 0, viewportEnd = 180),
+        )
+        // Card exactly equal to viewport width with non-zero viewportStart: settles at viewportStart.
+        assertEquals(
+            0f,
+            shelfSelectionScrollDelta(itemStart = 16, itemSize = 180, viewportStart = 16, viewportEnd = 196),
+        )
+        assertEquals(
+            8f,
+            shelfSelectionScrollDelta(itemStart = 24, itemSize = 180, viewportStart = 16, viewportEnd = 196),
+        )
+    }
+
+    @Test
+    fun `wheel pagination growth and head insert while scrolled away do not bounce viewport to index 0`() {
+        val scheduler = TestCoroutineScheduler()
+        val dispatcher = UnconfinedTestDispatcher(scheduler)
+        Dispatchers.setMain(dispatcher)
+
+        val initial50 = (1L..50L).map { textPasteData(it) }
+        val resultsFlow = MutableStateFlow(initial50)
+        val searchStateFlow = MutableStateFlow(PasteSearchState.READY)
+        val loadAllFlow = MutableStateFlow(false)
+        var tryAddLimitCalls = 0
+        val searchVm =
+            mockk<PasteSearchViewModel>(relaxed = true) {
+                every { searchResults } returns resultsFlow
+                every { searchState } returns searchStateFlow
+                every { loadAll } returns loadAllFlow
+                every { tryAddLimit() } answers {
+                    tryAddLimitCalls++
+                    if (resultsFlow.value.size == 50) {
+                        resultsFlow.value = resultsFlow.value + (51L..100L).map { textPasteData(it) }
+                    }
+                }
+            }
+        val searchWindowInfo =
+            WindowInfo(
+                show = true,
+                state = WindowState(size = DpSize(960.dp, 320.dp)),
+                trigger = WindowTrigger.SHORTCUT,
+            )
+        val appWindowManager =
+            mockk<DesktopAppWindowManager>(relaxed = true) {
+                every { autoBubbleEnabled } returns MutableStateFlow(false)
+                every { dismissedAutoBubblePasteId } returns MutableStateFlow(null)
+                every { bubbleWindowInfo } returns
+                    MutableStateFlow(
+                        DesktopAppWindowManager.BubbleWindowInfo(show = false),
+                    )
+                every { getCurrentSearchWindowInfo() } returns searchWindowInfo
+            }
+        val pasteboardService = mockk<PasteboardService>(relaxed = true)
+        val selectionVm = PasteSelectionViewModel(appWindowManager, pasteboardService, searchVm, null)
+
+        val catalog = DesktopCopywriter("en")
+        val copywriter =
+            mockk<GlobalCopywriter>(relaxed = true) {
+                every { getText(any()) } answers { catalog.getText(firstArg()) }
+                every { getText(any(), *anyVararg()) } answers { firstArg() }
+            }
+        val menuService =
+            mockk<DesktopPasteMenuService>(relaxed = true) {
+                every { sidePasteMenuItemsProvider(any()) } returns { emptyList() }
+            }
+        val collectorService =
+            mockk<CompositeCollectorService>(relaxed = true) {
+                every { state } returns MutableStateFlow(CollectorState())
+            }
+        val inspectorCache = mockk<InspectorAnalysisCache>(relaxed = true)
+        val configManager =
+            mockk<CommonConfigManager>(relaxed = true) {
+                every { getCurrentConfig() } returns mockk<AppConfig>(relaxed = true)
+            }
+        val transferableProducer = mockk<TransferableProducer>(relaxed = true)
+
+        stopKoin()
+        startKoin {
+            modules(
+                module {
+                    single<DesktopAppWindowManager> { appWindowManager }
+                    single<DesktopPasteMenuService> { menuService }
+                    single<CompositeCollectorService> { collectorService }
+                    single<InspectorAnalysisCache> { inspectorCache }
+                    single<GlobalCopywriter> { copywriter }
+                    single<PasteSearchViewModel> { searchVm }
+                    single<PasteSelectionViewModel> { selectionVm }
+                    single<CommonConfigManager> { configManager }
+                    single<TransferableProducer> { transferableProducer }
+                    single<UserAttentionService> {
+                        mockk(relaxed = true) {
+                            every { isSearchWindowVisible } returns MutableStateFlow(true)
+                        }
+                    }
+                    single<PasteItemReader> { mockk(relaxed = true) }
+                    single<UserDataPathProvider> { mockk(relaxed = true) }
+                    single<ImageHandler<BufferedImage>> { mockk(relaxed = true) }
+                    single<ImageLoader>(qualifier = ImageLoaderQualifiers.USER_IMAGE) { mockk(relaxed = true) }
+                    single<PlatformContext> { PlatformContext.INSTANCE }
+                    single<UpdatePasteItemHelper> { mockk(relaxed = true) }
+                    single<NotificationManager> { mockk(relaxed = true) }
+                },
+            )
+        }
+
+        val theme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
+        var frameTimeMs = 0L
+
+        val scene =
+            ImageComposeScene(
+                width = 960,
+                height = 320,
+                density = Density(1f),
+                coroutineContext = dispatcher,
+            ) {
+                CompositionLocalProvider(
+                    LocalThemeState provides theme,
+                    LocalThemeExtState provides ThemeExt.buildThemeExt(true),
+                    LocalDesktopAppSizeValueState provides testDesktopAppSizeValue(),
+                    LocalSearchWindowInfoState provides searchWindowInfo,
+                    LocalShelfRuntimeTarget provides "windows",
+                    LocalSearchShelfReducedMotion provides false,
+                ) {
+                    MaterialTheme(colorScheme = theme.colorScheme) {
+                        SidePasteboardContentView(
+                            isCtrlPressed = false,
+                            isShiftPressed = false,
+                        )
+                    }
+                }
+            }
+
+        fun pumpFrames(
+            count: Int,
+            stepMs: Long = 16L,
+        ) {
+            repeat(count) {
+                frameTimeMs += stepMs
+                scheduler.advanceTimeBy(stepMs)
+                scheduler.runCurrent()
+                scene.render(frameTimeMs * 1_000_000L).close()
+            }
+        }
+
+        try {
+            pumpFrames(6)
+            assertEquals(listOf(0), selectionVm.selectedIndexes.value)
+            val listState = assertNotNull(selectionVm.searchListState)
+
+            // Wheel-scroll near item #44 while selection stays at index 0 -> triggers pagination (50 -> 100).
+            runBlocking { listState.scrollToItem(44, 0) }
+            pumpFrames(12)
+            assertTrue(tryAddLimitCalls > 0, "Scrolling near tail must trigger pagination")
+            assertEquals(100, resultsFlow.value.size)
+            assertTrue(
+                listState.firstVisibleItemIndex >= 40,
+                "Pagination growth (50 -> 100) must NOT bounce viewport back to 0; firstVisible=${listState.firstVisibleItemIndex}",
+            )
+
+            // Background clipboard arrival inserts a new head item while !wasAtTop -> must NOT bounce to 0.
+            resultsFlow.value = listOf(textPasteData(999L)) + resultsFlow.value
+            pumpFrames(12)
+            assertTrue(
+                listState.firstVisibleItemIndex >= 40,
+                "Background head insertion while !wasAtTop must NOT bounce viewport back to 0; firstVisible=${listState.firstVisibleItemIndex}",
+            )
+
+            // Explicit resetToTop() still returns cleanly to index 0.
+            selectionVm.resetToTop()
+            pumpFrames(8)
+            assertEquals(0, listState.firstVisibleItemIndex, "Explicit resetToTop must still scroll back to index 0")
         } finally {
             scene.close()
             stopKoin()

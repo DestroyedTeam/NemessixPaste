@@ -21,6 +21,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
@@ -30,6 +31,8 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import javax.swing.text.DefaultStyledDocument
+import javax.swing.text.rtf.RTFEditorKit
 
 internal data class NexusDroidInteropPayload(
     val kind: String,
@@ -205,10 +208,16 @@ internal object NexusDroidInterop {
     }
 
     internal fun extractRtfPlainTextViaSharedUtils(rtfBytes: ByteArray): String? {
-        val usedNativeHook = DesktopRtfUtils.nativeTextExtractor != null
-        val raw = DesktopRtfUtils.getText(rtfBytes) ?: return null
-        val normalized = if (usedNativeHook) raw else raw.removeSuffix("\n")
-        return normalized.takeIf(String::isNotBlank)
+        DesktopRtfUtils.nativeTextExtractor?.invoke(rtfBytes)?.let { nativeText ->
+            return nativeText.takeIf(String::isNotBlank)
+        }
+        val swingText =
+            runCatching {
+                val doc = DefaultStyledDocument()
+                RTFEditorKit().read(ByteArrayInputStream(rtfBytes), doc, 0)
+                doc.getText(0, doc.length)
+            }.getOrNull() ?: return null
+        return swingText.removeSuffix("\n").takeIf(String::isNotBlank)
     }
 
     private fun isRegularFile(path: String): Boolean =

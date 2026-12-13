@@ -137,12 +137,17 @@ internal fun shelfSelectionScrollDelta(
     itemSize: Int,
     viewportStart: Int,
     viewportEnd: Int,
-): Float =
-    when {
+): Float {
+    val viewportWidth = viewportEnd - viewportStart
+    if (viewportWidth <= 0 || itemSize >= viewportWidth) {
+        return (itemStart - viewportStart).toFloat()
+    }
+    return when {
         itemStart < viewportStart -> (itemStart - viewportStart).toFloat()
         itemStart + itemSize > viewportEnd -> (itemStart + itemSize - viewportEnd).toFloat()
         else -> 0f
     }
+}
 
 /**
  * Computes the minimal horizontal scroll delta (in pixels) needed to bring an off-screen card
@@ -216,8 +221,7 @@ internal sealed interface ShelfSelectionScrollAction {
 
 internal data class ShelfSelectionScrollTarget(
     val selectedIndex: Int,
-    val headPasteId: Long?,
-    val resultCount: Int,
+    val navigationEpoch: Int = 0,
 )
 
 internal data class ShelfSelectionOverlayTarget(
@@ -587,8 +591,7 @@ fun SidePasteboardContentView(
                     if (idx != null && idx in results.indices) {
                         ShelfSelectionScrollTarget(
                             selectedIndex = idx,
-                            headPasteId = results.firstOrNull()?.id,
-                            resultCount = results.size,
+                            navigationEpoch = pasteSelectionViewModel.selectionScrollEpoch,
                         )
                     } else {
                         null

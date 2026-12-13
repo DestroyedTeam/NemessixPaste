@@ -1,6 +1,9 @@
 package com.destroyedteam.nemessixpaste.ui.model
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.destroyedteam.nemessixpaste.app.DesktopAppWindowManager
@@ -37,6 +40,13 @@ class PasteSelectionViewModel(
 
     private val _selectedIndexes = MutableStateFlow(listOf(0))
 
+    // Monotonic epoch incremented only by explicit navigation/reset actions so passive list
+    // mutations (wheel pagination growth or background head insertions while scrolled away) do
+    // not re-trigger the shelf scroll coordinator and yank the viewport back to index 0.
+    private var _selectionScrollEpoch by mutableIntStateOf(0)
+    internal val selectionScrollEpoch: Int
+        get() = _selectionScrollEpoch
+
     // Kept eagerly and synchronously normalized across macOS, Windows, and Linux so Frame 1 of an
     // opening SearchWindow always observes listOf(0) when searchResults is non-empty, even when
     // no prior collector (such as macOS's paste decision controller) was subscribed while hidden.
@@ -56,14 +66,15 @@ class PasteSelectionViewModel(
         // leave a 1-frame empty window on Windows/Linux and could let pagination resurrect a stale
         // out-of-range index.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            searchViewModel.searchResults.collect { results ->
-                syncSelectionForResultCount(results.size)
+            searchViewModel.searchResults.collect {
+                syncSelectionForLatestResults()
             }
         }
     }
 
-    private fun syncSelectionForResultCount(resultSize: Int) {
+    private fun syncSelectionForLatestResults() {
         synchronized(selectionLock) {
+            val resultSize = searchViewModel.searchResults.value.size
             val normalized = normalizeSelectedIndexes(_selectedIndexes.value, resultSize)
             if (normalized != _selectedIndexes.value) {
                 _selectedIndexes.value = normalized
@@ -84,6 +95,7 @@ class PasteSelectionViewModel(
             if (nextNormalized != _normalizedSelectedIndexes.value) {
                 _normalizedSelectedIndexes.value = nextNormalized
             }
+            _selectionScrollEpoch++
         }
     }
 

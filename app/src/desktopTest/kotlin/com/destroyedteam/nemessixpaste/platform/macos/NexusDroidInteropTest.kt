@@ -571,11 +571,18 @@ class NexusDroidInteropTest {
                 rtfPayload,
             )
 
-            // Verify Swing RTFEditorKit fallback path also normalizes synthetic trailing newline cleanly
+            // Verify Swing RTFEditorKit fallback path strips synthetic trailing newline even when
+            // nativeTextExtractor is installed but returns null, while preserving native newlines.
             val savedNativeHook = DesktopRtfUtils.nativeTextExtractor
-            DesktopRtfUtils.nativeTextExtractor = null
             try {
+                DesktopRtfUtils.nativeTextExtractor = null
                 assertEquals("Hello RTF", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
+
+                DesktopRtfUtils.nativeTextExtractor = { null }
+                assertEquals("Hello RTF", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
+
+                DesktopRtfUtils.nativeTextExtractor = { "Native line\n" }
+                assertEquals("Native line\n", NexusDroidInterop.extractRtfPlainTextViaSharedUtils(rtfBytes))
             } finally {
                 DesktopRtfUtils.nativeTextExtractor = savedNativeHook
             }
