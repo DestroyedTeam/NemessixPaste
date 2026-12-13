@@ -76,6 +76,57 @@ class PasteReleaseService(
         // reuses its history id but syncs again. This is NOT a dedup age cutoff.
         val IMAGE_DEDUP_WINDOW = 5.seconds
 
+        // Prefix used by explicit Nexus Droid clipboard origin metadata
+        // (dev.nexus.droid.origin -> "Nexus Droid · <AVD>").
+        const val NEXUS_DROID_SOURCE_PREFIX = "Nexus Droid · "
+
+        // Window within which a delayed Nexus Droid origin event can upgrade
+        // an earlier fallback/emulator-attributed capture of the identical payload.
+        val NEXUS_DROID_SOURCE_UPGRADE_WINDOW = 15.seconds
+
+        internal fun isExplicitNexusDroidSource(source: String?): Boolean {
+            if (source == null || !source.startsWith(NEXUS_DROID_SOURCE_PREFIX)) {
+                return false
+            }
+            return source.substring(NEXUS_DROID_SOURCE_PREFIX.length).isNotBlank()
+        }
+
+        internal fun isUpgradeableFallbackOrEmulatorSource(source: String?): Boolean {
+            val normalized = source?.trim()?.lowercase()
+            if (normalized.isNullOrEmpty()) {
+                return true
+            }
+            if (normalized == "nemessixpaste" || normalized == "dev.nexus.paste") {
+                return true
+            }
+            val executable = normalized.removePrefix("unbundled.")
+            return executable.startsWith("qemu-system-") ||
+                executable == "emulator" ||
+                normalized.contains("com.android.emulator") ||
+                normalized.contains("com.google.android.emulator") ||
+                normalized.contains("android emulator")
+        }
+
+        internal fun shouldUpgradeLocalDedupSource(
+            existingSource: String?,
+            incomingSource: String?,
+            existingCreateTime: Long,
+            incomingCreateTime: Long,
+            maxWindowMillis: Long = NEXUS_DROID_SOURCE_UPGRADE_WINDOW.inWholeMilliseconds,
+        ): Boolean {
+            if (maxWindowMillis < 0L) {
+                return false
+            }
+            if (!isExplicitNexusDroidSource(incomingSource)) {
+                return false
+            }
+            if (!isUpgradeableFallbackOrEmulatorSource(existingSource)) {
+                return false
+            }
+            val deltaMillis = abs(incomingCreateTime - existingCreateTime)
+            return deltaMillis in 0L..maxWindowMillis
+        }
+
         // Short window to suppress clipboard echoes when a Wayland/XWayland
         // bridge or external clipboard manager strips LocalOnlyFlavor after we
         // write a local-only (e.g. synced remote) payload to the OS clipboard.
@@ -491,7 +542,25 @@ class PasteReleaseService(
                 if (kept.id >= beforeId) break
                 beforeId = kept.id
                 if (identity.matches(kept, items)) {
+                    val upgradedSearchContent =
+                        if (
+                            shouldUpgradeLocalDedupSource(
+                                existingSource = kept.source,
+                                incomingSource = pasteData.source,
+                                existingCreateTime = kept.createTime,
+                                incomingCreateTime = pasteData.createTime,
+                            )
+                        ) {
+                            searchContentService.createSearchContent(
+                                pasteData.source,
+                                pasteItemReader.getSearchContent(firstItem),
+                            )
+                        } else {
+                            null
+                        }
                     var reused = false
+                    var upgradedSourceFrom: String? = null
+                    var sourceUpgraded = false
                     taskSubmitter.submit {
                         database.transaction {
                             // Editing/deletion may race the IO probe. Recheck the
@@ -508,10 +577,30 @@ class PasteReleaseService(
                                 writeLoadedRow(firstItem, remainingItems, size, hash, pasteType, id, null)
                                 if (database.pasteDatabaseQueries.change().executeAsOne() > 0) {
                                     database.pasteDatabaseQueries.markDeletePasteData(listOf(id))
-                                    database.pasteDatabaseQueries.updateCreateTime(
-                                        time = maxOf(current.createTime, pasteData.createTime),
-                                        id = current.id,
-                                    )
+                                    val nextCreateTime = maxOf(current.createTime, pasteData.createTime)
+                                    val canUpgradeSource =
+                                        upgradedSearchContent != null &&
+                                            shouldUpgradeLocalDedupSource(
+                                                existingSource = current.source,
+                                                incomingSource = pasteData.source,
+                                                existingCreateTime = current.createTime,
+                                                incomingCreateTime = pasteData.createTime,
+                                            )
+                                    if (canUpgradeSource) {
+                                        database.pasteDatabaseQueries.updateCreateTimeAndSource(
+                                            time = nextCreateTime,
+                                            source = pasteData.source,
+                                            pasteSearchContent = upgradedSearchContent,
+                                            id = current.id,
+                                        )
+                                        upgradedSourceFrom = current.source
+                                        sourceUpgraded = true
+                                    } else {
+                                        database.pasteDatabaseQueries.updateCreateTime(
+                                            time = nextCreateTime,
+                                            id = current.id,
+                                        )
+                                    }
                                     addDeletePasteTasks(listOf(id))
                                     val hasTargets = targetAppInstanceIds == null || targetAppInstanceIds.isNotEmpty()
                                     if (hasTargets &&
@@ -531,7 +620,17 @@ class PasteReleaseService(
                         }
                     }
                     if (reused) {
-                        logger.info { "Reusing identical local payload id=${kept.id}; discarding new capture id=$id" }
+                        if (sourceUpgraded) {
+                            logger.info {
+                                "Reusing identical local payload id=${kept.id} and upgrading source " +
+                                    "from=${upgradedSourceFrom ?: "<null>"} to=${pasteData.source}; " +
+                                    "discarding new capture id=$id"
+                            }
+                        } else {
+                            logger.info {
+                                "Reusing identical local payload id=${kept.id}; discarding new capture id=$id"
+                            }
+                        }
                         currentPaste.setPasteId(kept.id)
                         return@withLock null
                     }
