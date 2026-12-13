@@ -1,15 +1,22 @@
 package com.destroyedteam.nemessixpaste.app
 
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowState
 import com.destroyedteam.nemessixpaste.config.DesktopAppConfig
 import com.destroyedteam.nemessixpaste.config.DesktopConfigManager
+import com.destroyedteam.nemessixpaste.ui.handleMainWindowCloseShortcut
 import com.destroyedteam.nemessixpaste.utils.getPlatformUtils
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -465,6 +472,70 @@ class AppWindowManagerTest {
             manager.autoBubbleEnabled.value,
             "failed config persistence must roll back autoBubbleEnabled cleanly",
         )
+    }
+
+    @Test
+    fun `both search dismissals hide the bubble before publishing hidden and reject delayed auto previews`() =
+        runBlocking {
+            for (byPresentation in listOf(false, true)) {
+                val manager = createWindowManager()
+                manager.showSearchWindow(WindowTrigger.SHORTCUT)
+                manager.showBubbleWindow(42L, requestFocus = false, autoTriggered = true)
+                assertTrue(manager.isBubbleWindowVisible())
+                // Observe synchronously inside the StateFlow emission, before the hide method returns.
+                val visibleAtHide =
+                    async(Dispatchers.Unconfined) {
+                        manager.searchWindowInfo.first { !it.show }
+                        manager.isBubbleWindowVisible()
+                    }
+                if (byPresentation) {
+                    manager.hideSearchWindowIfPresentation(manager.getCurrentSearchWindowInfo().presentationId)
+                } else {
+                    manager.hideSearchWindow()
+                }
+                assertFalse(visibleAtHide.await())
+                manager.showBubbleWindow(43L, requestFocus = false, autoTriggered = true)
+                assertFalse(manager.isBubbleWindowVisible())
+            }
+        }
+
+    @Test
+    @OptIn(InternalComposeUiApi::class)
+    fun `only macOS command W without additional modifiers hides the main window`() {
+        val manager = createWindowManager()
+        manager.showMainWindow(WindowTrigger.MENU)
+
+        fun press(
+            mac: Boolean = true,
+            type: KeyEventType = KeyEventType.KeyDown,
+            key: Key = Key.W,
+            meta: Boolean = true,
+            shift: Boolean = false,
+            alt: Boolean = false,
+            ctrl: Boolean = false,
+        ): Boolean {
+            val event =
+                KeyEvent(
+                    key,
+                    type,
+                    isMetaPressed = meta,
+                    isShiftPressed = shift,
+                    isAltPressed = alt,
+                    isCtrlPressed = ctrl,
+                )
+            return handleMainWindowCloseShortcut(mac, event, manager::hideMainWindow)
+        }
+
+        assertFalse(press(mac = false))
+        assertFalse(press(type = KeyEventType.KeyUp))
+        assertFalse(press(key = Key.Q))
+        assertFalse(press(meta = false))
+        assertFalse(press(shift = true))
+        assertFalse(press(alt = true))
+        assertFalse(press(ctrl = true))
+        assertTrue(manager.getCurrentMainWindowInfo().show)
+        assertTrue(press())
+        assertFalse(manager.getCurrentMainWindowInfo().show)
     }
 
     @Test

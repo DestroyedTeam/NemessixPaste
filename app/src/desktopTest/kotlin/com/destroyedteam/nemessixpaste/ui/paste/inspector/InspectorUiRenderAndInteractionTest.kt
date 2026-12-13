@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -14,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -46,6 +49,8 @@ import org.jetbrains.skia.EncodedImageFormat
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.module
+import java.awt.event.KeyEvent.KEY_LOCATION_UNKNOWN
+import java.awt.event.KeyEvent.VK_ENTER
 import java.io.File
 import java.util.Base64
 import javax.swing.SwingUtilities
@@ -249,12 +254,18 @@ class InspectorUiRenderAndInteractionTest {
         for (isMac in listOf(true, false)) {
             var copiedText: String? = null
             val pastedEvents = mutableListOf<Pair<String, Boolean>>()
+            val focused = mutableStateOf(!isMac)
+            val windowInfo =
+                object : WindowInfo {
+                    override val isWindowFocused: Boolean get() = focused.value
+                }
             val cw = copywriterFor("en")
             val theme = ThemeState.createThemeState(NemessixPasteColor, false, true, false)
             val scene =
                 edt {
                     ImageComposeScene(width = 516, height = 290, density = Density(1f)) {
                         CompositionLocalProvider(
+                            LocalWindowInfo provides windowInfo,
                             LocalThemeState provides theme,
                             LocalThemeExtState provides ThemeExt.buildThemeExt(true),
                         ) {
@@ -266,6 +277,7 @@ class InspectorUiRenderAndInteractionTest {
                                     Box(modifier = Modifier.fillMaxSize().padding(14.dp)) {
                                         BigBangPanel(
                                             sourceText = sample,
+                                            requestInitialFocus = !isMac,
                                             copywriter = cw,
                                             isMac = isMac,
                                             onPaste = { pastedEvents += it to false },
@@ -286,8 +298,10 @@ class InspectorUiRenderAndInteractionTest {
             try {
                 await(scene) { findByTag(scene, "bigbang_paste_btn") != null }
                 edt {
-                    // Render one additional frame so LaunchedEffect(requestInitialFocus) applies focus
-                    // without any manual button click or requestFocus() call.
+                    // A passive macOS bubble only takes panel focus when the window becomes key.
+                    focused.value = true
+                    Snapshot.sendApplyNotifications()
+                    scene.render(System.nanoTime()).close()
                     scene.render(System.nanoTime()).close()
                     assertTrue(
                         scene.sendKeyEvent(
@@ -301,10 +315,12 @@ class InspectorUiRenderAndInteractionTest {
                     )
                     assertTrue(scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyDown)))
                     assertTrue(scene.sendKeyEvent(KeyEvent(Key.NumPadEnter, KeyEventType.KeyDown)))
+                    val unknownEnter = Key(VK_ENTER, KEY_LOCATION_UNKNOWN)
+                    assertTrue(scene.sendKeyEvent(KeyEvent(unknownEnter, KeyEventType.KeyDown)))
                 }
                 assertEquals(sample, copiedText, "0-selection Copy shortcut (isMac=$isMac) must copy full sourceText")
                 assertEquals(
-                    listOf(sample to false, sample to false),
+                    listOf(sample to false, sample to false, sample to false),
                     pastedEvents,
                     "0-selection Enter and NumPadEnter (isMac=$isMac) must paste full sourceText with hasSelection=false",
                 )

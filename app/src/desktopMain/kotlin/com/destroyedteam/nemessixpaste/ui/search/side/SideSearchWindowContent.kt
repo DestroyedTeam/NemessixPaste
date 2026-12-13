@@ -44,6 +44,7 @@ import com.destroyedteam.nemessixpaste.app.WindowTrigger
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalDesktopAppSizeValueState
 import com.destroyedteam.nemessixpaste.ui.LocalSearchWindowInfoState
+import com.destroyedteam.nemessixpaste.ui.isEnterOrNumpadEnterKey
 import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
@@ -482,7 +483,7 @@ internal fun sideWindowKeyAction(
     return when {
         isPrimaryModifierPressed && key == Key.F -> SideWindowKeyAction.FOCUS_SEARCH
         key == Key.Escape -> SideWindowKeyAction.DISMISS
-        key == Key.Enter -> SideWindowKeyAction.PASTE_SELECTION
+        isEnterOrNumpadEnterKey(key) -> SideWindowKeyAction.PASTE_SELECTION
         key == Key.DirectionUp -> SideWindowKeyAction.SELECT_PREVIOUS
         key == Key.DirectionDown -> SideWindowKeyAction.SELECT_NEXT
         interactionMode == SearchShelfInteractionMode.RECALL && key == Key.DirectionLeft ->

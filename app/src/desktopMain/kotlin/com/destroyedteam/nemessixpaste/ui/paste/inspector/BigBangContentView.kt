@@ -84,6 +84,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,7 @@ import com.destroyedteam.nemessixpaste.paste.DesktopPasteMenuService
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.ui.LocalThemeState
+import com.destroyedteam.nemessixpaste.ui.isEnterOrNumpadEnterKey
 import com.destroyedteam.nemessixpaste.ui.theme.AppUIColors
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import org.koin.compose.koinInject
@@ -460,8 +462,9 @@ fun BigBangPanel(
     val isDark = LocalThemeState.current.isCurrentThemeDark
     val reducedMotion = LocalSearchShelfReducedMotion.current
     val panelFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(requestInitialFocus) {
-        if (requestInitialFocus) {
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(requestInitialFocus, windowFocused) {
+        if (requestInitialFocus || windowFocused) {
             runCatching { panelFocusRequester.requestFocus() }
         }
     }
@@ -681,7 +684,7 @@ fun BigBangPanel(
                             onCopy(activeText)
                             true
                         }
-                        (event.key == Key.Enter || event.key == Key.NumPadEnter) && activeText.isNotEmpty() -> {
+                        isEnterOrNumpadEnterKey(event.key) && activeText.isNotEmpty() -> {
                             invokePaste()
                             true
                         }

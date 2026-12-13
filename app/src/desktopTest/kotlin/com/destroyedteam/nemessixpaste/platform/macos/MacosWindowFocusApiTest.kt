@@ -91,6 +91,7 @@ class MacosWindowFocusApiTest {
 
         assertEquals(1, api.retireWindowFocusGeneration(first))
         assertEquals(1, api.drainWindowFocusMainQueue(NATIVE_CALL_TIMEOUT_MILLIS))
+        assertEquals(1, api.orderOutSearchWindows(first, "Test Editor", "Test Search", NATIVE_CALL_TIMEOUT_MILLIS))
         // Explicit restore is legal after retirement while A remains the latest generation.
         assertEquals(1, api.isWindowFocusGenerationLatest(first))
 
@@ -99,6 +100,7 @@ class MacosWindowFocusApiTest {
         // B committed between A's Kotlin guard and native restore closure: A must no-op while B's
         // native action remains legal.
         assertEquals(0, api.isWindowFocusGenerationLatest(first))
+        assertEquals(0, api.orderOutSearchWindows(first, "Test Editor", "Test Search", NATIVE_CALL_TIMEOUT_MILLIS))
         assertEquals(1, api.isWindowFocusGenerationLatest(second))
         assertEquals(0, api.activateWindowFocusGeneration(first), "late A cannot replace B")
         assertEquals(

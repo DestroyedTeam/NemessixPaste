@@ -21,6 +21,7 @@ class DesktopContrastPreferenceTest {
                 every { config.isDarkTheme } returns dark
                 val manager = mockk<CommonConfigManager>()
                 every { manager.getCurrentConfig() } returns config
+                every { manager.config } returns MutableStateFlow(config)
                 val source =
                     object : SystemContrastSource {
                         override val palette = MutableStateFlow<SystemContrastPalette?>(null)

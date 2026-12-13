@@ -1,11 +1,13 @@
 package com.destroyedteam.nemessixpaste.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -35,7 +37,6 @@ import com.destroyedteam.nemessixpaste.ui.LocalThemeExtState
 import com.destroyedteam.nemessixpaste.ui.base.IconData
 import com.destroyedteam.nemessixpaste.ui.base.SectionHeader
 import com.destroyedteam.nemessixpaste.ui.settings.SettingsDivider
-import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.gigantic
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.medium
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
@@ -110,35 +111,18 @@ fun AppearanceSettingsContentView(modifier: Modifier = Modifier) {
                     title = "search_window_height",
                     icon = IconData(MaterialSymbols.Rounded.Height, themeExt.blueIconColor),
                     trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Slider(
-                                value = sliderHeight,
-                                onValueChange = { newHeight ->
-                                    sliderHeight = newHeight
-                                    appSize.previewSearchWindowHeight(newHeight.roundToInt())
-                                    appWindowManager.showSearchWindowPreview()
-                                    previewTick++
-                                },
-                                onValueChangeFinished = {
-                                    configManager.updateConfig(
-                                        "searchWindowHeight",
-                                        sliderHeight.roundToInt(),
-                                    )
-                                },
-                                valueRange =
-                                    MIN_SEARCH_WINDOW_HEIGHT.toFloat()..MAX_SEARCH_WINDOW_HEIGHT.toFloat(),
-                                modifier = Modifier.width(gigantic),
-                            )
-                            Spacer(modifier = Modifier.width(tiny))
-                            Text(
-                                text = sliderHeight.roundToInt().toString(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.width(xxLarge),
-                            )
-                        }
+                        SearchWindowHeightSlider(
+                            value = sliderHeight,
+                            onValueChange = { newHeight ->
+                                sliderHeight = newHeight
+                                appSize.previewSearchWindowHeight(newHeight.roundToInt())
+                                appWindowManager.showSearchWindowPreview()
+                                previewTick++
+                            },
+                            onValueChangeFinished = {
+                                configManager.updateConfig("searchWindowHeight", sliderHeight.roundToInt())
+                            },
+                        )
                     },
                 )
             }
@@ -163,5 +147,32 @@ fun AppearanceSettingsContentView(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun SearchWindowHeightSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        // Measure the number first, including the user's font scale. The track gets the remainder.
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = MIN_SEARCH_WINDOW_HEIGHT.toFloat()..MAX_SEARCH_WINDOW_HEIGHT.toFloat(),
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(tiny))
+        Text(
+            text = value.roundToInt().toString(),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = xxLarge).width(IntrinsicSize.Max),
+        )
     }
 }

@@ -9,8 +9,12 @@ import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.SearchRequestFingerprint
 import com.destroyedteam.nemessixpaste.ui.reserveMacSearchFocusGeneration
 import com.destroyedteam.nemessixpaste.ui.shouldFinishDeferredSearchFocusLoss
+import java.awt.event.KeyEvent.KEY_LOCATION_NUMPAD
+import java.awt.event.KeyEvent.KEY_LOCATION_STANDARD
+import java.awt.event.KeyEvent.KEY_LOCATION_UNKNOWN
 import java.awt.event.KeyEvent.VK_1
 import java.awt.event.KeyEvent.VK_9
+import java.awt.event.KeyEvent.VK_ENTER
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -500,6 +504,20 @@ class SideSearchWindowKeyPolicyTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `standard keypad and unknown location Enter paste once on key down`() {
+        for (location in listOf(KEY_LOCATION_STANDARD, KEY_LOCATION_NUMPAD, KEY_LOCATION_UNKNOWN)) {
+            val key = Key(VK_ENTER, location)
+            assertEquals(SideWindowKeyAction.PASTE_SELECTION, sideWindowKeyAction(KeyEventType.KeyDown, key, false))
+            assertNull(sideWindowKeyAction(KeyEventType.KeyUp, key, false))
+            assertNull(
+                sideWindowKeyAction(KeyEventType.KeyDown, key, false, focusedElement = FocusedElement.INLINE_EDITOR),
+            )
+        }
+        // Raw macOS virtual key 76 is AWT VK_L, not the AWT Enter code.
+        assertNull(sideWindowKeyAction(KeyEventType.KeyDown, Key.L, false))
     }
 
     @Test

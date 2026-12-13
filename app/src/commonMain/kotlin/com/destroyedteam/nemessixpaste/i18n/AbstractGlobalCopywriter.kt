@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
+import com.destroyedteam.nemessixpaste.config.observeConfig
 import com.destroyedteam.nemessixpaste.i18n.SupportedLanguages.EN
 import com.destroyedteam.nemessixpaste.i18n.SupportedLanguages.LANGUAGE_LIST
 import com.destroyedteam.nemessixpaste.utils.DateTimeFormatOptions
@@ -18,7 +19,8 @@ import kotlinx.datetime.LocalDateTime
 abstract class AbstractGlobalCopywriter(
     private val configManager: CommonConfigManager,
     factory: (String) -> Copywriter,
-) : GlobalCopywriter {
+) : GlobalCopywriter,
+    AutoCloseable {
 
     private val logger = KotlinLogging.logger {}
 
@@ -40,13 +42,22 @@ abstract class AbstractGlobalCopywriter(
         cache.getOrCreate(configManager.getCurrentConfig().language),
     )
 
+    // External changes only refresh Compose. They must not dispatch another sync task.
+    private val languageSubscription =
+        configManager.observeConfig({ it.language }) { language ->
+            copywriter = cache.getOrCreate(language.takeIf { it in LANGUAGE_LIST } ?: EN)
+        }
+
+    override fun close() {
+        languageSubscription.cancel()
+    }
+
     override fun language(): String = copywriter.language()
 
     override fun switchLanguage(language: String) {
         logger.info { "Switching language to $language" }
-        copywriter = cache.getOrCreate(language)
         configManager.updateConfig("language", language)
-        onLanguageSwitched(language)
+        if (copywriter.language() == language) onLanguageSwitched(language)
     }
 
     /** Subclass hook for post-switch side effects (e.g. dispatching a sync task). */

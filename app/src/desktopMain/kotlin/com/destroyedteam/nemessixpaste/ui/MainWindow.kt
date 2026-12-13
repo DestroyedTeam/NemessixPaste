@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +40,17 @@ import java.awt.Dimension
 import java.awt.desktop.AppReopenedListener
 import kotlin.math.roundToInt
 
+internal fun handleMainWindowCloseShortcut(
+    isMac: Boolean,
+    event: KeyEvent,
+    hideMainWindow: () -> Unit,
+): Boolean {
+    if (!isMac || event.type != KeyEventType.KeyDown || event.key != Key.W) return false
+    if (!event.isMetaPressed || event.isShiftPressed || event.isAltPressed || event.isCtrlPressed) return false
+    hideMainWindow()
+    return true
+}
+
 /** A single resizable management window, independent of route and reveal count. */
 @Composable
 fun MainWindow(windowIcon: Painter?) {
@@ -66,6 +78,7 @@ fun MainWindow(windowIcon: Painter?) {
     // must never resize/recenter an existing window or undo its maximized placement.
     Window(
         onCloseRequest = windows::hideMainWindow,
+        onPreviewKeyEvent = { handleMainWindowCloseShortcut(isMac, it, windows::hideMainWindow) },
         visible = info.show,
         state = info.state,
         title = windows.mainWindowTitle,

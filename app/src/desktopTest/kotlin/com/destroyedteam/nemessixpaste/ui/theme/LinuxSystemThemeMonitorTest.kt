@@ -69,6 +69,7 @@ class LinuxSystemThemeMonitorTest {
         every { appConfig.isDarkTheme } returns false
         val configManager = mockk<CommonConfigManager>()
         every { configManager.getCurrentConfig() } returns appConfig
+        every { configManager.config } returns MutableStateFlow(appConfig)
 
         val darkFlow = MutableStateFlow<Boolean?>(null)
         val source =

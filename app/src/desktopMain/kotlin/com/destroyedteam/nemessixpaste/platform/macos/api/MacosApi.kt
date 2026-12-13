@@ -178,6 +178,13 @@ interface MacosApi : Library {
     /** Completes regular focus work without cancelling the queued AppKit ordering turn. */
     fun completeWindowFocusGeneration(generation: Long): Int
 
+    fun orderOutSearchWindows(
+        generation: Long,
+        bubbleWindowTitle: String,
+        searchWindowTitle: String,
+        timeoutMillis: Int,
+    ): Int
+
     fun enqueueSearchWindowFocusOrdering(
         generation: Long,
         windowTitle: String,

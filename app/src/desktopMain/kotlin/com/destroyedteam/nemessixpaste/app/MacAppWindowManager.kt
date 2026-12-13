@@ -25,6 +25,7 @@ import com.sun.jna.Pointer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -1116,44 +1117,48 @@ class MacAppWindowManager(
             searchWindowFocusCoordinator.currentGeneration() == 0L &&
             getCurrentSearchWindowInfo().show
 
-    /**
-     * The ownership check and hide are serialized with session activation, so A cannot pass its
-     * check and then hide the state after generation B has committed on another UI callback.
-     */
-    private fun hideSearchWindowIfOwned(
+    private suspend fun claimExplicitSearchDismissalIfOwned(generation: Long): Boolean =
+        hideSearchWindowIfOwned(generation, passivelyRetired = false)
+
+    private suspend fun hideSearchWindowIfOwned(
         generation: Long,
         passivelyRetired: Boolean,
-    ): Boolean =
-        synchronized(searchWindowFocusStateLock) {
-            searchWindowFocusOwnership.runIfOwned(
-                generation = generation,
-                passivelyRetired = passivelyRetired,
-                isCurrent = {
-                    MacWindowFocusGenerationSource.current() == generation &&
-                        MacWindowFocusGenerationSource.isLatestRequest(generation) &&
-                        searchWindowFocusCoordinator.currentGeneration() == 0L &&
-                        getCurrentSearchWindowInfo().show
-                },
-                action = ::hideSearchWindow,
-            )
-        }
-
-    /** Atomically claims and hides A; every blocking native completion runs later on IO. */
-    private fun claimExplicitSearchDismissalIfOwned(generation: Long): Boolean =
-        synchronized(searchWindowFocusStateLock) {
-            searchWindowFocusOwnership.runIfOwned(
-                generation = generation,
-                passivelyRetired = false,
-                isCurrent = {
-                    explicitSearchActionOwnership.isOwned(generation) &&
-                        MacWindowFocusGenerationSource.current() == generation &&
-                        MacWindowFocusGenerationSource.isLatestRequest(generation) &&
-                        searchWindowFocusCoordinator.currentGeneration() == 0L &&
-                        getCurrentSearchWindowInfo().show
-                },
-                action = ::hideSearchWindow,
-            )
-        }
+    ): Boolean {
+        // Consume ownership before AppKit can emit a focus-loss callback. Never hold a JVM
+        // ownership lock or block AWT while waiting for the AppKit main queue.
+        val presentationId =
+            synchronized(searchWindowFocusStateLock) {
+                var claimedPresentation = 0L
+                val claimed =
+                    searchWindowFocusOwnership.runIfOwned(
+                        generation = generation,
+                        passivelyRetired = passivelyRetired,
+                        isCurrent = {
+                            if (passivelyRetired) ownsPassiveLoss(generation) else ownsDismissal(generation)
+                        },
+                        action = { claimedPresentation = getCurrentSearchWindowInfo().presentationId },
+                    )
+                if (!claimed) return false
+                claimedPresentation
+            }
+        return finishMacSearchDismissal(
+            orderOut = { bubbleTitle, searchTitle ->
+                MacAppUtils.orderOutSearchWindows(
+                    generation,
+                    bubbleTitle,
+                    searchTitle,
+                    NATIVE_WINDOW_FOCUS_REQUEST_TIMEOUT_MILLIS,
+                )
+            },
+            hideIfCurrent = {
+                synchronized(searchWindowFocusStateLock) {
+                    if (!MacWindowFocusGenerationSource.isLatestRequest(generation)) return@synchronized false
+                    hideSearchWindowIfPresentation(presentationId)
+                    getCurrentSearchWindowInfo().presentationId == presentationId
+                }
+            },
+        )
+    }
 
     /**
      * Guarded macOS shelf paste verifies the captured frontmost process/window immediately before
@@ -1438,6 +1443,16 @@ internal class MacExplicitSearchActionOwnership {
     }
 }
 
+// Once ownership is consumed, cancellation must not leave a visible shelf with no focus session.
+internal suspend fun DesktopAppWindowManager.finishMacSearchDismissal(
+    orderOut: (String, String) -> Unit,
+    hideIfCurrent: () -> Boolean,
+): Boolean =
+    withContext(NonCancellable) {
+        withContext(ioDispatcher) { orderOut(bubbleWindowTitle, searchWindowTitle) }
+        hideIfCurrent()
+    }
+
 /**
  * Passive dismissal may wait briefly for an in-flight native focus request, but it must never
  * leave the shelf interaction suspended behind a wedged AppKit main queue. The visibility guard
@@ -1540,8 +1555,8 @@ internal fun publishPasteboardIfGenerationCurrent(
 
 /**
  * Serializes publication and consumption of the generation that owns the visible search shelf.
- * [runIfOwned] performs its final ownership check and hide action atomically relative to
- * [activate], preventing a stale A dismissal from hiding a newly committed B session.
+ * [runIfOwned] claims the presentation atomically relative to [activate]. After AppKit
+ * ordering, the caller rechecks the generation and presentation before publishing the hide.
  */
 internal class MacSearchWindowFocusOwnership {
     private var visibleGeneration: Long = 0L

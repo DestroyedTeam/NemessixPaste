@@ -5,6 +5,7 @@ import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -22,6 +23,7 @@ class DesktopThemeDetectorTest {
 
         val configManager = mockk<CommonConfigManager>()
         every { configManager.getCurrentConfig() } returns appConfig
+        every { configManager.config } returns MutableStateFlow(appConfig)
         every { configManager.updateConfig(any<List<String>>(), any<List<Any>>()) } returns Unit
 
         val detector = DesktopThemeDetector(configManager)

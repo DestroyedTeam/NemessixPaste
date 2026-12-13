@@ -2117,6 +2117,38 @@ private func runOnMainThreadBounded(
     return completion.wait(timeoutMillis: timeoutMillis)
 }
 
+// One AppKit turn keeps the still-visible editor from becoming key when the shelf leaves.
+// The caller waits on IO only. If AppKit stalls, keep the guarded turn ahead of AWT's hide
+// and target activation, but release the caller after the same bounded wait as focus ordering.
+@_cdecl("orderOutSearchWindows")
+public func orderOutSearchWindows(
+    _ generation: Int64,
+    bubbleWindowTitle: UnsafePointer<CChar>,
+    searchWindowTitle: UnsafePointer<CChar>,
+    timeoutMillis: Int32
+) -> Int32 {
+    guard windowFocusGenerationGate.isLatest(generation) else { return 0 }
+    let bubbleTitle = String(cString: bubbleWindowTitle)
+    let searchTitle = String(cString: searchWindowTitle)
+    func orderOut() {
+        guard windowFocusGenerationGate.isLatest(generation) else { return }
+        let windows = NSApplication.shared.windows
+        windows.first(where: { $0.title == bubbleTitle })?.orderOut(nil)
+        windows.first(where: { $0.title == searchTitle })?.orderOut(nil)
+    }
+    if Thread.isMainThread {
+        orderOut()
+        return 1
+    }
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async {
+        orderOut()
+        done.signal()
+    }
+    let deadline = DispatchTime.now() + .milliseconds(max(1, min(Int(timeoutMillis), 250)))
+    return done.wait(timeout: deadline) == .success ? 1 : 0
+}
+
 @_cdecl("activateWindowFocusGeneration")
 public func activateWindowFocusGeneration(_ generation: Int64) -> Int32 {
     windowFocusGenerationGate.activate(generation)

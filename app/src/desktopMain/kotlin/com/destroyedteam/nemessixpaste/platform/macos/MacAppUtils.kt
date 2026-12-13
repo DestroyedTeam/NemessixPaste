@@ -158,6 +158,13 @@ object MacAppUtils {
     fun completeWindowFocusGeneration(generation: Long): Boolean =
         INSTANCE.completeWindowFocusGeneration(generation) != 0
 
+    fun orderOutSearchWindows(
+        generation: Long,
+        bubbleWindowTitle: String,
+        searchWindowTitle: String,
+        timeoutMillis: Int,
+    ): Boolean = INSTANCE.orderOutSearchWindows(generation, bubbleWindowTitle, searchWindowTitle, timeoutMillis) != 0
+
     fun enqueueSearchWindowFocusOrdering(
         generation: Long,
         windowTitle: String,

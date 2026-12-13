@@ -1,6 +1,7 @@
 package com.destroyedteam.nemessixpaste.ui.theme
 
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
+import com.destroyedteam.nemessixpaste.config.observeConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,7 +11,8 @@ class DesktopThemeDetector(
     private val configManager: CommonConfigManager,
     contrastSource: SystemContrastSource = NoSystemContrastSource,
     darkSource: SystemDarkSource = NoSystemDarkSource,
-) : ThemeDetector {
+) : ThemeDetector,
+    AutoCloseable {
 
     private val _themeConfig =
         MutableStateFlow(
@@ -20,6 +22,15 @@ class DesktopThemeDetector(
                 isUserInDark = configManager.getCurrentConfig().isDarkTheme,
             ),
         )
+
+    private val themeSubscription =
+        configManager.observeConfig({ it.isFollowSystemTheme to it.isDarkTheme }) { (follow, dark) ->
+            _themeConfig.value = ThemeConfig(NemessixPasteColor, follow, dark)
+        }
+
+    override fun close() {
+        themeSubscription.cancel()
+    }
 
     override val themeConfig: StateFlow<ThemeConfig> = _themeConfig.asStateFlow()
 
