@@ -23,6 +23,7 @@ import com.destroyedteam.nemessixpaste.platform.Platform
 import com.destroyedteam.nemessixpaste.platform.macos.MacAppUtils
 import com.destroyedteam.nemessixpaste.platform.windows.applyWindowsDwmWindowChrome
 import com.destroyedteam.nemessixpaste.ui.DesktopContext.SearchWindowContext
+import com.destroyedteam.nemessixpaste.ui.model.FocusedElement
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchState
 import com.destroyedteam.nemessixpaste.ui.model.PasteSearchViewModel
 import com.destroyedteam.nemessixpaste.ui.model.PasteSelectionViewModel
@@ -563,10 +564,17 @@ private fun PasteSelectionViewModel.applyNavigation(direction: SearchNavigationD
     }
 }
 
+internal fun shouldRequestPasteListFocusOnNavigation(
+    currentFocusedElement: FocusedElement,
+    hasDirections: Boolean,
+): Boolean = hasDirections && currentFocusedElement != FocusedElement.PASTE_LIST
+
 private fun PasteSelectionViewModel.applyReplay(replay: SearchNavigationReplay) {
     if (replay.resetToTop) resetToTop()
     replay.directions.forEach(::applyNavigation)
-    if (replay.directions.isNotEmpty()) requestPasteListFocus()
+    if (shouldRequestPasteListFocusOnNavigation(focusedElement.value, replay.directions.isNotEmpty())) {
+        requestPasteListFocus()
+    }
 }
 
 @Composable

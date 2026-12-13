@@ -1,6 +1,8 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -29,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -68,6 +71,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.rounded.Check
@@ -107,6 +111,31 @@ internal fun shouldSelectSidePasteItem(
     eventType: KeyEventType,
     key: Key,
 ): Boolean = eventType == KeyEventType.KeyDown && key == Key.Spacebar
+
+internal fun resolveSidePasteCardBorderWidth(
+    selected: Boolean,
+    isFocused: Boolean,
+    suppressSelectionBorder: Boolean = false,
+): Dp =
+    when {
+        suppressSelectionBorder -> SearchShelfStrokes.cardDefault
+        isFocused -> SearchShelfStrokes.cardFocused
+        selected -> SearchShelfStrokes.cardSelected
+        else -> SearchShelfStrokes.cardDefault
+    }
+
+internal fun resolveSidePasteCardBorderColor(
+    selected: Boolean,
+    isFocused: Boolean,
+    suppressSelectionBorder: Boolean,
+    focusRingColor: Color,
+    defaultDividerColor: Color,
+): Color =
+    if ((selected || isFocused) && !suppressSelectionBorder) {
+        focusRingColor
+    } else {
+        defaultDividerColor
+    }
 
 private const val NATIVE_DOUBLE_CLICK_MAX_SLOP_PX = 24f
 
@@ -243,6 +272,7 @@ fun PasteDataScope.SidePasteItemView(
     onFocused: () -> Unit,
     onPress: (shiftPressed: Boolean) -> Unit,
     onDoubleTap: (shiftPressed: Boolean) -> Unit,
+    suppressSelectionBorder: Boolean = false,
     pasteContent: @Composable PasteData.() -> Unit,
 ) {
     val configManager = koinInject<CommonConfigManager>()
@@ -268,7 +298,9 @@ fun PasteDataScope.SidePasteItemView(
     }
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
+    var lastHandledFocusEpoch by remember { mutableIntStateOf(-1) }
     val contrast = LocalSystemContrast.current
+    val reducedMotion = LocalSearchShelfReducedMotion.current
     val previewIdentity = SidePastePreviewIdentity(pasteData.pasteAppearItem)
     val exposePreview =
         shouldExposeSidePasteAccessiblePreview(isSearchWindowVisible, isCurrentItemVisible, pasteData.pasteState)
@@ -306,8 +338,13 @@ fun PasteDataScope.SidePasteItemView(
             else -> null
         }
 
-    LaunchedEffect(requestFocus, focusRequestEpoch) {
-        if (requestFocus) focusRequester.requestFocus()
+    LaunchedEffect(requestFocus, isCurrentItemVisible, focusRequestEpoch) {
+        if (requestFocus && isCurrentItemVisible) {
+            if (!isFocused || focusRequestEpoch != lastHandledFocusEpoch) {
+                lastHandledFocusEpoch = focusRequestEpoch
+                focusRequester.requestFocus()
+            }
+        }
     }
 
     LaunchedEffect(isHovered, pasteData.id, pasteData.hash, pasteData.size) {
@@ -355,6 +392,48 @@ fun PasteDataScope.SidePasteItemView(
             Modifier
         }
 
+    val targetBorderWidth =
+        resolveSidePasteCardBorderWidth(
+            selected = selected,
+            isFocused = isFocused,
+            suppressSelectionBorder = suppressSelectionBorder,
+        )
+    val animatedBorderWidth by animateDpAsState(
+        targetValue = targetBorderWidth,
+        animationSpec =
+            if (reducedMotion) {
+                snap()
+            } else {
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+            },
+    )
+    val targetBorderColor =
+        resolveSidePasteCardBorderColor(
+            selected = selected,
+            isFocused = isFocused,
+            suppressSelectionBorder = suppressSelectionBorder,
+            focusRingColor = AppUIColors.searchFocusRing,
+            defaultDividerColor = AppUIColors.searchDivider,
+        )
+    val animatedBorderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec =
+            if (reducedMotion) {
+                snap()
+            } else {
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+            },
+    )
+    val selectionTintAlpha by animateFloatAsState(
+        targetValue = if (selected && contrast == null) 0.10f else 0f,
+        animationSpec =
+            if (reducedMotion) {
+                snap()
+            } else {
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+            },
+    )
+
     Row(
         modifier =
             Modifier
@@ -394,22 +473,15 @@ fun PasteDataScope.SidePasteItemView(
                 .sidePasteItemGestures(pasteData.id, onPress, onDoubleTap)
                 .then(dragSourceModifier)
                 .border(
-                    when {
-                        isFocused -> SearchShelfStrokes.cardFocused
-                        selected -> 2.dp
-                        else -> SearchShelfStrokes.cardDefault
-                    },
+                    width = animatedBorderWidth,
                     // Highlight the selected item the same way whether the search input or the
                     // paste list holds focus: while typing, the first match is the candidate that
                     // Enter will paste, so it must read as clearly selected rather than a faint
-                    // preview. Keyboard focus keeps the contract's 3dp ring and is additionally
-                    // conveyed by semantics and the keyboard status pill.
-                    if (selected || isFocused) {
-                        AppUIColors.searchFocusRing
-                    } else {
-                        AppUIColors.searchDivider
-                    },
-                    SearchShelfShapes.card,
+                    // preview. Keyboard focus and selection both honor SearchShelfStrokes.cardSelected
+                    // (3dp), and when the shelf-level sliding selection overlay is active for single
+                    // select it owns the gliding 3dp frame cleanly without double-border ghosting.
+                    color = animatedBorderColor,
+                    shape = SearchShelfShapes.card,
                 ),
     ) {
         Box(
@@ -434,8 +506,8 @@ fun PasteDataScope.SidePasteItemView(
                         Modifier
                             .fillMaxSize()
                             .background(
-                                if (selected && contrast == null) {
-                                    AppUIColors.searchPrimary.copy(alpha = 0.10f)
+                                if (selectionTintAlpha > 0.001f) {
+                                    AppUIColors.searchPrimary.copy(alpha = selectionTintAlpha)
                                 } else {
                                     Color.Transparent
                                 },
@@ -457,7 +529,6 @@ fun PasteDataScope.SidePasteItemView(
             }
 
             // Top-edge focus beacon pill highlighting the active card on the recall shelf.
-            val reducedMotion = LocalSearchShelfReducedMotion.current
             val beaconProgress by animateFloatAsState(
                 targetValue = if (selected) 1f else 0f,
                 animationSpec =

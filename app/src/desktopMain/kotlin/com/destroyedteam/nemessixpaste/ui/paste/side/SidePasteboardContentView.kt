@@ -1,5 +1,6 @@
 package com.destroyedteam.nemessixpaste.ui.paste.side
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -50,13 +51,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -95,15 +100,22 @@ import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.tiny3XRoundedCornerSha
 import com.destroyedteam.nemessixpaste.ui.theme.AppUISize.xxLarge
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSearchShelfReducedMotion
 import com.destroyedteam.nemessixpaste.ui.theme.LocalSystemContrast
+import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfShapes
+import com.destroyedteam.nemessixpaste.ui.theme.SearchShelfStrokes
 import com.destroyedteam.nemessixpaste.ui.theme.contrastAwareAlpha
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.time.Duration.Companion.milliseconds
 
 internal fun shouldShowPasteList(
@@ -170,6 +182,223 @@ internal fun computeOffscreenSelectionScrollDelta(
     }
 }
 
+internal data class ShelfVisibleItemMetrics(
+    val index: Int,
+    val offset: Int,
+    val size: Int,
+)
+
+internal data class ShelfScrollViewportSnapshot(
+    val selectedIndex: Int,
+    val resultCount: Int,
+    val firstVisibleIndex: Int,
+    val viewportStart: Int,
+    val viewportEnd: Int,
+    val mainAxisItemSpacing: Int,
+    val visibleDataItems: List<ShelfVisibleItemMetrics>,
+) {
+    fun estimatedSlotPitchPx(): Int = visibleDataItems.firstOrNull()?.let { it.size + mainAxisItemSpacing } ?: 0
+}
+
+internal sealed interface ShelfSelectionScrollAction {
+    data object Settled : ShelfSelectionScrollAction
+
+    data class ScrollBy(
+        val deltaPx: Float,
+        val immediate: Boolean,
+    ) : ShelfSelectionScrollAction
+
+    data class JumpToItem(
+        val index: Int,
+        val offsetPx: Int = 0,
+    ) : ShelfSelectionScrollAction
+}
+
+internal data class ShelfSelectionScrollTarget(
+    val selectedIndex: Int,
+    val headPasteId: Long?,
+    val resultCount: Int,
+)
+
+internal data class ShelfSelectionOverlayTarget(
+    val pasteId: Long,
+    val leftPx: Float,
+    val widthPx: Float,
+)
+
+/**
+ * Pure scroll planner evaluated on each frame by the persistent target-tracking scroll coordinator.
+ * Keeps single-step moves smooth and minimal while ensuring rapid arrow-key bursts never stall or
+ * leave the selected card stranded outside the viewport.
+ */
+internal fun planShelfSelectionScrollAction(
+    snapshot: ShelfScrollViewportSnapshot,
+    reducedMotion: Boolean,
+): ShelfSelectionScrollAction {
+    val selectedIndex = snapshot.selectedIndex
+    if (selectedIndex !in 0..<snapshot.resultCount || snapshot.visibleDataItems.isEmpty()) {
+        return ShelfSelectionScrollAction.Settled
+    }
+    if (selectedIndex == 0) {
+        if (snapshot.firstVisibleIndex > 4) {
+            return ShelfSelectionScrollAction.JumpToItem(index = 0, offsetPx = 0)
+        }
+        val firstItem = snapshot.visibleDataItems.firstOrNull { it.index == 0 }
+        if (firstItem != null) {
+            val delta =
+                shelfSelectionScrollDelta(
+                    itemStart = firstItem.offset,
+                    itemSize = firstItem.size,
+                    viewportStart = snapshot.viewportStart,
+                    viewportEnd = snapshot.viewportEnd,
+                )
+            return if (delta == 0f) {
+                ShelfSelectionScrollAction.Settled
+            } else {
+                ShelfSelectionScrollAction.ScrollBy(deltaPx = delta, immediate = reducedMotion)
+            }
+        }
+        val firstVis = snapshot.visibleDataItems.first()
+        val lastVis = snapshot.visibleDataItems.last()
+        val minimalDelta =
+            computeOffscreenSelectionScrollDelta(
+                selectedIndex = 0,
+                firstVisibleIndex = firstVis.index,
+                firstVisibleStart = firstVis.offset,
+                lastVisibleIndex = lastVis.index,
+                lastVisibleEnd = lastVis.offset + lastVis.size,
+                slotPitchPx = snapshot.estimatedSlotPitchPx(),
+                viewportStart = snapshot.viewportStart,
+                viewportEnd = snapshot.viewportEnd,
+            )
+        return if (minimalDelta != null && minimalDelta != 0f) {
+            ShelfSelectionScrollAction.ScrollBy(deltaPx = minimalDelta, immediate = reducedMotion)
+        } else {
+            ShelfSelectionScrollAction.JumpToItem(index = 0, offsetPx = 0)
+        }
+    }
+
+    val visibleItem = snapshot.visibleDataItems.firstOrNull { it.index == selectedIndex }
+    if (visibleItem != null) {
+        val delta =
+            shelfSelectionScrollDelta(
+                itemStart = visibleItem.offset,
+                itemSize = visibleItem.size,
+                viewportStart = snapshot.viewportStart,
+                viewportEnd = snapshot.viewportEnd,
+            )
+        return if (delta == 0f) {
+            ShelfSelectionScrollAction.Settled
+        } else {
+            ShelfSelectionScrollAction.ScrollBy(deltaPx = delta, immediate = reducedMotion)
+        }
+    }
+
+    val firstVis = snapshot.visibleDataItems.first()
+    val lastVis = snapshot.visibleDataItems.last()
+    val minimalDelta =
+        computeOffscreenSelectionScrollDelta(
+            selectedIndex = selectedIndex,
+            firstVisibleIndex = firstVis.index,
+            firstVisibleStart = firstVis.offset,
+            lastVisibleIndex = lastVis.index,
+            lastVisibleEnd = lastVis.offset + lastVis.size,
+            slotPitchPx = snapshot.estimatedSlotPitchPx(),
+            viewportStart = snapshot.viewportStart,
+            viewportEnd = snapshot.viewportEnd,
+        )
+    if (minimalDelta != null && minimalDelta != 0f) {
+        return ShelfSelectionScrollAction.ScrollBy(deltaPx = minimalDelta, immediate = reducedMotion)
+    }
+
+    val visibleCount = snapshot.visibleDataItems.size.coerceAtLeast(1)
+    val targetFirst =
+        if (selectedIndex > lastVis.index) {
+            (selectedIndex - visibleCount + 1).coerceAtLeast(0)
+        } else {
+            selectedIndex
+        }
+    return ShelfSelectionScrollAction.JumpToItem(index = targetFirst, offsetPx = 0)
+}
+
+/**
+ * Velocity-preserving chase step for frame-driven horizontal rail tracking. Never resets velocity
+ * when new keypresses arrive mid-glide, and clamps maximum lag to <= 1.5 card slots during fast
+ * key repeat bursts so the selected card never drops out of view.
+ */
+internal fun computeChaseScrollStepPx(
+    remainingDeltaPx: Float,
+    dtSeconds: Float,
+    slotPitchPx: Int,
+    reducedMotion: Boolean,
+): Float {
+    if (remainingDeltaPx == 0f) return 0f
+    if (reducedMotion || abs(remainingDeltaPx) <= 0.75f) return remainingDeltaPx
+    val clampedDt = dtSeconds.coerceIn(1f / 240f, 1f / 20f)
+    val absDelta = abs(remainingDeltaPx)
+    val pitch = slotPitchPx.coerceAtLeast(1).toFloat()
+    val distanceSlots = absDelta / pitch
+    val lambda =
+        when {
+            distanceSlots > 2.0f -> 30f
+            distanceSlots > 1.1f -> 24f
+            else -> 18f
+        }
+    val fraction = 1f - exp(-lambda * clampedDt)
+    var stepMag = absDelta * fraction
+    val maxLagPx = pitch * 1.5f
+    if (absDelta - stepMag > maxLagPx) {
+        stepMag = absDelta - maxLagPx
+    }
+    stepMag = stepMag.coerceAtLeast(minOf(absDelta, 1.5f)).coerceAtMost(absDelta)
+    return if (remainingDeltaPx > 0f) stepMag else -stepMag
+}
+
+/**
+ * Normalizes horizontal (`scrollDelta.x`) and vertical (`scrollDelta.y`) wheel/trackpad scroll
+ * deltas consistently without double-scrolling events already consumed by [LazyRow].
+ */
+internal fun resolveShelfWheelScrollDeltaPx(
+    scrollDeltaX: Float,
+    scrollDeltaY: Float,
+    alreadyConsumed: Boolean,
+    scalePx: Float = 50f,
+): Float {
+    if (alreadyConsumed) return 0f
+    val rawDelta =
+        when {
+            abs(scrollDeltaX) > abs(scrollDeltaY) && scrollDeltaX != 0f -> scrollDeltaX
+            scrollDeltaY != 0f -> scrollDeltaY
+            else -> 0f
+        }
+    return rawDelta * scalePx
+}
+
+internal fun resolveShelfSelectionOverlayTarget(
+    searchResult: List<PasteData>,
+    selectedIndexes: List<Int>,
+    visibleDataItems: List<ShelfVisibleItemMetrics>,
+    beforeContentPadding: Int,
+    visibleKeysByIndex: Map<Int, Any>,
+): ShelfSelectionOverlayTarget? {
+    if (selectedIndexes.size != 1) return null
+    val selectedIndex = selectedIndexes.single()
+    val pasteId = searchResult.getOrNull(selectedIndex)?.id ?: return null
+    val item = visibleDataItems.firstOrNull { it.index == selectedIndex } ?: return null
+    if (visibleKeysByIndex[selectedIndex] != pasteId) return null
+    return ShelfSelectionOverlayTarget(
+        pasteId = pasteId,
+        leftPx = (item.offset + beforeContentPadding).toFloat(),
+        widthPx = item.size.toFloat(),
+    )
+}
+
+internal fun shouldSuppressCardSelectionBorder(
+    isSlidingOverlayActive: Boolean,
+    selectedCount: Int,
+    reducedMotion: Boolean,
+): Boolean = isSlidingOverlayActive && selectedCount == 1 && !reducedMotion
+
 /** Stable item identity, not transient LazyRow position, owns expensive preview visibility. */
 internal fun stableVisiblePasteIds(keys: List<Any?>): Set<Long> = keys.mapNotNull { it as? Long }.toSet()
 
@@ -218,6 +447,7 @@ internal fun canActivateSidePasteItem(
 fun SidePasteboardContentView(
     isCtrlPressed: Boolean,
     isShiftPressed: Boolean,
+    onFallbackContainerFocus: () -> Unit = {},
 ) {
     val appWindowManager = koinInject<DesktopAppWindowManager>()
     val pasteMenuService = koinInject<DesktopPasteMenuService>()
@@ -261,10 +491,44 @@ fun SidePasteboardContentView(
         }
     val scrollDeltaAccumulator = remember { ShelfScrollDeltaAccumulator() }
     val latestSearchResult = rememberUpdatedState(searchResult)
+    val latestSelectedIndexes = rememberUpdatedState(selectedIndexes)
+    val latestOnFallbackContainerFocus = rememberUpdatedState(onFallbackContainerFocus)
     val isCardFocusMode = focusedElement == FocusedElement.PASTE_LIST
     var cardFocusRequestEpoch by remember { mutableIntStateOf(0) }
     var previousFirstItemId by remember { mutableStateOf<Long?>(null) }
+    var isSelectionScrollTracking by remember { mutableStateOf(false) }
     val selectedFocusPasteId = selectedFocusPasteId(searchResult, selectedIndexes)
+
+    val density = LocalDensity.current
+    val overlayX = remember { Animatable(0f) }
+    val overlayWidth = remember { Animatable(0f) }
+    var overlayVisible by remember { mutableStateOf(false) }
+    var overlayActivePasteId by remember { mutableStateOf<Long?>(null) }
+
+    val currentOverlayTarget by remember(searchListState) {
+        derivedStateOf {
+            val layout = searchListState.layoutInfo
+            val results = latestSearchResult.value
+            val visibleItems = layout.visibleItemsInfo.filter { it.index in results.indices }
+            resolveShelfSelectionOverlayTarget(
+                searchResult = results,
+                selectedIndexes = latestSelectedIndexes.value,
+                visibleDataItems =
+                    visibleItems.map {
+                        ShelfVisibleItemMetrics(index = it.index, offset = it.offset, size = it.size)
+                    },
+                beforeContentPadding = layout.beforeContentPadding,
+                visibleKeysByIndex = visibleItems.associate { it.index to it.key },
+            )
+        }
+    }
+
+    val isSlidingOverlayActive =
+        !reducedMotion &&
+            selectedIndexes.size == 1 &&
+            overlayVisible &&
+            currentOverlayTarget != null &&
+            overlayWidth.value > 0f
 
     val showToStart by remember(searchListState) {
         derivedStateOf {
@@ -290,81 +554,227 @@ fun SidePasteboardContentView(
         }
     }
 
-    LaunchedEffect(selectedIndexes, searchResult.firstOrNull()?.id, reducedMotion) {
-        val selectedIndex = activeSelectedIndex(selectedIndexes) ?: return@LaunchedEffect
-        if (selectedIndex !in searchResult.indices) return@LaunchedEffect
-        val layout = searchListState.layoutInfo
-        val viewportStart = layout.viewportStartOffset + layout.beforeContentPadding
-        val viewportEnd = layout.viewportEndOffset - layout.afterContentPadding
-        val smoothSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f)
-        if (selectedIndex == 0) {
-            if (reducedMotion || searchListState.firstVisibleItemIndex > 4) {
-                searchListState.requestScrollToItem(0, 0)
-            } else {
-                val firstItem = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
-                if (firstItem != null) {
-                    val delta = shelfSelectionScrollDelta(firstItem.offset, firstItem.size, viewportStart, viewportEnd)
-                    if (delta != 0f) searchListState.animateScrollBy(delta, smoothSpring)
-                } else {
-                    searchListState.animateScrollToItem(0, 0)
-                }
-            }
-        } else {
-            val item = layout.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
-            if (item != null) {
-                val delta =
-                    shelfSelectionScrollDelta(
-                        itemStart = item.offset,
-                        itemSize = item.size,
-                        viewportStart = viewportStart,
-                        viewportEnd = viewportEnd,
-                    )
-                if (delta != 0f) {
-                    if (reducedMotion) {
-                        searchListState.scrollBy(delta)
-                    } else {
-                        searchListState.animateScrollBy(delta, smoothSpring)
-                    }
-                }
-            } else {
-                // Off-screen target (e.g., card #7 in a 6-card viewport): scroll minimally so the
-                // target lands cleanly at the trailing/leading edge rather than teleporting to slot 0.
-                val visibleDataItems = layout.visibleItemsInfo.filter { it.index in searchResult.indices }
-                val firstVis = visibleDataItems.firstOrNull()
-                val lastVis = visibleDataItems.lastOrNull()
-                val slotPitchPx =
-                    if (firstVis != null) firstVis.size + layout.mainAxisItemSpacing else 0
-                val minimalDelta =
-                    if (firstVis != null && lastVis != null) {
-                        computeOffscreenSelectionScrollDelta(
-                            selectedIndex = selectedIndex,
-                            firstVisibleIndex = firstVis.index,
-                            firstVisibleStart = firstVis.offset,
-                            lastVisibleIndex = lastVis.index,
-                            lastVisibleEnd = lastVis.offset + lastVis.size,
-                            slotPitchPx = slotPitchPx,
-                            viewportStart = viewportStart,
-                            viewportEnd = viewportEnd,
+    // Persistent target-tracking scroll coordinator: never cancels/restarts mid-glide when rapid
+    // arrow keypresses arrive at 30-80ms intervals, keeping velocity continuous and the active card
+    // inside the viewport across both single steps and rapid key-repeat bursts.
+    LaunchedEffect(searchListState, reducedMotion) {
+        var latestTarget: ShelfSelectionScrollTarget? = null
+        val targetSignals = Channel<Unit>(Channel.CONFLATED)
+
+        fun buildViewportSnapshot(target: ShelfSelectionScrollTarget): ShelfScrollViewportSnapshot {
+            val layout = searchListState.layoutInfo
+            val resultCount = latestSearchResult.value.size
+            val visibleDataItems =
+                layout.visibleItemsInfo
+                    .filter { it.index in 0..<resultCount }
+                    .map { ShelfVisibleItemMetrics(index = it.index, offset = it.offset, size = it.size) }
+            return ShelfScrollViewportSnapshot(
+                selectedIndex = target.selectedIndex,
+                resultCount = resultCount,
+                firstVisibleIndex = searchListState.firstVisibleItemIndex,
+                viewportStart = layout.viewportStartOffset + layout.beforeContentPadding,
+                viewportEnd = layout.viewportEndOffset - layout.afterContentPadding,
+                mainAxisItemSpacing = layout.mainAxisItemSpacing,
+                visibleDataItems = visibleDataItems,
+            )
+        }
+
+        val observerJob =
+            launch {
+                snapshotFlow {
+                    val results = latestSearchResult.value
+                    val idx = activeSelectedIndex(latestSelectedIndexes.value)
+                    if (idx != null && idx in results.indices) {
+                        ShelfSelectionScrollTarget(
+                            selectedIndex = idx,
+                            headPasteId = results.firstOrNull()?.id,
+                            resultCount = results.size,
                         )
                     } else {
                         null
                     }
-                if (minimalDelta != null && minimalDelta != 0f) {
-                    if (reducedMotion) {
-                        searchListState.scrollBy(minimalDelta)
-                    } else {
-                        searchListState.animateScrollBy(minimalDelta, smoothSpring)
+                }.distinctUntilChanged().collect { target ->
+                    latestTarget = target
+                    if (target != null) {
+                        targetSignals.trySend(Unit)
                     }
-                } else {
-                    // Far jump (> 6 slots): anchor near the trailing edge so the target lands visibly right-aligned.
-                    val visibleCount = visibleDataItems.size.coerceAtLeast(1)
-                    val targetFirst =
-                        if (lastVis != null && selectedIndex > lastVis.index) {
-                            (selectedIndex - visibleCount + 1).coerceAtLeast(0)
-                        } else {
-                            selectedIndex
+                }
+            }
+
+        try {
+            for (unusedSignal in targetSignals) {
+                isSelectionScrollTracking = true
+                try {
+                    var layoutWaitFrames = 0
+                    while (
+                        isActive &&
+                        searchListState.layoutInfo.visibleItemsInfo.isEmpty() &&
+                        layoutWaitFrames < 4
+                    ) {
+                        layoutWaitFrames++
+                        withFrameNanos { }
+                    }
+
+                    var jumpCount = 0
+                    while (isActive) {
+                        val target = latestTarget ?: break
+                        val snapshot = buildViewportSnapshot(target)
+                        when (val action = planShelfSelectionScrollAction(snapshot, reducedMotion)) {
+                            ShelfSelectionScrollAction.Settled -> break
+                            is ShelfSelectionScrollAction.JumpToItem -> {
+                                searchListState.scrollToItem(action.index, action.offsetPx)
+                                jumpCount++
+                                if (jumpCount >= 3) break
+                                withFrameNanos { }
+                            }
+                            is ShelfSelectionScrollAction.ScrollBy -> {
+                                if (action.immediate) {
+                                    val consumed = searchListState.scrollBy(action.deltaPx)
+                                    if (abs(consumed) < 0.5f) break
+                                    withFrameNanos { }
+                                } else {
+                                    var interruptedByUser = false
+                                    var hitBoundary = false
+                                    try {
+                                        searchListState.scroll {
+                                            var lastFrameNanos = 0L
+                                            var stagnantFrames = 0
+                                            while (isActive) {
+                                                val nowNanos = withFrameNanos { it }
+                                                val dtSeconds =
+                                                    if (lastFrameNanos == 0L) {
+                                                        1f / 60f
+                                                    } else {
+                                                        (nowNanos - lastFrameNanos) / 1_000_000_000f
+                                                    }
+                                                lastFrameNanos = nowNanos
+                                                val currentTarget = latestTarget ?: break
+                                                val currentSnapshot = buildViewportSnapshot(currentTarget)
+                                                val stepAction =
+                                                    planShelfSelectionScrollAction(
+                                                        snapshot = currentSnapshot,
+                                                        reducedMotion = false,
+                                                    )
+                                                when (stepAction) {
+                                                    ShelfSelectionScrollAction.Settled -> break
+                                                    is ShelfSelectionScrollAction.JumpToItem -> break
+                                                    is ShelfSelectionScrollAction.ScrollBy -> {
+                                                        val stepPx =
+                                                            computeChaseScrollStepPx(
+                                                                remainingDeltaPx = stepAction.deltaPx,
+                                                                dtSeconds = dtSeconds,
+                                                                slotPitchPx = currentSnapshot.estimatedSlotPitchPx(),
+                                                                reducedMotion = false,
+                                                            )
+                                                        if (abs(stepPx) < 0.01f) break
+                                                        val consumed = scrollBy(stepPx)
+                                                        if (abs(consumed) < 0.25f) {
+                                                            stagnantFrames++
+                                                            if (stagnantFrames >= 2) {
+                                                                hitBoundary = true
+                                                                break
+                                                            }
+                                                        } else {
+                                                            stagnantFrames = 0
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        if (!isActive) throw cancelled
+                                        // Interrupted by user wheel/drag scroll; yield cleanly until next target change.
+                                        interruptedByUser = true
+                                    }
+                                    if (interruptedByUser || hitBoundary) break
+                                }
+                            }
                         }
-                    searchListState.scrollToItem(targetFirst)
+                    }
+                } finally {
+                    isSelectionScrollTracking = false
+                }
+            }
+        } finally {
+            isSelectionScrollTracking = false
+            observerJob.cancel()
+        }
+    }
+
+    // Shelf-level sliding selection overlay coordinator: glides smoothly between cards on selection
+    // changes while tracking rail/wheel scrolling 1:1 with zero rubber-band lag.
+    LaunchedEffect(searchListState, reducedMotion) {
+        var xAnimJob: Job? = null
+        var widthAnimJob: Job? = null
+        val slideSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 560f)
+        snapshotFlow { currentOverlayTarget }.collect { target ->
+            if (target == null || reducedMotion) {
+                xAnimJob?.cancel()
+                widthAnimJob?.cancel()
+                xAnimJob = null
+                widthAnimJob = null
+                overlayVisible = false
+                if (latestSelectedIndexes.value.size != 1) {
+                    overlayActivePasteId = null
+                }
+                return@collect
+            }
+            val wasVisible = overlayVisible
+            val sameItem = wasVisible && overlayActivePasteId == target.pasteId
+            overlayActivePasteId = target.pasteId
+            if (!wasVisible) {
+                xAnimJob?.cancel()
+                widthAnimJob?.cancel()
+                xAnimJob = null
+                widthAnimJob = null
+                overlayX.snapTo(target.leftPx)
+                overlayWidth.snapTo(target.widthPx)
+                overlayVisible = true
+            } else if (sameItem) {
+                if (xAnimJob?.isActive == true) {
+                    val targetX = target.leftPx
+                    val preservedVelocity = overlayX.velocity
+                    xAnimJob?.cancel()
+                    xAnimJob =
+                        launch {
+                            overlayX.animateTo(
+                                targetValue = targetX,
+                                animationSpec = slideSpring,
+                                initialVelocity = preservedVelocity,
+                            )
+                        }
+                } else {
+                    overlayX.snapTo(target.leftPx)
+                }
+                if (widthAnimJob?.isActive != true) {
+                    overlayWidth.snapTo(target.widthPx)
+                }
+            } else {
+                val targetX = target.leftPx
+                val targetW = target.widthPx
+                val preservedXVelocity = overlayX.velocity
+                xAnimJob?.cancel()
+                xAnimJob =
+                    launch {
+                        overlayX.animateTo(
+                            targetValue = targetX,
+                            animationSpec = slideSpring,
+                            initialVelocity = preservedXVelocity,
+                        )
+                    }
+                if (abs(overlayWidth.value - targetW) > 0.5f) {
+                    val preservedWVelocity = overlayWidth.velocity
+                    widthAnimJob?.cancel()
+                    widthAnimJob =
+                        launch {
+                            overlayWidth.animateTo(
+                                targetValue = targetW,
+                                animationSpec = slideSpring,
+                                initialVelocity = preservedWVelocity,
+                            )
+                        }
+                } else {
+                    overlayWidth.snapTo(targetW)
                 }
             }
         }
@@ -426,13 +836,34 @@ fun SidePasteboardContentView(
         }
     }
 
-    LaunchedEffect(selectedIndexes, selectedFocusPasteId, isCardFocusMode, searchState) {
-        if (
-            isCardFocusMode &&
-            (searchState == PasteSearchState.READY || searchState == PasteSearchState.LOADING_MORE) &&
-            searchResult.isNotEmpty()
-        ) {
-            cardFocusRequestEpoch++
+    // Keep keyboard shortcuts alive if the user wheels the active selected card completely
+    // off-screen while in PASTE_LIST mode; never yank container focus while keyboard navigation is
+    // actively scrolling the newly selected card into view. When scrolled back in, SidePasteItemView
+    // automatically reclaims card focus.
+    LaunchedEffect(
+        isCardFocusMode,
+        selectedFocusPasteId,
+        visibleSearchItemIds,
+        searchResult.size,
+        isSelectionScrollTracking,
+    ) {
+        if (!isCardFocusMode || isSelectionScrollTracking) return@LaunchedEffect
+        if (searchResult.isEmpty()) {
+            latestOnFallbackContainerFocus.value()
+            return@LaunchedEffect
+        }
+        val activeId = selectedFocusPasteId ?: return@LaunchedEffect
+        if (visibleSearchItemIds.isNotEmpty() && activeId !in visibleSearchItemIds) {
+            // Wait one frame so a newly-selected off-screen card gives the target-tracking scroll
+            // coordinator a chance to claim tracking before falling back to container focus.
+            withFrameNanos { }
+            if (
+                !isSelectionScrollTracking &&
+                visibleSearchItemIds.isNotEmpty() &&
+                activeId !in visibleSearchItemIds
+            ) {
+                latestOnFallbackContainerFocus.value()
+            }
         }
     }
 
@@ -531,10 +962,17 @@ fun SidePasteboardContentView(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(top = appSizeValue.sideSearchPaddingSize),
+                    .padding(top = appSizeValue.sideSearchPaddingSize)
+                    .clipToBounds(),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (shouldShowPasteList(searchState, searchResult.size)) {
+                val suppressCardBorder =
+                    shouldSuppressCardSelectionBorder(
+                        isSlidingOverlayActive = isSlidingOverlayActive,
+                        selectedCount = selectedIndexes.size,
+                        reducedMotion = reducedMotion,
+                    )
                 LazyRow(
                     state = searchListState,
                     modifier =
@@ -542,9 +980,19 @@ fun SidePasteboardContentView(
                             .fillMaxSize()
                             .testTag(shelfRuntimeTag("result-rail", runtimeTarget))
                             .onPointerEvent(PointerEventType.Scroll) { event ->
-                                event.changes.firstOrNull()?.scrollDelta?.y?.let { wheelDelta ->
-                                    scrollDeltaAccumulator.add(wheelDelta * 50f)
-                                    scrollDeltas.tryEmit(Unit)
+                                val change = event.changes.firstOrNull()
+                                if (change != null) {
+                                    val deltaPx =
+                                        resolveShelfWheelScrollDeltaPx(
+                                            scrollDeltaX = change.scrollDelta.x,
+                                            scrollDeltaY = change.scrollDelta.y,
+                                            alreadyConsumed = change.isConsumed,
+                                        )
+                                    if (deltaPx != 0f) {
+                                        change.consume()
+                                        scrollDeltaAccumulator.add(deltaPx)
+                                        scrollDeltas.tryEmit(Unit)
+                                    }
                                 }
                             },
                     contentPadding = PaddingValues(horizontal = 20.dp),
@@ -569,6 +1017,7 @@ fun SidePasteboardContentView(
                             requestFocus =
                                 isCardFocusMode && currentIndex == activeSelectedIndex(selectedIndexes),
                             focusRequestEpoch = cardFocusRequestEpoch,
+                            suppressSelectionBorder = suppressCardBorder,
                             onFocused = {
                                 pasteSelectionViewModel.setFocusedElement(FocusedElement.PASTE_LIST)
                                 if (currentIndex !in selectedIndexes) {
@@ -630,6 +1079,23 @@ fun SidePasteboardContentView(
                             }
                         }
                     }
+                }
+
+                if (isSlidingOverlayActive) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .graphicsLayer {
+                                    translationX = overlayX.value
+                                }.width(with(density) { overlayWidth.value.toDp() })
+                                .height(appSizeValue.sidePasteSize.height)
+                                .border(
+                                    width = SearchShelfStrokes.cardSelected,
+                                    color = AppUIColors.searchFocusRing,
+                                    shape = SearchShelfShapes.card,
+                                ).testTag(shelfRuntimeTag("selection-overlay", runtimeTarget)),
+                    )
                 }
             }
 
