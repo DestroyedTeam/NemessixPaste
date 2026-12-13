@@ -15,6 +15,7 @@ import com.destroyedteam.nemessixpaste.platform.linux.api.X11Api.Companion.bring
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandKeyboardPaste
 import com.destroyedteam.nemessixpaste.platform.linux.portal.WaylandSession
 import com.destroyedteam.nemessixpaste.utils.mainDispatcher
+import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import com.sun.jna.platform.unix.X11.Window
 import io.ktor.util.collections.ConcurrentSet
@@ -52,28 +53,47 @@ class LinuxAppWindowManager(
     private var _cachedBubbleWindow: Window? = null
 
     val mainWindow: Window?
-        get() {
-            if (_cachedMainWindow == null) {
-                _cachedMainWindow = X11Api.getWindow(mainWindowTitle)
-            }
-            return _cachedMainWindow
-        }
+        get() = resolveCachedX11Window(mainComposeWindow, mainWindowTitle, _cachedMainWindow) { _cachedMainWindow = it }
 
     val searchWindow: Window?
-        get() {
-            if (_cachedSearchWindow == null) {
-                _cachedSearchWindow = X11Api.getWindow(searchWindowTitle)
+        get() =
+            resolveCachedX11Window(searchComposeWindow, searchWindowTitle, _cachedSearchWindow) {
+                _cachedSearchWindow = it
             }
-            return _cachedSearchWindow
-        }
 
     val bubbleWindow: Window?
-        get() {
-            if (_cachedBubbleWindow == null) {
-                _cachedBubbleWindow = X11Api.getWindow(bubbleWindowTitle)
+        get() =
+            resolveCachedX11Window(bubbleComposeWindow, bubbleWindowTitle, _cachedBubbleWindow) {
+                _cachedBubbleWindow = it
             }
-            return _cachedBubbleWindow
+
+    private fun resolveCachedX11Window(
+        composeWindow: ComposeWindow?,
+        windowTitle: String,
+        cachedWindow: Window?,
+        forceRefresh: Boolean = false,
+        updateCache: (Window?) -> Unit,
+    ): Window? {
+        val resolved =
+            resolveLinuxX11Window(
+                isPeerDisplayable = composeWindow?.isDisplayable == true,
+                cachedWindow = cachedWindow,
+                forceRefresh = forceRefresh,
+                resolveLivePeerWindow = {
+                    composeWindow?.let { awtWindow ->
+                        runCatching { Native.getWindowID(awtWindow) }
+                            .getOrNull()
+                            ?.takeIf { it > 0L }
+                            ?.let(::Window)
+                    }
+                },
+                findWindowByTitle = { X11Api.getWindow(windowTitle) },
+            )
+        if (resolved?.toLong() != cachedWindow?.toLong()) {
+            updateCache(resolved)
         }
+        return resolved
+    }
 
     override fun getCurrentActiveAppName(): String? =
         activeAppResolver.getActiveApp()?.let { activeApp ->
@@ -189,6 +209,7 @@ class LinuxAppWindowManager(
             val presentation = getCurrentSearchWindowInfo()
             if (!presentation.show || windowTrigger == WindowTrigger.PREVIEW) return@withContext false
             val startedAt = System.nanoTime()
+            var activationAttempt = 0
             val confirmed =
                 awaitLinuxWindowFocus(
                     isCurrent = {
@@ -202,6 +223,7 @@ class LinuxAppWindowManager(
                     },
                     isFocused = { it.isFocused },
                     requestFocus = { window ->
+                        activationAttempt++
                         enforceWindowBoundsInUsableArea(
                             window = window,
                             target =
@@ -224,18 +246,28 @@ class LinuxAppWindowManager(
                                 WaylandSession.enabled,
                                 lazyShortcutKeysAction.value.event?.`when`,
                             )
+                        val resolvedX11Window =
+                            resolveCachedX11Window(
+                                composeWindow = window,
+                                windowTitle = searchWindowTitle,
+                                cachedWindow = _cachedSearchWindow,
+                                forceRefresh = activationAttempt > 1,
+                            ) { _cachedSearchWindow = it }
                         X11Api.bringToFront(
-                            searchWindow,
+                            resolvedX11Window,
                             source = NativeLong(if (windowTrigger == WindowTrigger.SHORTCUT) 2L else 1L),
                             xServerTime = timestamp?.let { NativeLong(it) },
                         )
-                        // The XWayland peer and AWT focus owner must agree before
+                        // The XWayland/X11 peer and AWT focus owner must agree before
                         // Compose can accept the recall-list FocusRequester.
+                        window.toFront()
                         window.requestFocus()
+                        window.requestFocusInWindow()
                     },
                 )
             logger.info {
-                "Linux recall focus confirmed=$confirmed presentation=${presentation.presentationId} " +
+                "Linux recall focus confirmed=$confirmed attempts=$activationAttempt " +
+                    "presentation=${presentation.presentationId} " +
                     "wayland=${WaylandSession.enabled} elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}"
             }
             confirmed

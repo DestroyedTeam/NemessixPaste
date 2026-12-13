@@ -1,11 +1,13 @@
 package com.destroyedteam.nemessixpaste.app
 
+import com.destroyedteam.nemessixpaste.platform.linux.api.sanitizeX11ServerTime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -67,7 +69,7 @@ class LinuxWindowFocusTest {
         }
 
     @Test
-    fun `declined activation is not success and is not repeatedly raised`() =
+    fun `declined activation retries up to bounded maxAttempts and stops raising`() =
         runTest {
             val window = Any()
             var requests = 0
@@ -79,8 +81,31 @@ class LinuxWindowFocusTest {
                     requestFocus = { requests++ },
                 ),
             )
-            assertEquals(1, requests)
+            assertEquals(DEFAULT_LINUX_FOCUS_MAX_ATTEMPTS, requests)
             assertEquals(1000L, testScheduler.currentTime)
+        }
+
+    @Test
+    fun `transient WM delay or key-release race recovers on a later bounded retry`() =
+        runTest {
+            val window = Any()
+            var requests = 0
+            var focused = false
+            val result =
+                async {
+                    awaitLinuxWindowFocus(
+                        isCurrent = { true },
+                        acquireReadyWindow = { window },
+                        isFocused = { focused },
+                        requestFocus = {
+                            requests++
+                            if (requests == 3) focused = true
+                        },
+                    )
+                }
+            assertTrue(result.await())
+            assertEquals(3, requests)
+            assertEquals(200L, testScheduler.currentTime)
         }
 
     @Test
@@ -163,9 +188,68 @@ class LinuxWindowFocusTest {
         }
 
     @Test
-    fun `XWayland activation never uses the portal clock as an X server time`() {
-        assertEquals(null, linuxActivationTimestamp(WindowTrigger.SHORTCUT, true, 12345))
-        assertEquals(null, linuxActivationTimestamp(WindowTrigger.MENU, false, 12345))
-        assertEquals(12345L, linuxActivationTimestamp(WindowTrigger.SHORTCUT, false, 12345))
+    fun `activation timestamp never forwards JVM epoch milliseconds or portal clock to X11`() {
+        val epochMs = System.currentTimeMillis()
+        assertNull(linuxActivationTimestamp(WindowTrigger.SHORTCUT, true, epochMs))
+        assertNull(linuxActivationTimestamp(WindowTrigger.MENU, false, epochMs))
+        assertNull(linuxActivationTimestamp(WindowTrigger.SHORTCUT, false, epochMs))
+        assertNull(linuxActivationTimestamp(WindowTrigger.SHORTCUT, false, 12345L))
+
+        assertEquals(0L, sanitizeX11ServerTime(null))
+        assertEquals(0L, sanitizeX11ServerTime(0L))
+        assertEquals(0L, sanitizeX11ServerTime(-42L))
+        assertEquals(0L, sanitizeX11ServerTime(epochMs))
+        assertEquals(0L, sanitizeX11ServerTime(0x1_0000_0000L))
+        assertEquals(12345L, sanitizeX11ServerTime(12345L))
+        assertEquals(0xFFFF_FFFFL, sanitizeX11ServerTime(0xFFFF_FFFFL))
+    }
+
+    @Test
+    fun `resolveLinuxX11Window prefers live peer XID and refreshes stale cache on retry`() {
+        var titleLookups = 0
+        // Live displayable peer XID supersedes a stale cached handle without title lookup.
+        val liveResolved =
+            resolveLinuxX11Window(
+                isPeerDisplayable = true,
+                cachedWindow = 0x100L,
+                forceRefresh = false,
+                resolveLivePeerWindow = { 0x200L },
+                findWindowByTitle = {
+                    titleLookups++
+                    0x300L
+                },
+            )
+        assertEquals(0x200L, liveResolved)
+        assertEquals(0, titleLookups)
+
+        // When live peer XID is unavailable, reuse cached window on initial attempt...
+        val cachedFallback =
+            resolveLinuxX11Window(
+                isPeerDisplayable = true,
+                cachedWindow = 0x100L,
+                forceRefresh = false,
+                resolveLivePeerWindow = { null },
+                findWindowByTitle = {
+                    titleLookups++
+                    0x300L
+                },
+            )
+        assertEquals(0x100L, cachedFallback)
+        assertEquals(0, titleLookups)
+
+        // ...but forceRefresh bypasses the stale cache and re-queries by title.
+        val refreshed =
+            resolveLinuxX11Window(
+                isPeerDisplayable = false,
+                cachedWindow = 0x100L,
+                forceRefresh = true,
+                resolveLivePeerWindow = { error("Non-displayable peer must not be queried") },
+                findWindowByTitle = {
+                    titleLookups++
+                    0x300L
+                },
+            )
+        assertEquals(0x300L, refreshed)
+        assertEquals(1, titleLookups)
     }
 }
