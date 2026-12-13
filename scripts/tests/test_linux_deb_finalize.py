@@ -45,6 +45,7 @@ class LinuxDebFinalizeTest(unittest.TestCase):
         self.assertIn("libxkbcommon-x11-0", patched)
         self.assertIn("libxi6", patched)
         self.assertIn("libgl1", patched)
+        self.assertIn("libegl1", patched)
         # Already satisfied in existing Depends — must not be duplicated.
         self.assertEqual(1, patched.count("libxtst6"))
         self.assertEqual(1, patched.count("libgtk-3-0t64"))

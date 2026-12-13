@@ -200,7 +200,7 @@ jobs:
           # fonts-noto-cjk: same parity argument as ci.yml — the render tests lay
           # out real zh/zh_hant copy, and a bare image has no CJK face, so the
           # 200%-scaled labels cannot wrap and fail on font coverage, not layout.
-          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth fonts-noto-cjk
+          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 libegl1 libfontconfig1 xvfb xauth fonts-noto-cjk
       - name: Set up Rust toolchain for nemessix-core
         uses: dtolnay/rust-toolchain@stable
 
@@ -361,7 +361,7 @@ jobs:
       - name: Linux runtime and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 xvfb xauth fonts-noto-cjk
+          sudo apt-get install -y fakeroot libsqlite3-dev libgtk-3-0t64 libayatana-appindicator3-1 libxkbcommon-x11-0 libxtst6 libxi6 libgl1 libegl1 libfontconfig1 xvfb xauth fonts-noto-cjk
       - name: Set up Rust toolchain for nemessix-core
         uses: dtolnay/rust-toolchain@stable
       - name: Cache Rust nemessix-core build artifacts

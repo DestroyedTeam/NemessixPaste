@@ -43,6 +43,7 @@ RUNTIME_DEPENDS = (
     "libxtst6",
     "libxi6",
     "libgl1",
+    "libegl1",
 )
 
 CLI_REL_PATH = Path("opt/nemessixpaste/lib/app/resources/bin/nemessixpaste-cli")
