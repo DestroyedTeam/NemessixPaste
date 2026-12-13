@@ -121,6 +121,7 @@ class SyncV4PastePipeline(
     private val dateUtils = getDateUtils()
     private val fileUtils = getFileUtils()
     private val jsonUtils = getJsonUtils()
+    private val localOutboundEventMutex = Mutex()
     private val pendingFileEventMetaMutex = Mutex()
     private val pendingFileEventMeta = LinkedHashMap<Long, PendingFileEventMeta>()
     private val pendingLazyRelaysMutex = Mutex()
@@ -204,44 +205,67 @@ class SyncV4PastePipeline(
         }
 
         val now = nowMs()
-        val originSeq = syncGroupDao.allocateNextOriginSeq(group.groupId, group.localDeviceId, now)
-        val eventId = UuidV7.generate(now)
-        val gskB64 = syncGroupService.getCurrentActiveGskB64()
-        val sealed =
-            sealPasteEnvelope(
-                groupId = group.groupId,
-                keyEpoch = group.activeKeyEpoch,
-                keyEventId = group.activeKeyEventId,
-                gskB64 = gskB64,
-                eventId = eventId,
-                originDeviceId = group.localDeviceId,
-                originSeq = originSeq,
-                originTimestampMs = now,
-                hopPath = listOf(group.localDeviceId),
-                pasteData = pasteData,
-            )
-        val envelope = sealed.envelope
-
-        val manifestJson =
-            if (pasteData.isFileType()) {
-                buildFileManifestJson(pasteData.id, pasteData.size, sealed.fileEntries)
-            } else {
-                null
+        val localPasteId = pasteData.id.takeIf { it > 0L }
+        val envelope =
+            localOutboundEventMutex.withLock {
+                val existingRecord =
+                    localPasteId
+                        ?.let {
+                            syncGroupDao.getLocalOriginPasteEventByPasteDataId(
+                                groupId = group.groupId,
+                                originDeviceId = group.localDeviceId,
+                                pasteDataId = it,
+                            )
+                        }?.takeIf {
+                            it.groupId == group.groupId &&
+                                it.originDeviceId == group.localDeviceId &&
+                                it.originSeq > 0L &&
+                                it.eventId.isNotBlank()
+                        }
+                val originSeq =
+                    existingRecord?.originSeq
+                        ?: syncGroupDao.allocateNextOriginSeq(group.groupId, group.localDeviceId, now)
+                val eventId = existingRecord?.eventId ?: UuidV7.generate(now)
+                val originTimestampMs = existingRecord?.createdAt?.takeIf { it > 0L } ?: now
+                val gskB64 = syncGroupService.getCurrentActiveGskB64()
+                val sealed =
+                    sealPasteEnvelope(
+                        groupId = group.groupId,
+                        keyEpoch = group.activeKeyEpoch,
+                        keyEventId = group.activeKeyEventId,
+                        gskB64 = gskB64,
+                        eventId = eventId,
+                        originDeviceId = group.localDeviceId,
+                        originSeq = originSeq,
+                        originTimestampMs = originTimestampMs,
+                        hopPath = listOf(group.localDeviceId),
+                        pasteData = pasteData,
+                        canonicalImageSha256Override = existingRecord?.canonicalImageSha256,
+                    )
+                if (existingRecord == null) {
+                    val manifestJson =
+                        if (pasteData.isFileType()) {
+                            buildFileManifestJson(pasteData.id, pasteData.size, sealed.fileEntries)
+                        } else {
+                            null
+                        }
+                    syncGroupDao.upsertPasteEventIndex(
+                        PasteEventIndexRecord(
+                            groupId = group.groupId,
+                            originDeviceId = group.localDeviceId,
+                            eventId = eventId,
+                            originSeq = originSeq,
+                            contentSha256 = sealed.chunkSha256,
+                            canonicalImageSha256 = sealed.canonicalImageSha256,
+                            pasteDataId = localPasteId,
+                            transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
+                            manifestJson = manifestJson,
+                            createdAt = originTimestampMs,
+                        ),
+                    )
+                }
+                sealed.envelope
             }
-        syncGroupDao.upsertPasteEventIndex(
-            PasteEventIndexRecord(
-                groupId = group.groupId,
-                originDeviceId = group.localDeviceId,
-                eventId = eventId,
-                originSeq = originSeq,
-                contentSha256 = sealed.chunkSha256,
-                canonicalImageSha256 = sealed.canonicalImageSha256,
-                pasteDataId = pasteData.id.takeIf { it > 0L },
-                transferState = PasteEventIndexRecord.TRANSFER_STATE_COMPLETE,
-                manifestJson = manifestJson,
-                createdAt = now,
-            ),
-        )
 
         return coroutineScope {
             eligibleMembers
@@ -377,6 +401,7 @@ class SyncV4PastePipeline(
 
         val peerWatermarks = request.watermarks.associateBy { it.originDeviceId }
         val result = mutableListOf<SyncEventEnvelope>()
+        val emittedPasteDataIds = HashSet<Long>()
         var hasMore = false
 
         for (originId in originsToServe) {
@@ -408,6 +433,7 @@ class SyncV4PastePipeline(
                 if (record.createdAt < memberJoinedAtMs) continue
                 if (isSeqSeenInWatermark(record.originSeq, wm, bitmap)) continue
                 val pasteDataId = record.pasteDataId ?: continue
+                if (pasteDataId in emittedPasteDataIds) continue
                 val pasteData = pasteDao.getNoDeletePasteData(pasteDataId) ?: continue
                 if (pasteData.pasteState != PasteState.LOADED) continue
                 if (result.size >= maxEvents) {
@@ -440,6 +466,7 @@ class SyncV4PastePipeline(
                             "Failed re-sealing catch-up event=${record.eventId} origin=$originId for $peerDeviceId"
                         }
                     }.getOrNull() ?: continue
+                emittedPasteDataIds.add(pasteDataId)
                 result.add(sealed.envelope)
             }
             if (hasMore) break

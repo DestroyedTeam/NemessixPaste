@@ -492,6 +492,14 @@ WHERE pasteDataId = :pasteDataId
 ORDER BY createdAt DESC
 LIMIT 1;
 
+getLocalOriginPasteEventByPasteDataId:
+SELECT * FROM PasteEventIndexEntity
+WHERE groupId = :groupId
+  AND originDeviceId = :originDeviceId
+  AND pasteDataId = :pasteDataId
+ORDER BY originSeq ASC
+LIMIT 1;
+
 getPasteEventByOriginSeq:
 SELECT * FROM PasteEventIndexEntity
 WHERE groupId = :groupId
@@ -515,6 +523,13 @@ WHERE pe.groupId = :groupId
   AND pe.createdAt >= :minCreatedAt
   AND pe.pasteDataId IS NOT NULL
   AND pd.pasteState = 1
+  AND pe.originSeq = (
+      SELECT MIN(pe2.originSeq)
+      FROM PasteEventIndexEntity pe2
+      WHERE pe2.groupId = pe.groupId
+        AND pe2.originDeviceId = pe.originDeviceId
+        AND pe2.pasteDataId = pe.pasteDataId
+  )
 ORDER BY pe.originSeq ASC
 LIMIT :limit;
 
