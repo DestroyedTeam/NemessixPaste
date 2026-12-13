@@ -124,6 +124,7 @@ class PullFileTaskExecutor(
                     pasteDao.updateFilePath(updatedPasteData)
                 }
                 pasteboardService.tryWriteRemotePasteboardWithFile(pasteData.id)
+                syncV4PastePipeline?.onLocalFilePasteLoaded(pasteData.id)
                 soundService.successSound()
                 SuccessPasteTaskResult()
             }

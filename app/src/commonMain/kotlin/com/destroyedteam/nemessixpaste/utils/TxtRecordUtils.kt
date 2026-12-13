@@ -33,7 +33,8 @@ object TxtRecordUtils {
         // Combine the split data into a complete base64 encoded string
         val base64Encoded =
             txtRecordDict.entries
-                .sortedBy { it.key.toIntOrNull() ?: 0 }
+                .mapNotNull { entry -> entry.key.toIntOrNull()?.let { idx -> idx to entry.value } }
+                .sortedBy { (idx, _) -> idx }
                 .joinToString(separator = "") { (_, value) ->
                     value.decodeToString()
                 }

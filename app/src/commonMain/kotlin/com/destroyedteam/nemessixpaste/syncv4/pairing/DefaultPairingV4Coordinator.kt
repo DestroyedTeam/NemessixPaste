@@ -24,6 +24,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,12 +34,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -59,6 +62,7 @@ data class PairingV4ErrorBody(
     val retryAfterMs: Long? = null,
     val helloCookie: String? = null,
     val remainingPinAttempts: Int? = null,
+    val revocationSignatureB64: String? = null,
 )
 
 @Serializable
@@ -764,6 +768,25 @@ class DefaultPairingV4Coordinator(
         }
         @Suppress("UNCHECKED_CAST")
             val (attempt, winSnapshot) = claimOutcome as Pair<AcceptorAttempt, ActiveWindowSecrets>
+        val isToken = attempt.authMethod == "TOKEN"
+        val isTokenConfirmMode = isToken && winSnapshot.joinMode == "ONE_TIME_TOKEN_CONFIRM"
+        val claimantId = request.attemptId
+        var reservedApproval = false
+        var ownedPrompt: CompletableDeferred<ApprovalResolution>? = null
+
+        fun tokenOp(
+            op: String,
+            timestamp: Long = nowMs(),
+        ): JsonObject =
+            crypto
+                .tokenMachineOp(
+                    buildJsonObject {
+                        put("handle", winSnapshot.tokenMachineHandle)
+                        put("op", op)
+                        put("nowMs", timestamp)
+                        if (isTokenConfirmMode) put("claimantId", claimantId)
+                    }.toString(),
+                ).getOrThrow()
 
         var keepAttemptForAck = false
         try {
@@ -814,13 +837,13 @@ class DefaultPairingV4Coordinator(
                 _state.update {
                     it.copy(
                         remainingPinAttempts = outcome.remainingPinAttempts,
-                        lastErrorCode = "PAIRING_VERIFY_FAILED",
+                        lastErrorCode = CODE_VERIFY_FAILED,
                         lastErrorMessage = "Pairing code verification failed",
                     )
                 }
                 return errorResponse(
                     401,
-                    "PAIRING_VERIFY_FAILED",
+                    CODE_VERIFY_FAILED,
                     "SPAKE2 confirmation or JoinIntent verification failed",
                     retryAfterMs = outcome.sourceRetryAfterMs,
                     remainingPinAttempts = outcome.remainingPinAttempts,
@@ -828,11 +851,24 @@ class DefaultPairingV4Coordinator(
             }
 
             rateLimiter.recordVerifySuccess(sourceIp, request.bDeviceId)
+            val verifyObj = verifyResult.getOrThrow()
+            val spakeTranscriptHashB64 = verifyObj["spakeTranscriptHashB64"]!!.jsonPrimitive.content
+            if (syncGroupService.isDeviceRevoked(request.bDeviceId)) {
+                return errorResponse(
+                    409,
+                    CODE_DEVICE_REVOKED,
+                    "This device identity was previously revoked. Rotate identity and retry.",
+                    revocationSignatureB64 =
+                        crypto
+                            .ed25519Sign(
+                                identity.signSecretKeyB64,
+                                revocationMessageB64(spakeTranscriptHashB64, request.bDeviceId),
+                            ).getOrThrow(),
+                )
+            }
 
             // Extract decrypted deviceContext — compute machineHint immediately & NEVER log/persist raw osHardwareUuid!
-            val verifyObj = verifyResult.getOrThrow()
             val decryptedCtxB64 = verifyObj["deviceContextPlaintextB64"]!!.jsonPrimitive.content
-            val spakeTranscriptHashB64 = verifyObj["spakeTranscriptHashB64"]!!.jsonPrimitive.content
             val deviceCtx =
                 runCatching {
                     json.decodeFromString<PairingV4DeviceContext>(codecs.base64Decode(decryptedCtxB64).decodeToString())
@@ -936,54 +972,26 @@ class DefaultPairingV4Coordinator(
             // Enforce EphemeralTokenStateMachine & interactive confirmation when required.
             var effectiveReplaceDeviceId: String? =
                 if (matchedExisting != null && !matchedOnline) matchedExisting.deviceId else null
-            val needsInteractiveApproval =
-                (attempt.authMethod == "TOKEN" && winSnapshot.joinMode == "ONE_TIME_TOKEN_CONFIRM") ||
-                    matchedExisting != null
-
-            if (attempt.authMethod == "TOKEN" && !needsInteractiveApproval) {
-                val consumeResp =
-                    crypto
-                        .tokenMachineOp(
-                            buildJsonObject {
-                                put("handle", winSnapshot.tokenMachineHandle)
-                                put("op", "consumeUnattended")
-                                put("nowMs", nowMs())
-                            }.toString(),
-                        ).getOrThrow()
-                if (consumeResp["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                    val status = consumeResp["httpStatus"]?.jsonPrimitive?.intOrNull ?: 410
-                    val code = consumeResp["errorCode"]?.jsonPrimitive?.content ?: "PAIRING_INVITE_CONSUMED"
-                    return errorResponse(status, code, "Unattended invite token rejected ($code)")
-                }
-            } else if (needsInteractiveApproval) {
-                val isTokenConfirmMode =
-                    attempt.authMethod == "TOKEN" && winSnapshot.joinMode == "ONE_TIME_TOKEN_CONFIRM"
-                val isTokenUnattendedMode =
-                    attempt.authMethod == "TOKEN" && winSnapshot.joinMode == "ONE_TIME_TOKEN_UNATTENDED"
-                if (isTokenConfirmMode) {
-                    val beginResp =
-                        crypto
-                            .tokenMachineOp(
-                                buildJsonObject {
-                                    put("handle", winSnapshot.tokenMachineHandle)
-                                    put("op", "beginApproval")
-                                    put("nowMs", nowMs())
-                                    put("claimantId", request.bDeviceId)
-                                }.toString(),
-                            ).getOrThrow()
-                    if (beginResp["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                        val status = beginResp["httpStatus"]?.jsonPrimitive?.intOrNull ?: 429
-                        val code = beginResp["errorCode"]?.jsonPrimitive?.content ?: "PAIRING_APPROVAL_BUSY"
-                        return errorResponse(status, code, "Pairing approval unavailable ($code)")
-                    }
-                }
-
+            if (isTokenConfirmMode || matchedExisting != null) {
                 val approvalCreatedAt = nowMs()
                 val approvalDeferred = CompletableDeferred<ApprovalResolution>()
                 mutex.withLock {
+                    if (activeWindow !== winSnapshot || approvalCreatedAt > winSnapshot.expiresAtMs) {
+                        return errorResponse(410, "PAIRING_WINDOW_EXPIRED", "Pairing window expired")
+                    }
                     if (pendingApprovalDeferred != null) {
                         return errorResponse(429, "PAIRING_APPROVAL_BUSY", "Another approval prompt is active")
                     }
+                    if (isTokenConfirmMode) {
+                        val beginResp = tokenOp("beginApproval")
+                        if (beginResp["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                            val status = beginResp["httpStatus"]?.jsonPrimitive?.intOrNull ?: 429
+                            val code = beginResp["errorCode"]?.jsonPrimitive?.content ?: "PAIRING_APPROVAL_BUSY"
+                            return errorResponse(status, code, "Pairing approval unavailable ($code)")
+                        }
+                        reservedApproval = true
+                    }
+                    ownedPrompt = approvalDeferred
                     pendingApprovalDeferred = approvalDeferred
                     pendingApprovalSessionId = request.sessionIdB64
                     _state.update {
@@ -1015,57 +1023,17 @@ class DefaultPairingV4Coordinator(
                     withTimeoutOrNull(APPROVAL_TIMEOUT_MS.milliseconds) {
                         approvalDeferred.await()
                     }
-                mutex.withLock {
-                    if (pendingApprovalDeferred === approvalDeferred) {
-                        pendingApprovalDeferred = null
-                        pendingApprovalSessionId = null
-                    }
-                    _state.update { it.copy(pendingApproval = null) }
-                }
-
                 if (resolution == null || !resolution.approve) {
-                    val shouldRevokeToken =
-                        attempt.authMethod == "TOKEN" &&
-                            (resolution != null || !isTokenUnattendedMode)
-                    if (shouldRevokeToken) {
-                        crypto.tokenMachineOp(
-                            buildJsonObject {
-                                put("handle", winSnapshot.tokenMachineHandle)
-                                put("op", "rejectOrRevoke")
-                                put("nowMs", nowMs())
-                            }.toString(),
-                        )
+                    // An explicit rejection revokes the invite. A timeout only releases the reservation.
+                    if (resolution != null && isToken) {
+                        mutex.withLock {
+                            if (activeWindow === winSnapshot) tokenOp("rejectOrRevoke")
+                            reservedApproval = false
+                        }
                     }
                     val code = if (resolution == null) "PAIRING_APPROVAL_TIMEOUT" else "PAIRING_REJECTED"
                     val status = if (resolution == null) 408 else 403
                     return errorResponse(status, code, "Pairing request was not approved ($code)")
-                }
-
-                if (attempt.authMethod == "TOKEN") {
-                    val tokenConsumeOp =
-                        if (isTokenConfirmMode) {
-                            buildJsonObject {
-                                put("handle", winSnapshot.tokenMachineHandle)
-                                put("op", "approveAndConsume")
-                                put("nowMs", nowMs())
-                                put("claimantId", request.bDeviceId)
-                            }
-                        } else {
-                            buildJsonObject {
-                                put("handle", winSnapshot.tokenMachineHandle)
-                                put("op", "consumeUnattended")
-                                put("nowMs", nowMs())
-                            }
-                        }
-                    val approveResp =
-                        crypto
-                            .tokenMachineOp(tokenConsumeOp.toString())
-                            .getOrThrow()
-                    if (approveResp["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                        val status = approveResp["httpStatus"]?.jsonPrimitive?.intOrNull ?: 410
-                        val code = approveResp["errorCode"]?.jsonPrimitive?.content ?: "PAIRING_INVITE_CONSUMED"
-                        return errorResponse(status, code, "Token approval commit rejected ($code)")
-                    }
                 }
 
                 effectiveReplaceDeviceId =
@@ -1081,20 +1049,59 @@ class DefaultPairingV4Coordinator(
                     computedHint
                 }
 
+            // Serialize the final eligibility check, durable roster update and token delivery.
+            // No lock is held while waiting for a user to approve the prompt.
             val updatedGroup =
-                syncGroupService
-                    .addOrReplaceMember(
-                        joinIntentJson = request.joinIntent.toString(),
-                        computedMachineHint = effectiveMachineHint,
-                        replaceDeviceId = effectiveReplaceDeviceId,
-                    ).getOrElse { err ->
-                        logger.warn(err) { "Failed to add/replace member ${request.bDeviceId} during Pairing v4" }
-                        return errorResponse(
-                            400,
-                            "PAIRING_ROSTER_COMMIT_FAILED",
-                            err.message ?: "Roster commit failed",
-                        )
+                mutex.withLock {
+                    val commitAt = nowMs()
+                    if (activeWindow !== winSnapshot ||
+                        commitAt > winSnapshot.expiresAtMs ||
+                        acceptorAttempts[request.attemptId] !== attempt
+                    ) {
+                        return errorResponse(410, "PAIRING_WINDOW_EXPIRED", "Pairing window expired")
                     }
+                    if (isToken) {
+                        val token = tokenOp("stateAt", commitAt)
+                        val state = token["state"]?.jsonPrimitive?.content
+                        if (state == "CONSUMED") {
+                            return errorResponse(410, "PAIRING_INVITE_CONSUMED", "Invite token already consumed")
+                        }
+                        if (isTokenConfirmMode) {
+                            if (state != "PENDING_APPROVAL" ||
+                                token["claimantId"]?.jsonPrimitive?.content != claimantId
+                            ) {
+                                return errorResponse(408, "PAIRING_APPROVAL_TIMEOUT", "Pairing approval expired")
+                            }
+                        } else if (state != "ACTIVE") {
+                            return errorResponse(429, "PAIRING_APPROVAL_BUSY", "Invite is unavailable")
+                        }
+                    }
+                    val committed =
+                        withContext(NonCancellable) {
+                            syncGroupService.addOrReplaceMember(
+                                joinIntentJson = request.joinIntent.toString(),
+                                computedMachineHint = effectiveMachineHint,
+                                replaceDeviceId = effectiveReplaceDeviceId,
+                            )
+                        }.getOrElse { err ->
+                            logger.warn(err) { "Failed to add/replace member ${request.bDeviceId} during Pairing v4" }
+                            return errorResponse(
+                                400,
+                                "PAIRING_ROSTER_COMMIT_FAILED",
+                                err.message ?: "Roster commit failed",
+                            )
+                        }
+                    if (isToken) {
+                        // Use the validated instant so expiry during database I/O cannot split the commit.
+                        val consumed =
+                            tokenOp(if (isTokenConfirmMode) "approveAndConsume" else "consumeUnattended", commitAt)
+                        if (consumed["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                            return errorResponse(500, "PAIRING_TOKEN_ERROR", "Failed to finalize invite token")
+                        }
+                        reservedApproval = false
+                    }
+                    committed
+                }
 
             val allEvents = syncGroupService.getAllRosterEventsJson()
             val hintKeyB64 = syncGroupService.getGroupHintKeyB64()
@@ -1150,17 +1157,21 @@ class DefaultPairingV4Coordinator(
                 )
             return PairingV4ServerResponse(200, json.encodeToString(resp))
         } finally {
-            if (!keepAttemptForAck) {
-                val removed =
-                    mutex.withLock {
-                        if (acceptorAttempts[request.attemptId] === attempt) {
-                            acceptorAttempts.remove(request.attemptId)
-                        } else {
-                            null
-                        }
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (ownedPrompt != null && pendingApprovalDeferred === ownedPrompt) {
+                        pendingApprovalDeferred = null
+                        pendingApprovalSessionId = null
+                        _state.update { it.copy(pendingApproval = null) }
                     }
-                if (removed != null) {
-                    crypto.handleClose(removed.handle)
+                    if (reservedApproval && activeWindow === winSnapshot) {
+                        runCatching { tokenOp("cancelApproval") }
+                            .onFailure { logger.warn(it) { "Failed to release pending pairing approval" } }
+                    }
+                    if (!keepAttemptForAck && acceptorAttempts[request.attemptId] === attempt) {
+                        acceptorAttempts.remove(request.attemptId)
+                        crypto.handleClose(attempt.handle)
+                    }
                 }
             }
         }
@@ -1214,7 +1225,8 @@ class DefaultPairingV4Coordinator(
         val normalizedRole = if (requestedRole.trim().uppercase() == "MEMBER") "MEMBER" else "ADMIN"
         val trimmedInvite = inviteUri?.trim()?.takeIf { it.isNotEmpty() }
         val trimmedPin = pin?.trim()?.takeIf { it.isNotEmpty() }
-        val localIdentity = syncGroupService.getLocalIdentity()
+        var localIdentity = syncGroupService.getLocalIdentity()
+        var alreadyRotatedForRetry = false
 
         _state.update { it.copy(isSubmitting = true, lastErrorCode = null, lastErrorMessage = null) }
         try {
@@ -1277,7 +1289,7 @@ class DefaultPairingV4Coordinator(
             var lastErrorMessage = "Failed to reach pairing peer"
 
             for (ep in candidateEndpoints) {
-                val outcome =
+                suspend fun attemptJoin() =
                     runJoinAttemptAgainstEndpoint(
                         endpoint = ep,
                         localIdentity = localIdentity,
@@ -1288,6 +1300,25 @@ class DefaultPairingV4Coordinator(
                         expectedInviterSignPubB64 = decodedInviterSignPubB64,
                         requestedRole = normalizedRole,
                     )
+                var outcome = attemptJoin()
+                // Only /verify can report a revoked identity after the signed HelloAck check.
+                if (!alreadyRotatedForRetry &&
+                    outcome.errorCode == CODE_DEVICE_REVOKED &&
+                    outcome.peerDeviceId != null
+                ) {
+                    if (syncGroupService.getLocalIdentity().deviceId == localIdentity.deviceId) {
+                        syncGroupService.resetMembershipAndRotateIdentity("REJOIN_AFTER_REVOCATION").getOrElse { err ->
+                            return failJoinOutcome(
+                                "PAIRING_IDENTITY_ROTATION_FAILED",
+                                err.message ?: "Could not rotate revoked identity",
+                                localIdentity.deviceId,
+                            )
+                        }
+                    }
+                    alreadyRotatedForRetry = true
+                    localIdentity = syncGroupService.getLocalIdentity()
+                    outcome = attemptJoin()
+                }
                 if (outcome.paired) {
                     _state.update {
                         it.copy(
@@ -1540,6 +1571,17 @@ class DefaultPairingV4Coordinator(
                     message = "Pairing /hello did not succeed",
                 )
 
+            if (hello.aDeviceId != info.aDeviceId ||
+                hello.aSignPubB64 != info.aSignPubB64 ||
+                hello.aGroupId != info.aGroupId
+            ) {
+                return failJoinOutcome(
+                    "PAIRING_INVITE_IDENTITY_MISMATCH",
+                    "Pairing identity or group changed during handshake",
+                    localIdentity.deviceId,
+                )
+            }
+
             // Step 4: Build encrypted deviceContext & JoinIntent via SPAKE2 initiator verify
             val localGroup = runCatching { syncGroupService.getActiveGroup() }.getOrNull()
             val localMemberCount = runCatching { syncGroupService.getActiveMembers().size }.getOrDefault(1)
@@ -1613,7 +1655,37 @@ class DefaultPairingV4Coordinator(
             val verifyBody = verifyHttp.bodyAsText()
             if (!verifyHttp.status.isSuccess()) {
                 val errBody = runCatching { json.decodeFromString<PairingV4ErrorBody>(verifyBody) }.getOrNull()
-                if (verifyHttp.status.value == 409 || errBody?.errorCode == CODE_GROUP_MERGE_REQUIRED) {
+                if (errBody?.errorCode == CODE_DEVICE_REVOKED) {
+                    // Bind the 409 response to this handshake before rotating a persistent identity.
+                    val signature = errBody.revocationSignatureB64?.takeIf { it.isNotBlank() }
+                    val verified =
+                        signature != null &&
+                            crypto
+                                .ed25519Verify(
+                                    hello.aSignPubB64,
+                                    revocationMessageB64(initiatorTranscriptHashB64, localIdentity.deviceId),
+                                    signature,
+                                ).getOrDefault(false)
+                    if (!verified) {
+                        return failJoinOutcome(
+                            CODE_VERIFY_FAILED,
+                            "Invalid revocation notice",
+                            localIdentity.deviceId,
+                        )
+                    }
+                    // Revocation in another group must never replace an independent multi-device roster.
+                    if (localMemberCount > 1 && localGroup?.groupId != hello.aGroupId) {
+                        return failJoinOutcome(CODE_DEVICE_REVOKED, errBody.message, localIdentity.deviceId)
+                    }
+                    return PairingV4JoinOutcome(
+                        paired = false,
+                        localDeviceId = localIdentity.deviceId,
+                        peerDeviceId = hello.aDeviceId,
+                        errorCode = CODE_DEVICE_REVOKED,
+                        message = redactForLog(errBody.message),
+                    )
+                }
+                if (errBody?.errorCode == CODE_GROUP_MERGE_REQUIRED) {
                     return buildMergeRequiredOutcome(
                         localGroupId = localGroup?.groupId.orEmpty(),
                         localGroupName = localGroup?.groupName.orEmpty(),
@@ -1624,7 +1696,7 @@ class DefaultPairingV4Coordinator(
                 return PairingV4JoinOutcome(
                     paired = false,
                     localDeviceId = localIdentity.deviceId,
-                    errorCode = errBody?.errorCode ?: "PAIRING_VERIFY_FAILED",
+                    errorCode = errBody?.errorCode ?: CODE_VERIFY_FAILED,
                     message = redactForLog(errBody?.message ?: "Pairing /verify failed (${verifyHttp.status.value})"),
                 )
             }
@@ -1974,12 +2046,18 @@ class DefaultPairingV4Coordinator(
         )
     }
 
+    private fun revocationMessageB64(
+        transcriptHashB64: String,
+        deviceId: String,
+    ): String = codecs.base64Encode("np-v4-pairing-revoked:$transcriptHashB64:$deviceId".encodeToByteArray())
+
     private fun errorResponse(
         httpStatus: Int,
         errorCode: String,
         message: String,
         retryAfterMs: Long? = null,
         remainingPinAttempts: Int? = null,
+        revocationSignatureB64: String? = null,
     ): PairingV4ServerResponse =
         PairingV4ServerResponse(
             httpStatus = httpStatus,
@@ -1990,6 +2068,7 @@ class DefaultPairingV4Coordinator(
                         message = redactForLog(message),
                         retryAfterMs = retryAfterMs,
                         remainingPinAttempts = remainingPinAttempts,
+                        revocationSignatureB64 = revocationSignatureB64,
                     ),
                 ),
         )
@@ -2024,6 +2103,8 @@ class DefaultPairingV4Coordinator(
         private const val MERGE_SESSION_TTL_MS: Long = 300_000L
         private const val MAX_AUTHENTICATED_MERGE_SESSIONS: Int = 16
         const val CODE_COOKIE_REQUIRED: String = "PAIRING_COOKIE_REQUIRED"
+        const val CODE_VERIFY_FAILED: String = "PAIRING_VERIFY_FAILED"
+        const val CODE_DEVICE_REVOKED = "PAIRING_DEVICE_REVOKED"
         const val CODE_GROUP_MERGE_REQUIRED: String = "GROUP_MERGE_REQUIRED"
         const val CODE_MERGE_AWAITING_PEER_APPROVAL: String = "PAIRING_MERGE_AWAITING_PEER_APPROVAL"
         const val CODE_ATTEMPTS_EXHAUSTED: String = "PAIRING_ATTEMPTS_EXHAUSTED"
@@ -2034,7 +2115,7 @@ class DefaultPairingV4Coordinator(
 
         private val TERMINAL_JOIN_ERROR_CODES =
             setOf(
-                "PAIRING_VERIFY_FAILED",
+                CODE_VERIFY_FAILED,
                 "PAIRING_REJECTED",
                 "PAIRING_APPROVAL_TIMEOUT",
                 "PAIRING_APPROVAL_BUSY",
@@ -2043,6 +2124,7 @@ class DefaultPairingV4Coordinator(
                 "PAIRING_INVITE_SESSION_MISMATCH",
                 "PAIRING_INVITE_IDENTITY_MISMATCH",
                 CODE_GROUP_MERGE_REQUIRED,
+                CODE_DEVICE_REVOKED,
                 PairingV4RateLimiter.CODE_WINDOW_LOCKED,
                 PairingV4RateLimiter.CODE_PIN_ROTATED,
                 PairingV4RateLimiter.CODE_SOURCE_BACKOFF,

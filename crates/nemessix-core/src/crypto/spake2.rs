@@ -1537,32 +1537,36 @@ impl EphemeralTokenStateMachine {
         }
     }
 
-    /// Permanently consume the token (`Delivered`) once the inviter approves and `VerifyAck`
-    /// is issued for the matching `claimant_id`.
+    /// Release only the matching reservation after a failed roster commit.
+    /// This does not extend the original expiry or revive consumed tokens.
+    pub fn cancel_approval(&mut self, claimant_id: &str, now_ms: u64) -> Result<(), TokenError> {
+        self.check_approval(claimant_id, now_ms)?;
+        self.state = TokenState::Active;
+        Ok(())
+    }
+
+    /// Consume the matching reservation after the roster commit succeeds.
     pub fn approve_and_consume(
         &mut self,
         claimant_id: &str,
         now_ms: u64,
     ) -> Result<(), TokenError> {
+        self.check_approval(claimant_id, now_ms)?;
+        self.state = TokenState::Consumed {
+            reason: TokenConsumeReason::Delivered,
+        };
+        Ok(())
+    }
+
+    fn check_approval(&mut self, claimant_id: &str, now_ms: u64) -> Result<(), TokenError> {
         if self.mode != JoinMode::OneTimeTokenConfirm {
             return Err(TokenError::InvalidMode);
         }
         self.advance(now_ms);
         match &self.state {
             TokenState::Consumed { .. } => Err(TokenError::InviteConsumed),
-            TokenState::Active => Err(TokenError::ClaimantMismatch),
-            TokenState::PendingApproval {
-                claimant_id: current,
-                ..
-            } => {
-                if current != claimant_id {
-                    return Err(TokenError::ClaimantMismatch);
-                }
-                self.state = TokenState::Consumed {
-                    reason: TokenConsumeReason::Delivered,
-                };
-                Ok(())
-            }
+            TokenState::PendingApproval { claimant_id: current, .. } if current == claimant_id => Ok(()),
+            _ => Err(TokenError::ClaimantMismatch),
         }
     }
 

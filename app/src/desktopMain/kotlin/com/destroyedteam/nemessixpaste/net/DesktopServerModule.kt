@@ -16,6 +16,7 @@ import com.destroyedteam.nemessixpaste.net.routing.SyncRoutingApi
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
 import com.destroyedteam.nemessixpaste.paste.CacheManager
@@ -85,6 +86,7 @@ class DesktopServerModule(
     onPairingMergeExchange: (
         suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
     )? = null,
+    wsV4PendingPullRequests: WsV4PendingPullRequests? = null,
 ) : DefaultServerModule(
         appControl,
         appInfo,
@@ -125,6 +127,7 @@ class DesktopServerModule(
         syncV4PastePipeline,
         onLegacyUpgradeRequest,
         onPairingMergeExchange,
+        wsV4PendingPullRequests,
     ) {
 
     override fun installModules(): Application.() -> Unit =

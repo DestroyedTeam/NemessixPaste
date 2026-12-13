@@ -27,10 +27,23 @@ import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.util.collections.ConcurrentMap
 import io.ktor.websocket.*
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -38,6 +51,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -60,6 +74,12 @@ object WsV4FrameType {
     const val CHANNEL_PROMOTE_ACK: Byte = 0x14
     const val PASTE_ENVELOPE: Byte = 0x20
     const val PASTE_ACK: Byte = 0x21
+    const val PASTE_CATCHUP_REQ: Byte = 0x22
+    const val PASTE_CATCHUP_RESP: Byte = 0x23
+    const val FILE_CHUNK_REQ: Byte = 0x24
+    const val FILE_CHUNK_RESP: Byte = 0x25
+    const val ICON_REQ: Byte = 0x26
+    const val ICON_RESP: Byte = 0x27
     const val PING: Byte = 0x30
     const val PONG: Byte = 0x31
     const val ERROR: Byte = 0x7F
@@ -108,6 +128,361 @@ data class WsV4ErrorPayload(
     val message: String,
 )
 
+@Serializable
+data class WsV4OriginWatermarkEntry(
+    val originDeviceId: String,
+    val highSeq: Long,
+    val seenBitmapB64: String,
+)
+
+@Serializable
+data class WsV4PasteCatchupReqPayload(
+    val groupId: String,
+    val watermarks: List<WsV4OriginWatermarkEntry> = emptyList(),
+    val maxEvents: Int = 50,
+)
+
+@Serializable
+data class WsV4PasteCatchupRespPayload(
+    val groupId: String,
+    val envelope: SyncEventEnvelope,
+    val hasMore: Boolean = false,
+)
+
+data class WsV4CatchupPage(
+    val envelopes: List<SyncEventEnvelope>,
+    val hasMore: Boolean = false,
+)
+
+@Serializable
+data class WsV4FileChunkReqPayload(
+    val requestId: String,
+    val chunkIndex: Int,
+    val pullRequestJson: String,
+)
+
+@Serializable
+data class WsV4IconReqPayload(
+    val requestId: String,
+    val source: String,
+    val originDeviceId: String? = null,
+)
+
+const val WS_V4_BINARY_SLICE_BYTES: Int = 512 * 1024
+
+private const val WS_V4_PULL_STATUS_OK_MORE: Byte = 0
+private const val WS_V4_PULL_STATUS_OK_FINAL: Byte = 1
+private const val WS_V4_PULL_STATUS_NOT_FOUND: Byte = 2
+private const val WS_V4_PULL_STATUS_ERROR: Byte = 3
+private const val MAX_WS_V4_PULL_REQ_ID_BYTES: Int = 512
+
+typealias LiveWsV4Connection = WsV4ActiveConnections.LiveWsV4Connection
+
+/**
+ * Thread-safe and KMP-compatible correlator for sliced binary `FILE_CHUNK_RESP` and `ICON_RESP`
+ * frames over `/ws/sync/v4`.
+ */
+class WsV4PendingPullRequests {
+    private data class PendingEntry(
+        val requestId: String,
+        val peerDeviceId: String,
+        val connectionId: String = "",
+        val maxBytes: Int,
+        val deferred: CompletableDeferred<ByteArray?>,
+        val slices: List<ByteArray> = emptyList(),
+        val totalBytes: Int = 0,
+    )
+
+    private val pending = atomic<Map<String, PendingEntry>>(emptyMap())
+
+    fun register(
+        requestId: String,
+        peerDeviceId: String,
+        connectionId: String = "",
+        maxBytes: Int = 2 * 1024 * 1024,
+    ): CompletableDeferred<ByteArray?> {
+        val deferred = CompletableDeferred<ByteArray?>()
+        val entry =
+            PendingEntry(
+                requestId = requestId,
+                peerDeviceId = peerDeviceId,
+                connectionId = connectionId,
+                maxBytes = maxBytes,
+                deferred = deferred,
+            )
+        var displaced: PendingEntry?
+        while (true) {
+            val current = pending.value
+            displaced = current[requestId]
+            if (pending.compareAndSet(current, current + (requestId to entry))) {
+                break
+            }
+        }
+        displaced?.deferred?.cancel()
+        return deferred
+    }
+
+    fun onBinarySlice(rawPayload: ByteArray): Boolean = onBinarySlice(peerDeviceId = null, rawPayload = rawPayload)
+
+    fun onBinarySlice(
+        peerDeviceId: String?,
+        rawPayload: ByteArray,
+    ): Boolean {
+        if (rawPayload.size < 5) return false
+        val reqIdLen =
+            ((rawPayload[0].toInt() and 0xFF) shl 24) or
+                ((rawPayload[1].toInt() and 0xFF) shl 16) or
+                ((rawPayload[2].toInt() and 0xFF) shl 8) or
+                (rawPayload[3].toInt() and 0xFF)
+        if (reqIdLen <= 0 ||
+            reqIdLen > MAX_WS_V4_PULL_REQ_ID_BYTES ||
+            4 + reqIdLen + 1 > rawPayload.size
+        ) {
+            return false
+        }
+        val requestId =
+            runCatching { rawPayload.decodeToString(startIndex = 4, endIndex = 4 + reqIdLen) }
+                .getOrNull() ?: return false
+        val status = rawPayload[4 + reqIdLen]
+        if (status !in WS_V4_PULL_STATUS_OK_MORE..WS_V4_PULL_STATUS_ERROR) return false
+        val sliceOffset = 4 + reqIdLen + 1
+        val sliceLen = rawPayload.size - sliceOffset
+
+        when (status) {
+            WS_V4_PULL_STATUS_NOT_FOUND -> {
+                while (true) {
+                    val current = pending.value
+                    val entry = current[requestId] ?: return false
+                    if (peerDeviceId != null && entry.peerDeviceId != peerDeviceId) return false
+                    if (pending.compareAndSet(current, current - requestId)) {
+                        entry.deferred.complete(null)
+                        return true
+                    }
+                }
+            }
+
+            WS_V4_PULL_STATUS_ERROR -> {
+                while (true) {
+                    val current = pending.value
+                    val entry = current[requestId] ?: return false
+                    if (peerDeviceId != null && entry.peerDeviceId != peerDeviceId) return false
+                    if (pending.compareAndSet(current, current - requestId)) {
+                        entry.deferred.completeExceptionally(
+                            IllegalStateException("Remote WS pull error"),
+                        )
+                        return true
+                    }
+                }
+            }
+
+            WS_V4_PULL_STATUS_OK_MORE,
+            WS_V4_PULL_STATUS_OK_FINAL,
+            -> {
+                val sliceBytes =
+                    if (sliceLen == 0) {
+                        ByteArray(0)
+                    } else {
+                        rawPayload.copyOfRange(sliceOffset, rawPayload.size)
+                    }
+                while (true) {
+                    val current = pending.value
+                    val entry = current[requestId] ?: return false
+                    if (peerDeviceId != null && entry.peerDeviceId != peerDeviceId) return false
+                    if (sliceLen > entry.maxBytes - entry.totalBytes) {
+                        if (pending.compareAndSet(current, current - requestId)) {
+                            entry.deferred.completeExceptionally(
+                                IllegalStateException(
+                                    "WS pull response exceeded maxBytes (${entry.maxBytes})",
+                                ),
+                            )
+                            return true
+                        }
+                        continue
+                    }
+                    val nextTotal = entry.totalBytes + sliceLen
+                    if (status == WS_V4_PULL_STATUS_OK_MORE) {
+                        val nextSlices =
+                            if (sliceBytes.isEmpty()) entry.slices else entry.slices + sliceBytes
+                        val updated = entry.copy(slices = nextSlices, totalBytes = nextTotal)
+                        if (pending.compareAndSet(current, current + (requestId to updated))) {
+                            return true
+                        }
+                    } else {
+                        if (pending.compareAndSet(current, current - requestId)) {
+                            val combined = ByteArray(nextTotal)
+                            var offset = 0
+                            for (part in entry.slices) {
+                                part.copyInto(combined, destinationOffset = offset)
+                                offset += part.size
+                            }
+                            if (sliceBytes.isNotEmpty()) {
+                                sliceBytes.copyInto(combined, destinationOffset = offset)
+                            }
+                            entry.deferred.complete(combined)
+                            return true
+                        }
+                    }
+                }
+            }
+
+            else -> return false
+        }
+    }
+
+    fun failConnection(
+        peerDeviceId: String,
+        connectionId: String,
+        reason: String,
+        includeUnbound: Boolean = false,
+    ) {
+        if (connectionId.isBlank() && !includeUnbound) return
+        var removed: List<PendingEntry>
+        while (true) {
+            val current = pending.value
+            val matches: (PendingEntry) -> Boolean = { entry ->
+                entry.peerDeviceId == peerDeviceId &&
+                    (
+                        (connectionId.isNotBlank() && entry.connectionId == connectionId) ||
+                            (includeUnbound && entry.connectionId.isBlank())
+                    )
+            }
+            removed = current.values.filter(matches)
+            if (removed.isEmpty()) return
+            val remaining = current.filterValues { !matches(it) }
+            if (pending.compareAndSet(current, remaining)) {
+                break
+            }
+        }
+        val ex = IllegalStateException(reason)
+        removed.forEach { it.deferred.completeExceptionally(ex) }
+    }
+
+    fun failPeer(
+        peerDeviceId: String,
+        reason: String,
+    ) {
+        var removed: List<PendingEntry>
+        while (true) {
+            val current = pending.value
+            removed = current.values.filter { it.peerDeviceId == peerDeviceId }
+            if (removed.isEmpty()) return
+            val remaining = current.filterValues { it.peerDeviceId != peerDeviceId }
+            if (pending.compareAndSet(current, remaining)) {
+                break
+            }
+        }
+        val ex = IllegalStateException(reason)
+        removed.forEach { it.deferred.completeExceptionally(ex) }
+    }
+
+    fun cancel(requestId: String) {
+        while (true) {
+            val current = pending.value
+            val entry = current[requestId] ?: return
+            if (pending.compareAndSet(current, current - requestId)) {
+                entry.deferred.cancel()
+                return
+            }
+        }
+    }
+}
+
+suspend fun sendWsV4BinaryPullResponse(
+    crypto: SyncV4CryptoGateway,
+    sessionRegistry: L1SessionRegistry,
+    conn: LiveWsV4Connection,
+    sessionHandle: Long,
+    frameType: Byte,
+    requestId: String,
+    data: ByteArray?,
+    error: Boolean = false,
+): Result<Unit> =
+    runCatching {
+        val reqIdBytes = requestId.encodeToByteArray()
+        when {
+            error -> {
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = conn,
+                    sessionHandle = sessionHandle,
+                    frameType = frameType,
+                    plaintext = encodeWsV4BinaryPullSlice(reqIdBytes, WS_V4_PULL_STATUS_ERROR),
+                ).getOrThrow()
+            }
+            data == null -> {
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = conn,
+                    sessionHandle = sessionHandle,
+                    frameType = frameType,
+                    plaintext = encodeWsV4BinaryPullSlice(reqIdBytes, WS_V4_PULL_STATUS_NOT_FOUND),
+                ).getOrThrow()
+            }
+            data.isEmpty() -> {
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = conn,
+                    sessionHandle = sessionHandle,
+                    frameType = frameType,
+                    plaintext = encodeWsV4BinaryPullSlice(reqIdBytes, WS_V4_PULL_STATUS_OK_FINAL),
+                ).getOrThrow()
+            }
+            else -> {
+                var offset = 0
+                while (offset < data.size) {
+                    val end = minOf(offset + WS_V4_BINARY_SLICE_BYTES, data.size)
+                    val status =
+                        if (end < data.size) {
+                            WS_V4_PULL_STATUS_OK_MORE
+                        } else {
+                            WS_V4_PULL_STATUS_OK_FINAL
+                        }
+                    sendEncryptedWsV4Frame(
+                        crypto = crypto,
+                        sessionRegistry = sessionRegistry,
+                        conn = conn,
+                        sessionHandle = sessionHandle,
+                        frameType = frameType,
+                        plaintext =
+                            encodeWsV4BinaryPullSlice(
+                                reqIdBytes = reqIdBytes,
+                                status = status,
+                                data = data,
+                                offset = offset,
+                                length = end - offset,
+                            ),
+                    ).getOrThrow()
+                    offset = end
+                }
+            }
+        }
+    }
+
+private fun encodeWsV4BinaryPullSlice(
+    reqIdBytes: ByteArray,
+    status: Byte,
+    data: ByteArray = ByteArray(0),
+    offset: Int = 0,
+    length: Int = data.size,
+): ByteArray {
+    val reqLen = reqIdBytes.size
+    val headerLen = 4 + reqLen + 1
+    val out = ByteArray(headerLen + length)
+    out[0] = ((reqLen ushr 24) and 0xFF).toByte()
+    out[1] = ((reqLen ushr 16) and 0xFF).toByte()
+    out[2] = ((reqLen ushr 8) and 0xFF).toByte()
+    out[3] = (reqLen and 0xFF).toByte()
+    reqIdBytes.copyInto(out, destinationOffset = 4)
+    out[4 + reqLen] = status
+    if (length > 0) {
+        data.copyInto(out, destinationOffset = headerLen, startIndex = offset, endIndex = offset + length)
+    }
+    return out
+}
+
 /**
  * Tracks live `/ws/sync/v4` sessions per `peerDeviceId` so peer revocation or drained-slot
  * teardown immediately closes live WebSocket connections alongside native L1 handles.
@@ -143,7 +518,8 @@ class WsV4ActiveConnections {
 
     suspend fun closePeerConnections(
         peerDeviceId: String,
-        reason: String = "Peer revoked or session evicted",
+        reason: String = "L1 session closed",
+        code: CloseReason.Codes = CloseReason.Codes.NORMAL,
     ) {
         val conns =
             mutex.withLock {
@@ -151,9 +527,20 @@ class WsV4ActiveConnections {
             }
         conns.forEach { conn ->
             runCatching {
-                conn.wsSession.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason))
+                conn.wsSession.close(CloseReason(code, reason))
             }
         }
+    }
+
+    suspend fun closePeerConnectionsForRevocation(
+        peerDeviceId: String,
+        reason: String = "Peer revoked",
+    ) {
+        closePeerConnections(
+            peerDeviceId = peerDeviceId,
+            reason = reason,
+            code = CloseReason.Codes.VIOLATED_POLICY,
+        )
     }
 
     suspend fun getPrimaryConnection(peerDeviceId: String): LiveWsV4Connection? =
@@ -229,11 +616,30 @@ fun Routing.wsV4Routing(
     onReceivePasteEnvelope: suspend (peerDeviceId: String, envelope: SyncEventEnvelope) -> SyncV4PasteReceiveOutcome =
         { _, _ -> SyncV4PasteReceiveOutcome() },
     nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    pendingPullRequests: WsV4PendingPullRequests? = null,
+    onBuildCatchupRequest: (suspend () -> WsV4PasteCatchupReqPayload?)? = null,
+    onBuildCatchupEnvelopes: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> List<SyncEventEnvelope>
+    )? = null,
+    onBuildCatchupPage: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+    )? = null,
+    onEnvelopeAcceptedForRelay: (
+        suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
+    )? = null,
+    onPullFile: (suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray?)? = null,
+    onPullIcon: (suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray?)? = null,
 ) {
     val json =
         Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
+        }
+    val effectiveBuildCatchupPage: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+    )? =
+        onBuildCatchupPage ?: onBuildCatchupEnvelopes?.let { legacy ->
+            { peerId, req -> WsV4CatchupPage(envelopes = legacy(peerId, req), hasMore = false) }
         }
 
     webSocket("/ws/sync/v4") {
@@ -321,6 +727,8 @@ fun Routing.wsV4Routing(
                     frameCount = 0L,
                     peerActiveKeyEpoch = data["peerActiveKeyEpoch"]!!.jsonPrimitive.long,
                     peerHeadHashes = data["peerHeadHashes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                    isWebSocketSession = true,
+                    httpReusable = true,
                 )
             } finally {
                 if (!handleConsumed) {
@@ -343,6 +751,29 @@ fun Routing.wsV4Routing(
         logger.info {
             "WS v4 Noise_XX connected: peer=${sessionEntry.peerDeviceId} " +
                 "gen=${sessionEntry.channelGeneration} ip=$remoteIp"
+        }
+
+        val sessionWorkJob = SupervisorJob(currentCoroutineContext()[Job])
+        val sessionWorkScope = CoroutineScope(currentCoroutineContext() + sessionWorkJob)
+        val sessionWorkSemaphore = Semaphore(WS_V4_MAX_CONCURRENT_ASYNC_TASKS)
+
+        fun launchSessionTask(
+            name: String,
+            block: suspend () -> Unit,
+        ) {
+            sessionWorkScope.launch {
+                sessionWorkSemaphore.withPermit {
+                    try {
+                        block()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        logger.warn(err) {
+                            "WS v4 async task '$name' failed for ${sessionEntry.peerDeviceId}"
+                        }
+                    }
+                }
+            }
         }
 
         try {
@@ -370,22 +801,6 @@ fun Routing.wsV4Routing(
                             ),
                         ).encodeToByteArray(),
             )
-            val localEps = runCatching { localEndpointsProvider() }.getOrDefault(emptyList())
-            sendEncryptedWsV4Frame(
-                crypto = crypto,
-                sessionRegistry = sessionRegistry,
-                conn = liveConn,
-                sessionHandle = sessionEntry.handle,
-                frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
-                plaintext =
-                    json
-                        .encodeToString(
-                            WsV4EndpointAnnouncePayload(
-                                deviceId = identity.deviceId,
-                                endpoints = localEps,
-                            ),
-                        ).encodeToByteArray(),
-            )
             if (sessionEntry.peerHeadHashes.distinct().sorted() != currentHeads.distinct().sorted()) {
                 val allEvents = syncGroupService.getAllRosterEventsJson()
                 sendEncryptedWsV4Frame(
@@ -404,10 +819,68 @@ fun Routing.wsV4Routing(
                             ).encodeToByteArray(),
                 )
             }
+            val localEps = runCatching { localEndpointsProvider() }.getOrDefault(emptyList())
+            sendEncryptedWsV4Frame(
+                crypto = crypto,
+                sessionRegistry = sessionRegistry,
+                conn = liveConn,
+                sessionHandle = sessionEntry.handle,
+                frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                plaintext =
+                    json
+                        .encodeToString(
+                            WsV4EndpointAnnouncePayload(
+                                deviceId = identity.deviceId,
+                                endpoints = localEps,
+                            ),
+                        ).encodeToByteArray(),
+            )
+            val knownOtherEndpoints =
+                collectKnownActivePeerEndpoints(
+                    activeMembers = syncGroupService.getActiveMembers(),
+                    localDeviceId = identity.deviceId,
+                    excludePeerId = sessionEntry.peerDeviceId,
+                    gossipEndpointProvider = gossipEndpointProvider,
+                    channelArbiter = channelArbiter,
+                )
+            knownOtherEndpoints.forEach { (otherDeviceId, otherEndpoints) ->
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = liveConn,
+                    sessionHandle = sessionEntry.handle,
+                    frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4EndpointAnnouncePayload(
+                                    deviceId = otherDeviceId,
+                                    endpoints = otherEndpoints,
+                                ),
+                            ).encodeToByteArray(),
+                )
+            }
+            if (onBuildCatchupRequest != null) {
+                val catchupReq =
+                    runCatching { onBuildCatchupRequest() }
+                        .onFailure { err -> if (err is CancellationException) throw err }
+                        .getOrNull()
+                if (catchupReq != null) {
+                    sendEncryptedWsV4Frame(
+                        crypto = crypto,
+                        sessionRegistry = sessionRegistry,
+                        conn = liveConn,
+                        sessionHandle = sessionEntry.handle,
+                        frameType = WsV4FrameType.PASTE_CATCHUP_REQ,
+                        plaintext = json.encodeToString(catchupReq).encodeToByteArray(),
+                    )
+                }
+            }
 
             // -----------------------------------------------------------------
             // Step 2: Encrypted L1 WebSocket frame loop
             // -----------------------------------------------------------------
+            var catchupPagesReceived = 0
             while (true) {
                 val rawFrame =
                     try {
@@ -621,77 +1094,137 @@ fun Routing.wsV4Routing(
                         val envelope =
                             runCatching { json.decodeFromString<SyncEventEnvelope>(plaintext.decodeToString()) }
                                 .getOrNull()
-                        if (envelope != null && peerMember.allowReceive) {
+                        if (envelope != null) {
                             val ack =
-                                when (dedupGate.tryAcquireIncoming(envelope)) {
-                                    DedupDecision.DUPLICATE_ACK ->
-                                        V4PasteAckResponse(status = "DUPLICATE_ACK", eventId = envelope.eventId)
-                                    DedupDecision.EXPIRED_REPLAY ->
-                                        V4PasteAckResponse(
-                                            status = "EXPIRED_REPLAY",
-                                            eventId = envelope.eventId,
-                                            errorCode = "EXPIRED_REPLAY",
-                                        )
-                                    DedupDecision.INVALID_SEQ ->
-                                        V4PasteAckResponse(
-                                            status = "INVALID_SEQ",
-                                            eventId = envelope.eventId,
-                                            errorCode = "INVALID_SEQ",
-                                        )
-                                    DedupDecision.ACCEPTED -> {
-                                        val res =
-                                            runCatching {
-                                                onReceivePasteEnvelope(sessionEntry.peerDeviceId, envelope)
-                                            }
-                                        if (res.isSuccess) {
-                                            val out = res.getOrThrow()
-                                            val commitDecision =
-                                                dedupGate.commitProcessed(
-                                                    envelope = envelope,
-                                                    pasteDataId = out.pasteDataId,
-                                                    transferState = out.transferState,
-                                                    manifestJson = out.manifestJson,
-                                                )
-                                            when (commitDecision) {
-                                                DedupDecision.ACCEPTED ->
-                                                    V4PasteAckResponse(status = "ACCEPTED", eventId = envelope.eventId)
-                                                DedupDecision.DUPLICATE_ACK ->
-                                                    V4PasteAckResponse(
-                                                        status = "DUPLICATE_ACK",
-                                                        eventId = envelope.eventId,
-                                                    )
-                                                DedupDecision.EXPIRED_REPLAY ->
-                                                    V4PasteAckResponse(
-                                                        status = "EXPIRED_REPLAY",
-                                                        eventId = envelope.eventId,
-                                                        errorCode = "EXPIRED_REPLAY",
-                                                    )
-                                                DedupDecision.INVALID_SEQ ->
-                                                    V4PasteAckResponse(
-                                                        status = "ERROR",
-                                                        eventId = envelope.eventId,
-                                                        errorCode = "PASTE_COMMIT_FAILED",
-                                                    )
-                                            }
-                                        } else {
-                                            dedupGate.releaseInFlight(envelope)
-                                            V4PasteAckResponse(
-                                                status = "ERROR",
-                                                eventId = envelope.eventId,
-                                                errorCode = "PASTE_RECEIVE_FAILED",
-                                            )
-                                        }
-                                    }
-                                }
-                            sendEncryptedWsV4Frame(
+                                processIncomingWsV4PasteEnvelope(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    dedupGate = dedupGate,
+                                    peerDeviceId = sessionEntry.peerDeviceId,
+                                    allowReceive = peerMember.allowReceive,
+                                    envelope = envelope,
+                                    onReceivePasteEnvelope = onReceivePasteEnvelope,
+                                    onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
+                                    asyncRelayDispatcher = { relayBlock ->
+                                        launchSessionTask("relay") { relayBlock() }
+                                    },
+                                )
+                            if (ack != null) {
+                                sendEncryptedWsV4Frame(
+                                    crypto = crypto,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = liveConn,
+                                    sessionHandle = activeLookup.entry.handle,
+                                    frameType = WsV4FrameType.PASTE_ACK,
+                                    plaintext = json.encodeToString(ack).encodeToByteArray(),
+                                )
+                            }
+                        }
+                    }
+
+                    WsV4FrameType.PASTE_CATCHUP_REQ -> {
+                        val reqHandle = activeLookup.entry.handle
+                        val allowSend = peerMember.allowSend
+                        launchSessionTask("catchup-req") {
+                            handleWsV4PasteCatchupReq(
                                 crypto = crypto,
+                                syncGroupService = syncGroupService,
                                 sessionRegistry = sessionRegistry,
                                 conn = liveConn,
-                                sessionHandle = activeLookup.entry.handle,
-                                frameType = WsV4FrameType.PASTE_ACK,
-                                plaintext = json.encodeToString(ack).encodeToByteArray(),
+                                sessionHandle = reqHandle,
+                                peerDeviceId = sessionEntry.peerDeviceId,
+                                allowSend = allowSend,
+                                plaintext = plaintext,
+                                json = json,
+                                onBuildCatchupPage = effectiveBuildCatchupPage,
                             )
                         }
+                    }
+
+                    WsV4FrameType.PASTE_CATCHUP_RESP -> {
+                        val resp =
+                            runCatching {
+                                json.decodeFromString<WsV4PasteCatchupRespPayload>(plaintext.decodeToString())
+                            }.getOrNull()
+                        if (resp != null && resp.groupId == syncGroupService.getActiveGroup().groupId) {
+                            val ack =
+                                processIncomingWsV4PasteEnvelope(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    dedupGate = dedupGate,
+                                    peerDeviceId = sessionEntry.peerDeviceId,
+                                    allowReceive = peerMember.allowReceive,
+                                    envelope = resp.envelope,
+                                    onReceivePasteEnvelope = onReceivePasteEnvelope,
+                                    onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
+                                    asyncRelayDispatcher = { relayBlock ->
+                                        launchSessionTask("relay") { relayBlock() }
+                                    },
+                                )
+                            val acceptedOrDup = ack?.status == "ACCEPTED" || ack?.status == "DUPLICATE_ACK"
+                            if (peerMember.allowReceive &&
+                                acceptedOrDup &&
+                                resp.hasMore &&
+                                catchupPagesReceived < MAX_CATCHUP_PAGES &&
+                                onBuildCatchupRequest != null
+                            ) {
+                                catchupPagesReceived += 1
+                                val nextReq =
+                                    runCatching { onBuildCatchupRequest() }
+                                        .onFailure { err -> if (err is CancellationException) throw err }
+                                        .getOrNull()
+                                if (nextReq != null) {
+                                    sendEncryptedWsV4Frame(
+                                        crypto = crypto,
+                                        sessionRegistry = sessionRegistry,
+                                        conn = liveConn,
+                                        sessionHandle = activeLookup.entry.handle,
+                                        frameType = WsV4FrameType.PASTE_CATCHUP_REQ,
+                                        plaintext = json.encodeToString(nextReq).encodeToByteArray(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    WsV4FrameType.FILE_CHUNK_REQ -> {
+                        val reqHandle = activeLookup.entry.handle
+                        launchSessionTask("file-chunk-req") {
+                            handleWsV4FileChunkReq(
+                                crypto = crypto,
+                                syncGroupService = syncGroupService,
+                                sessionRegistry = sessionRegistry,
+                                conn = liveConn,
+                                sessionHandle = reqHandle,
+                                peerDeviceId = sessionEntry.peerDeviceId,
+                                plaintext = plaintext,
+                                json = json,
+                                onPullFile = onPullFile,
+                            )
+                        }
+                    }
+
+                    WsV4FrameType.ICON_REQ -> {
+                        val reqHandle = activeLookup.entry.handle
+                        launchSessionTask("icon-req") {
+                            handleWsV4IconReq(
+                                crypto = crypto,
+                                syncGroupService = syncGroupService,
+                                sessionRegistry = sessionRegistry,
+                                conn = liveConn,
+                                sessionHandle = reqHandle,
+                                peerDeviceId = sessionEntry.peerDeviceId,
+                                plaintext = plaintext,
+                                json = json,
+                                onPullIcon = onPullIcon,
+                            )
+                        }
+                    }
+
+                    WsV4FrameType.FILE_CHUNK_RESP,
+                    WsV4FrameType.ICON_RESP,
+                    -> {
+                        pendingPullRequests?.onBinarySlice(sessionEntry.peerDeviceId, plaintext)
                     }
 
                     WsV4FrameType.PING -> {
@@ -722,9 +1255,24 @@ fun Routing.wsV4Routing(
                 }
             }
         } finally {
-            activeConnections.unregister(liveConn)
-            logger.info {
-                "WS v4 disconnected: peer=${sessionEntry.peerDeviceId} gen=${sessionEntry.channelGeneration}"
+            withContext(NonCancellable) {
+                withTimeoutOrNull(WS_V4_SHUTDOWN_JOIN_TIMEOUT_MS.milliseconds) {
+                    sessionWorkJob.cancelAndJoin()
+                } ?: sessionWorkJob.cancel()
+                activeConnections.unregister(liveConn)
+                sessionRegistry.removeSession(sessionEntry.sessionIdB64)
+                if (activeConnections.getPrimaryConnection(sessionEntry.peerDeviceId) == null) {
+                    pendingPullRequests?.failPeer(sessionEntry.peerDeviceId, "WS connection closed")
+                } else {
+                    pendingPullRequests?.failConnection(
+                        peerDeviceId = sessionEntry.peerDeviceId,
+                        connectionId = sessionEntry.sessionIdB64,
+                        reason = "WS connection closed",
+                    )
+                }
+                logger.info {
+                    "WS v4 disconnected: peer=${sessionEntry.peerDeviceId} gen=${sessionEntry.channelGeneration}"
+                }
             }
         }
     }
@@ -755,7 +1303,12 @@ class WsV4ClientConnector(
         channelGeneration: Long = 1L,
         onConnected: suspend (session: L1SessionEntry, wsSession: DefaultClientWebSocketSession) -> Unit,
     ): Result<L1SessionEntry> =
-        connectAndRunInternal(host, port, channelGeneration, activeConnections) { entry, wsSession, _ ->
+        connectAndRunInternal(
+            host = host,
+            port = port,
+            channelGeneration = channelGeneration,
+            registry = activeConnections,
+        ) { entry, wsSession, _ ->
             onConnected(entry, wsSession)
         }
 
@@ -774,201 +1327,439 @@ class WsV4ClientConnector(
         onReceivePasteEnvelope: suspend (String, SyncEventEnvelope) -> SyncV4PasteReceiveOutcome,
         onPeerEndpointsDiscovered: suspend (String, List<String>) -> Unit = { _, _ -> },
         onHandshakeComplete: suspend (L1SessionEntry) -> Unit = {},
+        pendingPullRequests: WsV4PendingPullRequests? = null,
+        onBuildCatchupRequest: (suspend () -> WsV4PasteCatchupReqPayload?)? = null,
+        onBuildCatchupEnvelopes: (
+            suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> List<SyncEventEnvelope>
+        )? = null,
+        onBuildCatchupPage: (
+            suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+        )? = null,
+        onEnvelopeAcceptedForRelay: (
+            suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
+        )? = null,
+        onPullFile: (suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray?)? = null,
+        onPullIcon: (suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray?)? = null,
     ): Result<Unit> {
         val target =
             parseWsV4Endpoint(endpoint)
                 ?: return Result.failure(IllegalArgumentException("Invalid WS v4 endpoint: $endpoint"))
-        return connectAndRunInternal(target.host, target.port, channelGeneration, activeConnections) { entry, _, conn ->
-            onHandshakeComplete(entry)
-            runCatching { syncGroupService.endorseMemberIfNeeded(entry.peerDeviceId) }
-            val group = syncGroupService.getActiveGroup()
-            val localIdentity = syncGroupService.getLocalIdentity()
-            val localHeads = decodeHeadHashes(group.headHashesJson)
-            sendEncryptedWsV4Frame(
-                crypto = crypto,
-                sessionRegistry = sessionRegistry,
-                conn = conn,
-                sessionHandle = entry.handle,
-                frameType = WsV4FrameType.ROSTER_DIGEST,
-                plaintext =
-                    json
-                        .encodeToString(
-                            WsV4RosterDigestPayload(group.groupId, group.activeKeyEpoch, localHeads),
-                        ).encodeToByteArray(),
-            ).getOrThrow()
-            sendEncryptedWsV4Frame(
-                crypto = crypto,
-                sessionRegistry = sessionRegistry,
-                conn = conn,
-                sessionHandle = entry.handle,
-                frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
-                plaintext =
-                    json
-                        .encodeToString(
-                            WsV4EndpointAnnouncePayload(localIdentity.deviceId, localEndpointsProvider()),
-                        ).encodeToByteArray(),
-            ).getOrThrow()
+        val effectiveBuildCatchupPage: (
+            suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+        )? =
+            onBuildCatchupPage ?: onBuildCatchupEnvelopes?.let { legacy ->
+                { peerId, req -> WsV4CatchupPage(envelopes = legacy(peerId, req), hasMore = false) }
+            }
+        return connectAndRunInternal(
+            host = target.host,
+            port = target.port,
+            channelGeneration = channelGeneration,
+            registry = activeConnections,
+            deferHttpReuseUntilFirstFrame = true,
+        ) { entry, wsSession, conn ->
+            val sessionWorkJob = SupervisorJob(currentCoroutineContext()[Job])
+            val sessionWorkScope = CoroutineScope(currentCoroutineContext() + sessionWorkJob)
+            val sessionWorkSemaphore = Semaphore(WS_V4_MAX_CONCURRENT_ASYNC_TASKS)
 
-            while (true) {
-                val opened =
-                    try {
-                        receiveEncryptedWsV4Frame(crypto, entry.handle, conn.wsSession.incoming) ?: break
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (error: Throwable) {
-                        logger.debug(error) { "Managed WS v4 session closed for ${entry.peerDeviceId}" }
-                        break
-                    }
-                val (frameType, plaintext) = opened
-                val activeLookup = sessionRegistry.lookupForRequest(entry.sessionIdB64)
-                if (activeLookup !is L1SessionLookup.Active) break
-
-                when (frameType) {
-                    WsV4FrameType.ROSTER_DIGEST -> {
-                        val digest =
-                            runCatching {
-                                json.decodeFromString<WsV4RosterDigestPayload>(plaintext.decodeToString())
-                            }.getOrNull()
-                        val currentGroup = syncGroupService.getActiveGroup()
-                        val currentHeads = decodeHeadHashes(currentGroup.headHashesJson)
-                        if (digest != null &&
-                            digest.groupId == currentGroup.groupId &&
-                            digest.headHashes.distinct().sorted() != currentHeads.distinct().sorted()
-                        ) {
-                            sendRosterEvents(conn, activeLookup.entry.handle, currentGroup.groupId)
-                        }
-                    }
-
-                    WsV4FrameType.ROSTER_EVENTS -> {
-                        runCatching {
-                            json.decodeFromString<WsV4RosterEventsPayload>(plaintext.decodeToString())
-                        }.getOrNull()?.let { payload ->
-                            syncGroupService.ingestRemoteRosterEvents(payload.eventsJson, payload.loserProofsByHash)
-                        }
-                    }
-
-                    WsV4FrameType.ENDPOINT_ANNOUNCE -> {
-                        runCatching {
-                            json.decodeFromString<WsV4EndpointAnnouncePayload>(plaintext.decodeToString())
-                        }.getOrNull()?.takeIf { it.deviceId != localIdentity.deviceId }?.let { payload ->
-                            val allowed =
-                                payload.deviceId == entry.peerDeviceId ||
-                                    syncGroupService.getActiveMembers().any { it.deviceId == payload.deviceId }
-                            if (allowed) {
-                                gossipEndpointProvider?.recordAnnouncedEndpoints(payload.deviceId, payload.endpoints)
-                                onPeerEndpointsDiscovered(payload.deviceId, payload.endpoints)
+            fun launchSessionTask(
+                name: String,
+                block: suspend () -> Unit,
+            ) {
+                sessionWorkScope.launch {
+                    sessionWorkSemaphore.withPermit {
+                        try {
+                            block()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Throwable) {
+                            logger.warn(err) {
+                                "WS v4 async task '$name' failed for ${entry.peerDeviceId}"
                             }
                         }
                     }
+                }
+            }
 
-                    WsV4FrameType.CHANNEL_PROMOTE -> {
-                        val payload =
+            try {
+                onHandshakeComplete(entry)
+                runCatching { syncGroupService.endorseMemberIfNeeded(entry.peerDeviceId) }
+                val group = syncGroupService.getActiveGroup()
+                val localIdentity = syncGroupService.getLocalIdentity()
+                val localHeads = decodeHeadHashes(group.headHashesJson)
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = conn,
+                    sessionHandle = entry.handle,
+                    frameType = WsV4FrameType.ROSTER_DIGEST,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4RosterDigestPayload(group.groupId, group.activeKeyEpoch, localHeads),
+                            ).encodeToByteArray(),
+                ).getOrThrow()
+                if (entry.peerHeadHashes.distinct().sorted() != localHeads.distinct().sorted()) {
+                    sendRosterEvents(conn, entry.handle, group.groupId)
+                }
+                sendEncryptedWsV4Frame(
+                    crypto = crypto,
+                    sessionRegistry = sessionRegistry,
+                    conn = conn,
+                    sessionHandle = entry.handle,
+                    frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                    plaintext =
+                        json
+                            .encodeToString(
+                                WsV4EndpointAnnouncePayload(localIdentity.deviceId, localEndpointsProvider()),
+                            ).encodeToByteArray(),
+                ).getOrThrow()
+                val knownOtherEndpoints =
+                    collectKnownActivePeerEndpoints(
+                        activeMembers = syncGroupService.getActiveMembers(),
+                        localDeviceId = localIdentity.deviceId,
+                        excludePeerId = entry.peerDeviceId,
+                        gossipEndpointProvider = gossipEndpointProvider,
+                        channelArbiter = channelArbiter,
+                    )
+                knownOtherEndpoints.forEach { (otherDeviceId, otherEndpoints) ->
+                    sendEncryptedWsV4Frame(
+                        crypto = crypto,
+                        sessionRegistry = sessionRegistry,
+                        conn = conn,
+                        sessionHandle = entry.handle,
+                        frameType = WsV4FrameType.ENDPOINT_ANNOUNCE,
+                        plaintext =
+                            json
+                                .encodeToString(
+                                    WsV4EndpointAnnouncePayload(otherDeviceId, otherEndpoints),
+                                ).encodeToByteArray(),
+                    ).getOrThrow()
+                }
+                if (onBuildCatchupRequest != null) {
+                    val catchupReq =
+                        runCatching { onBuildCatchupRequest() }
+                            .onFailure { err -> if (err is CancellationException) throw err }
+                            .getOrNull()
+                    if (catchupReq != null) {
+                        sendEncryptedWsV4Frame(
+                            crypto = crypto,
+                            sessionRegistry = sessionRegistry,
+                            conn = conn,
+                            sessionHandle = entry.handle,
+                            frameType = WsV4FrameType.PASTE_CATCHUP_REQ,
+                            plaintext = json.encodeToString(catchupReq).encodeToByteArray(),
+                        ).getOrThrow()
+                    }
+                }
+
+                var serverConfirmedSession = false
+                var catchupPagesReceived = 0
+                while (true) {
+                    val opened =
+                        try {
+                            receiveEncryptedWsV4Frame(
+                                crypto = crypto,
+                                sessionHandle = entry.handle,
+                                incoming = wsSession.incoming,
+                            ) ?: break
+                        } catch (ce: CancellationException) {
+                            if (!currentCoroutineContext().isActive) throw ce
+                            break
+                        } catch (error: Throwable) {
+                            logger.debug(error) { "Managed WS v4 session closed for ${entry.peerDeviceId}" }
+                            break
+                        }
+                    if (!serverConfirmedSession) {
+                        serverConfirmedSession = true
+                        sessionRegistry.markHttpReusable(entry.sessionIdB64)
+                    }
+                    val (frameType, plaintext) = opened
+                    val activeLookup = sessionRegistry.lookupForRequest(entry.sessionIdB64)
+                    if (activeLookup !is L1SessionLookup.Active) break
+
+                    val peerMember =
+                        syncGroupService
+                            .getActiveMembers()
+                            .firstOrNull {
+                                it.deviceId == entry.peerDeviceId &&
+                                    it.state == GroupMemberRecord.STATE_ACTIVE
+                            }
+                    if (peerMember == null) {
+                        sessionRegistry.evictPeer(entry.peerDeviceId)
+                        runCatching {
+                            wsSession.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Peer revoked"))
+                        }
+                        break
+                    }
+
+                    when (frameType) {
+                        WsV4FrameType.ROSTER_DIGEST -> {
+                            val digest =
+                                runCatching {
+                                    json.decodeFromString<WsV4RosterDigestPayload>(plaintext.decodeToString())
+                                }.getOrNull()
+                            val currentGroup = syncGroupService.getActiveGroup()
+                            val currentHeads = decodeHeadHashes(currentGroup.headHashesJson)
+                            if (digest != null &&
+                                digest.groupId == currentGroup.groupId &&
+                                digest.headHashes.distinct().sorted() != currentHeads.distinct().sorted()
+                            ) {
+                                sendRosterEvents(conn, activeLookup.entry.handle, currentGroup.groupId)
+                            }
+                        }
+
+                        WsV4FrameType.ROSTER_EVENTS -> {
                             runCatching {
-                                json.decodeFromString<WsV4ChannelPromotePayload>(plaintext.decodeToString())
-                            }.getOrNull()
-                        if (payload != null) {
-                            val check =
-                                channelArbiter?.acceptOwnerPromotion(
-                                    peerDeviceId = entry.peerDeviceId,
-                                    endpoint = payload.endpoint,
-                                    localTier = LocalRouteTier.TIER_1B,
-                                    newGen = payload.newGen,
-                                    rttMs = payload.rttMs,
+                                json.decodeFromString<WsV4RosterEventsPayload>(plaintext.decodeToString())
+                            }.getOrNull()?.let { payload ->
+                                syncGroupService.ingestRemoteRosterEvents(
+                                    payload.eventsJson,
+                                    payload.loserProofsByHash,
                                 )
+                            }
+                        }
+
+                        WsV4FrameType.ENDPOINT_ANNOUNCE -> {
+                            runCatching {
+                                json.decodeFromString<WsV4EndpointAnnouncePayload>(plaintext.decodeToString())
+                            }.getOrNull()?.takeIf { it.deviceId != localIdentity.deviceId }?.let { payload ->
+                                val allowed =
+                                    payload.deviceId == entry.peerDeviceId ||
+                                        syncGroupService.getActiveMembers().any { it.deviceId == payload.deviceId }
+                                if (allowed) {
+                                    gossipEndpointProvider?.recordAnnouncedEndpoints(
+                                        payload.deviceId,
+                                        payload.endpoints,
+                                    )
+                                    onPeerEndpointsDiscovered(payload.deviceId, payload.endpoints)
+                                }
+                            }
+                        }
+
+                        WsV4FrameType.CHANNEL_PROMOTE -> {
+                            val payload =
+                                runCatching {
+                                    json.decodeFromString<WsV4ChannelPromotePayload>(plaintext.decodeToString())
+                                }.getOrNull()
+                            if (payload != null) {
+                                val check =
+                                    channelArbiter?.acceptOwnerPromotion(
+                                        peerDeviceId = entry.peerDeviceId,
+                                        endpoint = payload.endpoint,
+                                        localTier = LocalRouteTier.TIER_1B,
+                                        newGen = payload.newGen,
+                                        rttMs = payload.rttMs,
+                                    )
+                                sendEncryptedWsV4Frame(
+                                    crypto = crypto,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = activeLookup.entry.handle,
+                                    frameType = WsV4FrameType.CHANNEL_PROMOTE_ACK,
+                                    plaintext =
+                                        json
+                                            .encodeToString(
+                                                WsV4ChannelPromoteAckPayload(
+                                                    accepted = check?.accepted ?: true,
+                                                    httpStatus = check?.httpStatus ?: 200,
+                                                    newGen = payload.newGen,
+                                                    errorCode = check?.errorCode,
+                                                ),
+                                            ).encodeToByteArray(),
+                                ).getOrThrow()
+                            }
+                        }
+
+                        WsV4FrameType.PASTE_ENVELOPE -> {
+                            val genCheck =
+                                channelArbiter?.validateIncomingGeneration(
+                                    peerDeviceId = entry.peerDeviceId,
+                                    incomingGen = entry.channelGeneration,
+                                    isNewPush = true,
+                                )
+                            if (genCheck != null && !genCheck.accepted) {
+                                sendEncryptedWsV4Frame(
+                                    crypto = crypto,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = activeLookup.entry.handle,
+                                    frameType = WsV4FrameType.ERROR,
+                                    plaintext =
+                                        json
+                                            .encodeToString(
+                                                WsV4ErrorPayload(
+                                                    httpStatus = genCheck.httpStatus,
+                                                    errorCode =
+                                                        genCheck.errorCode
+                                                            ?: PeerChannelArbiterService.STALE_CHANNEL_GEN_CODE,
+                                                    message =
+                                                        "Stale WS channelGeneration=${entry.channelGeneration}",
+                                                ),
+                                            ).encodeToByteArray(),
+                                ).getOrThrow()
+                                continue
+                            }
+                            val envelope =
+                                runCatching {
+                                    json.decodeFromString<SyncEventEnvelope>(plaintext.decodeToString())
+                                }.getOrNull() ?: continue
+                            val ack =
+                                processIncomingWsV4PasteEnvelope(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    dedupGate = dedupGate,
+                                    peerDeviceId = entry.peerDeviceId,
+                                    allowReceive = peerMember.allowReceive,
+                                    envelope = envelope,
+                                    onReceivePasteEnvelope = onReceivePasteEnvelope,
+                                    onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
+                                    asyncRelayDispatcher = { relayBlock ->
+                                        launchSessionTask("relay") { relayBlock() }
+                                    },
+                                )
+                            if (ack != null) {
+                                sendEncryptedWsV4Frame(
+                                    crypto = crypto,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = activeLookup.entry.handle,
+                                    frameType = WsV4FrameType.PASTE_ACK,
+                                    plaintext = json.encodeToString(ack).encodeToByteArray(),
+                                ).getOrThrow()
+                            }
+                        }
+
+                        WsV4FrameType.PASTE_CATCHUP_REQ -> {
+                            val reqHandle = activeLookup.entry.handle
+                            val allowSend = peerMember.allowSend
+                            launchSessionTask("catchup-req") {
+                                handleWsV4PasteCatchupReq(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = reqHandle,
+                                    peerDeviceId = entry.peerDeviceId,
+                                    allowSend = allowSend,
+                                    plaintext = plaintext,
+                                    json = json,
+                                    onBuildCatchupPage = effectiveBuildCatchupPage,
+                                )
+                            }
+                        }
+
+                        WsV4FrameType.PASTE_CATCHUP_RESP -> {
+                            val resp =
+                                runCatching {
+                                    json.decodeFromString<WsV4PasteCatchupRespPayload>(plaintext.decodeToString())
+                                }.getOrNull()
+                            if (resp != null && resp.groupId == syncGroupService.getActiveGroup().groupId) {
+                                val ack =
+                                    processIncomingWsV4PasteEnvelope(
+                                        crypto = crypto,
+                                        syncGroupService = syncGroupService,
+                                        dedupGate = dedupGate,
+                                        peerDeviceId = entry.peerDeviceId,
+                                        allowReceive = peerMember.allowReceive,
+                                        envelope = resp.envelope,
+                                        onReceivePasteEnvelope = onReceivePasteEnvelope,
+                                        onEnvelopeAcceptedForRelay = onEnvelopeAcceptedForRelay,
+                                        asyncRelayDispatcher = { relayBlock ->
+                                            launchSessionTask("relay") { relayBlock() }
+                                        },
+                                    )
+                                val acceptedOrDup = ack?.status == "ACCEPTED" || ack?.status == "DUPLICATE_ACK"
+                                if (peerMember.allowReceive &&
+                                    acceptedOrDup &&
+                                    resp.hasMore &&
+                                    catchupPagesReceived < MAX_CATCHUP_PAGES &&
+                                    onBuildCatchupRequest != null
+                                ) {
+                                    catchupPagesReceived += 1
+                                    val nextReq =
+                                        runCatching { onBuildCatchupRequest() }
+                                            .onFailure { err -> if (err is CancellationException) throw err }
+                                            .getOrNull()
+                                    if (nextReq != null) {
+                                        sendEncryptedWsV4Frame(
+                                            crypto = crypto,
+                                            sessionRegistry = sessionRegistry,
+                                            conn = conn,
+                                            sessionHandle = activeLookup.entry.handle,
+                                            frameType = WsV4FrameType.PASTE_CATCHUP_REQ,
+                                            plaintext = json.encodeToString(nextReq).encodeToByteArray(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        WsV4FrameType.FILE_CHUNK_REQ -> {
+                            val reqHandle = activeLookup.entry.handle
+                            launchSessionTask("file-chunk-req") {
+                                handleWsV4FileChunkReq(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = reqHandle,
+                                    peerDeviceId = entry.peerDeviceId,
+                                    plaintext = plaintext,
+                                    json = json,
+                                    onPullFile = onPullFile,
+                                )
+                            }
+                        }
+
+                        WsV4FrameType.ICON_REQ -> {
+                            val reqHandle = activeLookup.entry.handle
+                            launchSessionTask("icon-req") {
+                                handleWsV4IconReq(
+                                    crypto = crypto,
+                                    syncGroupService = syncGroupService,
+                                    sessionRegistry = sessionRegistry,
+                                    conn = conn,
+                                    sessionHandle = reqHandle,
+                                    peerDeviceId = entry.peerDeviceId,
+                                    plaintext = plaintext,
+                                    json = json,
+                                    onPullIcon = onPullIcon,
+                                )
+                            }
+                        }
+
+                        WsV4FrameType.FILE_CHUNK_RESP,
+                        WsV4FrameType.ICON_RESP,
+                        -> {
+                            pendingPullRequests?.onBinarySlice(entry.peerDeviceId, plaintext)
+                        }
+
+                        WsV4FrameType.PING -> {
                             sendEncryptedWsV4Frame(
                                 crypto = crypto,
                                 sessionRegistry = sessionRegistry,
                                 conn = conn,
                                 sessionHandle = activeLookup.entry.handle,
-                                frameType = WsV4FrameType.CHANNEL_PROMOTE_ACK,
-                                plaintext =
-                                    json
-                                        .encodeToString(
-                                            WsV4ChannelPromoteAckPayload(
-                                                accepted = check?.accepted ?: true,
-                                                httpStatus = check?.httpStatus ?: 200,
-                                                newGen = payload.newGen,
-                                                errorCode = check?.errorCode,
-                                            ),
-                                        ).encodeToByteArray(),
+                                frameType = WsV4FrameType.PONG,
+                                plaintext = plaintext,
                             ).getOrThrow()
                         }
                     }
-
-                    WsV4FrameType.PASTE_ENVELOPE -> {
-                        val envelope =
-                            runCatching {
-                                json.decodeFromString<SyncEventEnvelope>(plaintext.decodeToString())
-                            }.getOrNull() ?: continue
-                        val ack =
-                            when (dedupGate.tryAcquireIncoming(envelope)) {
-                                DedupDecision.DUPLICATE_ACK ->
-                                    V4PasteAckResponse("DUPLICATE_ACK", envelope.eventId)
-                                DedupDecision.EXPIRED_REPLAY ->
-                                    V4PasteAckResponse("EXPIRED_REPLAY", envelope.eventId, errorCode = "EXPIRED_REPLAY")
-                                DedupDecision.INVALID_SEQ ->
-                                    V4PasteAckResponse("INVALID_SEQ", envelope.eventId, errorCode = "INVALID_SEQ")
-                                DedupDecision.ACCEPTED -> {
-                                    val receive =
-                                        runCatching {
-                                            onReceivePasteEnvelope(entry.peerDeviceId, envelope)
-                                        }
-                                    if (receive.isFailure) {
-                                        dedupGate.releaseInFlight(envelope)
-                                        V4PasteAckResponse(
-                                            "ERROR",
-                                            envelope.eventId,
-                                            errorCode = "PASTE_RECEIVE_FAILED",
-                                        )
-                                    } else {
-                                        val outcome = receive.getOrThrow()
-                                        val committed =
-                                            dedupGate.commitProcessed(
-                                                envelope = envelope,
-                                                pasteDataId = outcome.pasteDataId,
-                                                transferState = outcome.transferState,
-                                                manifestJson = outcome.manifestJson,
-                                            )
-                                        when (committed) {
-                                            DedupDecision.ACCEPTED ->
-                                                V4PasteAckResponse("ACCEPTED", envelope.eventId)
-                                            DedupDecision.DUPLICATE_ACK ->
-                                                V4PasteAckResponse("DUPLICATE_ACK", envelope.eventId)
-                                            DedupDecision.EXPIRED_REPLAY ->
-                                                V4PasteAckResponse(
-                                                    "EXPIRED_REPLAY",
-                                                    envelope.eventId,
-                                                    errorCode = "EXPIRED_REPLAY",
-                                                )
-                                            DedupDecision.INVALID_SEQ ->
-                                                V4PasteAckResponse(
-                                                    "ERROR",
-                                                    envelope.eventId,
-                                                    errorCode = "PASTE_COMMIT_FAILED",
-                                                )
-                                        }
-                                    }
-                                }
-                            }
-                        sendEncryptedWsV4Frame(
-                            crypto = crypto,
-                            sessionRegistry = sessionRegistry,
-                            conn = conn,
-                            sessionHandle = activeLookup.entry.handle,
-                            frameType = WsV4FrameType.PASTE_ACK,
-                            plaintext = json.encodeToString(ack).encodeToByteArray(),
-                        ).getOrThrow()
-                    }
-
-                    WsV4FrameType.PING -> {
-                        sendEncryptedWsV4Frame(
-                            crypto = crypto,
-                            sessionRegistry = sessionRegistry,
-                            conn = conn,
-                            sessionHandle = activeLookup.entry.handle,
-                            frameType = WsV4FrameType.PONG,
-                            plaintext = plaintext,
-                        ).getOrThrow()
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(WS_V4_SHUTDOWN_JOIN_TIMEOUT_MS.milliseconds) {
+                        sessionWorkJob.cancelAndJoin()
+                    } ?: sessionWorkJob.cancel()
+                    activeConnections.unregister(conn)
+                    if (activeConnections.getPrimaryConnection(entry.peerDeviceId) == null) {
+                        pendingPullRequests?.failPeer(entry.peerDeviceId, "WS connection closed")
+                    } else {
+                        pendingPullRequests?.failConnection(
+                            peerDeviceId = entry.peerDeviceId,
+                            connectionId = entry.sessionIdB64,
+                            reason = "WS connection closed",
+                        )
                     }
                 }
             }
@@ -1023,6 +1814,7 @@ class WsV4ClientConnector(
         port: Int,
         channelGeneration: Long,
         registry: WsV4ActiveConnections?,
+        deferHttpReuseUntilFirstFrame: Boolean = false,
         onConnected: suspend (
             session: L1SessionEntry,
             wsSession: DefaultClientWebSocketSession,
@@ -1076,6 +1868,8 @@ class WsV4ClientConnector(
                                         put("peers", L1HttpCryptoHelper.buildPeersJsonArray(activeMembers))
                                     }.toString(),
                                 ).getOrThrow()
+                        val verifiedPeerId = step2["peerDeviceId"]!!.jsonPrimitive.content
+
                         val msg3Bytes = codecs.base64Decode(step2["msg3B64"]!!.jsonPrimitive.content)
                         send(Frame.Binary(true, byteArrayOf(WsV4FrameType.HANDSHAKE_MSG3) + msg3Bytes))
 
@@ -1083,7 +1877,7 @@ class WsV4ClientConnector(
                         L1SessionEntry(
                             handle = step2["sessionHandle"]!!.jsonPrimitive.long,
                             sessionIdB64 = step2["sessionIdB64"]!!.jsonPrimitive.content,
-                            peerDeviceId = step2["peerDeviceId"]!!.jsonPrimitive.content,
+                            peerDeviceId = verifiedPeerId,
                             channelGeneration = step2["channelGeneration"]!!.jsonPrimitive.long,
                             isInitiator = true,
                             createdAtMs = now,
@@ -1092,6 +1886,8 @@ class WsV4ClientConnector(
                             peerActiveKeyEpoch = step2["peerActiveKeyEpoch"]!!.jsonPrimitive.long,
                             peerHeadHashes =
                                 step2["peerHeadHashes"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
+                            isWebSocketSession = true,
+                            httpReusable = !deferHttpReuseUntilFirstFrame,
                         )
                     } finally {
                         if (!handleConsumed) {
@@ -1112,7 +1908,12 @@ class WsV4ClientConnector(
                 try {
                     onConnected(entry, this, liveConn)
                 } finally {
-                    registry?.unregister(liveConn)
+                    withContext(NonCancellable) {
+                        registry?.unregister(liveConn)
+                        if (deferHttpReuseUntilFirstFrame) {
+                            sessionRegistry.removeSession(entry.sessionIdB64)
+                        }
+                    }
                 }
             }
             established ?: error("WS v4 connection ended before establishing session")
@@ -1210,12 +2011,304 @@ suspend fun sendEncryptedWsV4Frame(
         }
     }
 
+private suspend fun processIncomingWsV4PasteEnvelope(
+    crypto: SyncV4CryptoGateway,
+    syncGroupService: SyncGroupService,
+    dedupGate: SyncEventDedupGate,
+    peerDeviceId: String,
+    allowReceive: Boolean,
+    envelope: SyncEventEnvelope,
+    onReceivePasteEnvelope: suspend (String, SyncEventEnvelope) -> SyncV4PasteReceiveOutcome,
+    onEnvelopeAcceptedForRelay: (suspend (String, SyncEventEnvelope) -> Unit)?,
+    asyncRelayDispatcher: ((suspend () -> Unit) -> Unit)? = null,
+): V4PasteAckResponse? {
+    if (!allowReceive) return null
+    val activeGroup = syncGroupService.getActiveGroup()
+    if (envelope.groupId != activeGroup.groupId) {
+        return V4PasteAckResponse(
+            status = "REJECTED",
+            eventId = envelope.eventId,
+            errorCode = "GROUP_ID_MISMATCH",
+        )
+    }
+    val hopResp =
+        crypto
+            .validateHopPath(
+                buildJsonObject {
+                    put("localDeviceId", activeGroup.localDeviceId)
+                    put("hopPath", buildJsonArray { envelope.hopPath.forEach { add(it) } })
+                }.toString(),
+            ).getOrNull()
+    val verdict = hopResp?.get("verdict")?.jsonPrimitive?.contentOrNull
+    if (verdict == "LoopDetected" || verdict == "InvalidHopId") {
+        return V4PasteAckResponse(
+            status = "DUPLICATE_ACK",
+            eventId = envelope.eventId,
+            message = "Suppressed hopPath loop",
+        )
+    }
+    return when (dedupGate.tryAcquireIncoming(envelope)) {
+        DedupDecision.DUPLICATE_ACK ->
+            V4PasteAckResponse(status = "DUPLICATE_ACK", eventId = envelope.eventId)
+        DedupDecision.EXPIRED_REPLAY ->
+            V4PasteAckResponse(
+                status = "EXPIRED_REPLAY",
+                eventId = envelope.eventId,
+                errorCode = "EXPIRED_REPLAY",
+            )
+        DedupDecision.INVALID_SEQ ->
+            V4PasteAckResponse(
+                status = "INVALID_SEQ",
+                eventId = envelope.eventId,
+                errorCode = "INVALID_SEQ",
+            )
+        DedupDecision.ACCEPTED -> {
+            val receiveResult = runCatching { onReceivePasteEnvelope(peerDeviceId, envelope) }
+            if (receiveResult.isFailure) {
+                val err = receiveResult.exceptionOrNull()
+                dedupGate.releaseInFlight(envelope)
+                if (err is CancellationException) throw err
+                V4PasteAckResponse(
+                    status = "ERROR",
+                    eventId = envelope.eventId,
+                    errorCode = "PASTE_RECEIVE_FAILED",
+                )
+            } else {
+                val out = receiveResult.getOrThrow()
+                when (
+                    dedupGate.commitProcessed(
+                        envelope = envelope,
+                        pasteDataId = out.pasteDataId,
+                        transferState = out.transferState,
+                        manifestJson = out.manifestJson,
+                    )
+                ) {
+                    DedupDecision.ACCEPTED -> {
+                        if (onEnvelopeAcceptedForRelay != null) {
+                            val relayTask: suspend () -> Unit = {
+                                runCatching { onEnvelopeAcceptedForRelay(peerDeviceId, envelope) }
+                                    .onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        logger.warn(err) {
+                                            "Failed relaying WS SyncEventEnvelope ${envelope.eventId}"
+                                        }
+                                    }
+                            }
+                            if (asyncRelayDispatcher != null) {
+                                asyncRelayDispatcher(relayTask)
+                            } else {
+                                relayTask()
+                            }
+                        }
+                        V4PasteAckResponse(status = "ACCEPTED", eventId = envelope.eventId)
+                    }
+                    DedupDecision.DUPLICATE_ACK ->
+                        V4PasteAckResponse(status = "DUPLICATE_ACK", eventId = envelope.eventId)
+                    DedupDecision.EXPIRED_REPLAY ->
+                        V4PasteAckResponse(
+                            status = "EXPIRED_REPLAY",
+                            eventId = envelope.eventId,
+                            errorCode = "EXPIRED_REPLAY",
+                        )
+                    DedupDecision.INVALID_SEQ ->
+                        V4PasteAckResponse(
+                            status = "ERROR",
+                            eventId = envelope.eventId,
+                            errorCode = "PASTE_COMMIT_FAILED",
+                        )
+                }
+            }
+        }
+    }
+}
+
+private suspend fun handleWsV4PasteCatchupReq(
+    crypto: SyncV4CryptoGateway,
+    syncGroupService: SyncGroupService,
+    sessionRegistry: L1SessionRegistry,
+    conn: LiveWsV4Connection,
+    sessionHandle: Long,
+    peerDeviceId: String,
+    allowSend: Boolean,
+    plaintext: ByteArray,
+    json: Json,
+    onBuildCatchupPage: (
+        suspend (peerDeviceId: String, request: WsV4PasteCatchupReqPayload) -> WsV4CatchupPage
+    )?,
+) {
+    if (!allowSend || onBuildCatchupPage == null) return
+    val req =
+        runCatching {
+            json.decodeFromString<WsV4PasteCatchupReqPayload>(plaintext.decodeToString())
+        }.getOrNull() ?: return
+    if (req.groupId != syncGroupService.getActiveGroup().groupId) return
+    val page =
+        runCatching { onBuildCatchupPage(peerDeviceId, req) }
+            .getOrElse { err ->
+                if (err is CancellationException) throw err
+                logger.warn(err) { "Failed building catch-up page for $peerDeviceId" }
+                return
+            }
+    val lastIndex = page.envelopes.lastIndex
+    page.envelopes.forEachIndexed { index, env ->
+        val sent =
+            sendEncryptedWsV4Frame(
+                crypto = crypto,
+                sessionRegistry = sessionRegistry,
+                conn = conn,
+                sessionHandle = sessionHandle,
+                frameType = WsV4FrameType.PASTE_CATCHUP_RESP,
+                plaintext =
+                    json
+                        .encodeToString(
+                            WsV4PasteCatchupRespPayload(
+                                groupId = req.groupId,
+                                envelope = env,
+                                hasMore = page.hasMore && index == lastIndex,
+                            ),
+                        ).encodeToByteArray(),
+            )
+        if (sent.isFailure) return
+    }
+}
+
+private suspend fun handleWsV4FileChunkReq(
+    crypto: SyncV4CryptoGateway,
+    syncGroupService: SyncGroupService,
+    sessionRegistry: L1SessionRegistry,
+    conn: LiveWsV4Connection,
+    sessionHandle: Long,
+    peerDeviceId: String,
+    plaintext: ByteArray,
+    json: Json,
+    onPullFile: (suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray?)?,
+) {
+    val req =
+        runCatching {
+            json.decodeFromString<WsV4FileChunkReqPayload>(plaintext.decodeToString())
+        }.getOrNull() ?: return
+    val member =
+        syncGroupService
+            .getActiveMembers()
+            .firstOrNull {
+                it.deviceId == peerDeviceId && it.state == GroupMemberRecord.STATE_ACTIVE
+            }
+    if (member == null || !member.allowSend || onPullFile == null) {
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.FILE_CHUNK_RESP,
+            requestId = req.requestId,
+            data = null,
+            error = true,
+        )
+        return
+    }
+    val pullResult = runCatching { onPullFile(peerDeviceId, req.pullRequestJson, req.chunkIndex) }
+    if (pullResult.isFailure) {
+        val err = pullResult.exceptionOrNull()
+        if (err is CancellationException) throw err
+        logger.warn(err) { "WS FILE_CHUNK_REQ failed for ${req.requestId} from $peerDeviceId" }
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.FILE_CHUNK_RESP,
+            requestId = req.requestId,
+            data = null,
+            error = true,
+        )
+    } else {
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.FILE_CHUNK_RESP,
+            requestId = req.requestId,
+            data = pullResult.getOrNull(),
+            error = false,
+        )
+    }
+}
+
+private suspend fun handleWsV4IconReq(
+    crypto: SyncV4CryptoGateway,
+    syncGroupService: SyncGroupService,
+    sessionRegistry: L1SessionRegistry,
+    conn: LiveWsV4Connection,
+    sessionHandle: Long,
+    peerDeviceId: String,
+    plaintext: ByteArray,
+    json: Json,
+    onPullIcon: (suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray?)?,
+) {
+    val req =
+        runCatching {
+            json.decodeFromString<WsV4IconReqPayload>(plaintext.decodeToString())
+        }.getOrNull() ?: return
+    val member =
+        syncGroupService
+            .getActiveMembers()
+            .firstOrNull {
+                it.deviceId == peerDeviceId && it.state == GroupMemberRecord.STATE_ACTIVE
+            }
+    if (member == null || !member.allowSend || onPullIcon == null) {
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.ICON_RESP,
+            requestId = req.requestId,
+            data = null,
+            error = true,
+        )
+        return
+    }
+    val originDeviceId = req.originDeviceId?.trim()?.takeIf { it.isNotBlank() }
+    val pullResult =
+        runCatching {
+            if (req.source.isBlank()) null else onPullIcon(peerDeviceId, req.source, originDeviceId)
+        }
+    if (pullResult.isFailure) {
+        val err = pullResult.exceptionOrNull()
+        if (err is CancellationException) throw err
+        logger.warn(err) { "WS ICON_REQ failed for ${req.requestId} from $peerDeviceId" }
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.ICON_RESP,
+            requestId = req.requestId,
+            data = null,
+            error = true,
+        )
+    } else {
+        sendWsV4BinaryPullResponse(
+            crypto = crypto,
+            sessionRegistry = sessionRegistry,
+            conn = conn,
+            sessionHandle = sessionHandle,
+            frameType = WsV4FrameType.ICON_RESP,
+            requestId = req.requestId,
+            data = pullResult.getOrNull(),
+            error = false,
+        )
+    }
+}
+
 suspend fun receiveEncryptedWsV4Frame(
     crypto: SyncV4CryptoGateway,
     sessionHandle: Long,
     incoming: ReceiveChannel<Frame>,
+    onCloseFrame: ((CloseReason?) -> Unit)? = null,
 ): Pair<Byte, ByteArray>? {
-    val raw = receiveBinaryPayload(incoming) ?: return null
+    val raw = receiveBinaryPayload(incoming, onCloseFrame) ?: return null
     val parsed = parseEncryptedWsV4WireFrame(raw) ?: error("Malformed encrypted WS v4 frame")
     val codecs = getCodecsUtils()
     val opened =
@@ -1232,15 +2325,55 @@ suspend fun receiveEncryptedWsV4Frame(
     return parsed.frameType to plaintext
 }
 
-private suspend fun receiveBinaryPayload(incoming: ReceiveChannel<Frame>): ByteArray? {
-    for (frame in incoming) {
-        when (frame) {
+private suspend fun receiveBinaryPayload(
+    incoming: ReceiveChannel<Frame>,
+    onCloseFrame: ((CloseReason?) -> Unit)? = null,
+): ByteArray? {
+    while (true) {
+        val received = incoming.receiveCatching()
+        if (received.isClosed) return null
+        when (val frame = received.getOrNull()) {
             is Frame.Binary -> return frame.readBytes()
-            is Frame.Close -> return null
+            is Frame.Close -> {
+                onCloseFrame?.invoke(frame.readReason())
+                return null
+            }
             else -> continue
         }
     }
-    return null
+}
+
+private fun collectKnownActivePeerEndpoints(
+    activeMembers: List<GroupMemberRecord>,
+    localDeviceId: String,
+    excludePeerId: String,
+    gossipEndpointProvider: GossipEndpointProvider?,
+    channelArbiter: PeerChannelArbiterService?,
+): Map<String, List<String>> {
+    val gossipMap = gossipEndpointProvider?.snapshotEndpoints().orEmpty()
+    val activeChannels = channelArbiter?.activeChannels?.value.orEmpty()
+    val result = LinkedHashMap<String, List<String>>()
+    activeMembers.forEach { member ->
+        val memberId = member.deviceId
+        if (member.state != GroupMemberRecord.STATE_ACTIVE ||
+            memberId == localDeviceId ||
+            memberId == excludePeerId
+        ) {
+            return@forEach
+        }
+        val combined =
+            buildList {
+                activeChannels[memberId]?.endpoint?.takeIf { it.isNotBlank() }?.let { add(it) }
+                gossipMap[memberId].orEmpty().forEach { ep -> if (ep.isNotBlank()) add(ep) }
+            }.distinct()
+        if (combined.isNotEmpty()) {
+            result[memberId] = combined
+        }
+    }
+    return result
 }
 
 private const val WS_V4_HANDSHAKE_TIMEOUT_MS: Long = 10_000L
+private const val MAX_CATCHUP_PAGES: Int = 20
+private const val WS_V4_MAX_CONCURRENT_ASYNC_TASKS: Int = 4
+private const val WS_V4_SHUTDOWN_JOIN_TIMEOUT_MS: Long = 2_000L

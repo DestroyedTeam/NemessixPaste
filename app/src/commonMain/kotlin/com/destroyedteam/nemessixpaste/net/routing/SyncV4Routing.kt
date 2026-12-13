@@ -42,9 +42,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -148,8 +148,8 @@ fun Routing.syncV4Routing(
         { _, _, _ -> "[]".encodeToByteArray() },
     onPullFile: suspend (peerDeviceId: String, requestJson: String, chunkIndex: Int) -> ByteArray? =
         { _, _, _ -> null },
-    onPullIcon: suspend (peerDeviceId: String, source: String) -> ByteArray? =
-        { _, _ -> null },
+    onPullIcon: suspend (peerDeviceId: String, source: String, originDeviceId: String?) -> ByteArray? =
+        { _, _, _ -> null },
     onRosterSync: (suspend (peerDeviceId: String, request: RosterSyncRequest) -> RosterSyncResponse)? = null,
     onGroupMerge: (suspend (peerDeviceId: String, request: GroupMergeHttpRequest) -> GroupMergeHttpResponse)? = null,
     onLegacyUpgradeRequest: (
@@ -159,6 +159,9 @@ fun Routing.syncV4Routing(
         suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
     )? = null,
     nowMs: () -> Long = { DateUtils.nowEpochMilliseconds() },
+    onEnvelopeAcceptedForRelay: (
+        suspend (sourcePeerDeviceId: String, envelope: SyncEventEnvelope) -> Unit
+    )? = null,
 ) {
     val codecs = getCodecsUtils()
     val json =
@@ -905,7 +908,8 @@ fun Routing.syncV4Routing(
                             put("hopPath", buildJsonArray { envelope.hopPath.forEach { add(it) } })
                         }.toString(),
                     ).getOrNull()
-            if (hopResp != null && hopResp["valid"]?.jsonPrimitive?.booleanOrNull == false) {
+            val verdict = hopResp?.get("verdict")?.jsonPrimitive?.contentOrNull
+            if (verdict == "LoopDetected" || verdict == "InvalidHopId") {
                 return@handleL1EncryptedRequest L1PlaintextResponse(
                     httpStatus = 200,
                     bodyBytes =
@@ -996,7 +1000,14 @@ fun Routing.syncV4Routing(
                                 manifestJson = outcome.manifestJson,
                             )
                         ) {
-                            DedupDecision.ACCEPTED ->
+                            DedupDecision.ACCEPTED -> {
+                                runCatching { onEnvelopeAcceptedForRelay?.invoke(peerDeviceId, envelope) }
+                                    .onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        logger.warn(err) {
+                                            "Failed relaying SyncEventEnvelope ${envelope.eventId}"
+                                        }
+                                    }
                                 L1PlaintextResponse(
                                     httpStatus = 200,
                                     bodyBytes =
@@ -1008,6 +1019,7 @@ fun Routing.syncV4Routing(
                                                 ),
                                             ).encodeToByteArray(),
                                 )
+                            }
 
                             DedupDecision.DUPLICATE_ACK ->
                                 L1PlaintextResponse(
@@ -1123,7 +1135,12 @@ fun Routing.syncV4Routing(
                 )
             }
             val source = call.parameters["source"].orEmpty()
-            val iconBytes = if (source.isNotBlank()) onPullIcon(peerDeviceId, source) else null
+            val originDeviceId =
+                call.request.queryParameters["originDeviceId"]
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            val iconBytes =
+                if (source.isNotBlank()) onPullIcon(peerDeviceId, source, originDeviceId) else null
             if (iconBytes == null) {
                 L1PlaintextResponse(
                     httpStatus = 404,

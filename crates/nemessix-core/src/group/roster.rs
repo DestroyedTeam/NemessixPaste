@@ -37,6 +37,10 @@ pub const WRAPPED_GSK_CIPHERTEXT_LEN: usize = 48;
 pub const MAX_MERGE_PROOF_DEPTH: usize = 8;
 /// Cumulative event budget across top-level roster + all nested `GROUP_MERGE` proofs (R2-NEW-01).
 pub const MAX_TOTAL_EVENTS_BUDGET: usize = 16_384;
+/// Maximum raw byte/char length accepted for `RosterOp::RenameGroup` before trimming (PR50-P2-01).
+pub const MAX_RAW_GROUP_NAME_LEN: usize = 256;
+/// Maximum trimmed Unicode scalar count accepted for `RosterOp::RenameGroup`.
+pub const MAX_TRIMMED_GROUP_NAME_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterError {
@@ -53,6 +57,7 @@ pub enum RosterError {
     EventIdMismatch { expected: String, actual: String },
     InvalidActorSignature(String),
     UnauthorizedActor { event_id: String, actor: String, reason: String },
+    InvalidGroupName(String),
     InvalidJoinIntent(String),
     InvalidRevokeSpec(String),
     InvalidEndorseSpec(String),
@@ -212,7 +217,7 @@ pub struct CheckpointSpec {
     pub snapshot_revoked_ids: Vec<String>,
 }
 
-/// Complete closed set of 8 `RosterEvent` operation types (RFC-004 v2.1 §2.3.1).
+/// Signed roster operations, including the group-name extension to RFC-004.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RosterOp {
@@ -226,6 +231,8 @@ pub enum RosterOp {
         computed_machine_hint: Option<String>,
         key_rotation: KeyRotationSpec,
     },
+    #[serde(rename_all = "camelCase")]
+    RenameGroup { new_group_name: String },
     #[serde(rename_all = "camelCase")]
     AddMember {
         join_intent: JoinIntent,
@@ -261,6 +268,7 @@ impl RosterOp {
     pub fn op_type_str(&self) -> &'static str {
         match self {
             Self::Genesis { .. } => "GENESIS",
+            Self::RenameGroup { .. } => "RENAME_GROUP",
             Self::AddMember { .. } => "ADD_MEMBER",
             Self::RevokeMember { .. } => "REVOKE_MEMBER",
             Self::ReplaceMember { .. } => "REPLACE_MEMBER",
@@ -280,7 +288,7 @@ impl RosterOp {
             Self::AddMember { key_rotation, .. } | Self::GroupMerge { key_rotation, .. } => {
                 key_rotation.as_ref()
             }
-            Self::EndorseMember { .. } | Self::Checkpoint { .. } => None,
+            Self::RenameGroup { .. } | Self::EndorseMember { .. } | Self::Checkpoint { .. } => None,
         }
     }
 }
@@ -593,6 +601,9 @@ fn encode_op(op: &RosterOp) -> Result<Vec<u8>, RosterError> {
             w.write_bytes(6, creator_kx_pub)?;
             w.write_opt_str(7, computed_machine_hint.as_deref())?;
             w.write_bytes(8, &encode_key_rotation(key_rotation)?)?;
+        }
+        RosterOp::RenameGroup { new_group_name } => {
+            w.write_str(2, new_group_name.as_str())?;
         }
         RosterOp::AddMember {
             join_intent,
@@ -1123,6 +1134,9 @@ fn compile_roster_with_budget(
         // Per-op cryptographic & semantic validation in Anc(e)
         match &ev.op {
             RosterOp::Genesis { .. } => unreachable!(),
+            RosterOp::RenameGroup { new_group_name } => {
+                validate_rename_group_name(new_group_name)?;
+            }
             RosterOp::AddMember {
                 join_intent,
                 key_rotation,
@@ -1290,6 +1304,42 @@ fn compile_roster_with_budget(
         &verified_merges,
         pruned_checkpoint_root.as_deref(),
     )
+}
+
+fn is_bidi_control_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
+fn validate_rename_group_name(new_name: &str) -> Result<(), RosterError> {
+    if new_name.len() > MAX_RAW_GROUP_NAME_LEN
+        || new_name.chars().count() > MAX_RAW_GROUP_NAME_LEN
+    {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group raw name exceeds 256 bytes/chars".into(),
+        ));
+    }
+    if new_name
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control_char(c))
+    {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group name must not contain control or bidi override characters".into(),
+        ));
+    }
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_TRIMMED_GROUP_NAME_CHARS {
+        return Err(RosterError::InvalidGroupName(
+            "rename_group name must be 1..=64 chars".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn verify_actor_sig(ev: &RosterEvent, sign_pub: &[u8; 32]) -> Result<(), RosterError> {
@@ -2299,6 +2349,11 @@ fn compile_validated_subset(
                     latest_checkpoint_id = Some(ev.event_id.clone());
                 }
             }
+            RosterOp::RenameGroup { new_group_name } => {
+                if !cut {
+                    group_name = new_group_name.trim().to_string();
+                }
+            }
             RosterOp::RevokeMember { .. }
             | RosterOp::EndorseMember { .. }
             | RosterOp::RotateKey { .. } => {}
@@ -2466,6 +2521,78 @@ mod tests {
         };
         ji.sign(target.sign_secret()).unwrap();
         ji
+    }
+
+    #[test]
+    fn rename_group_requires_admin_and_converges_in_topological_order() {
+        let admin = DeviceIdentity::from_seeds([1; 32], [11; 32]);
+        let member = DeviceIdentity::from_seeds([2; 32], [12; 32]);
+        let gid = "npg_rename_group";
+        let genesis = build_and_sign_event(
+            gid, 1, vec![], admin.device_id(), admin.sign_secret(), 1,
+            RosterOp::Genesis {
+                group_name: "Before".into(),
+                creator_display_name: "Admin".into(),
+                creator_platform: "MACOS".into(),
+                creator_sign_pub: *admin.sign_public(),
+                creator_kx_pub: *admin.kx_public(),
+                computed_machine_hint: None,
+                key_rotation: make_key_rotation(gid, 1, 1, &[], &admin, &[&admin], &[42; 32]),
+            },
+        ).unwrap();
+        let parents = vec![genesis.event_id.clone()];
+        let add = build_and_sign_event(
+            gid, 2, parents.clone(), admin.device_id(), admin.sign_secret(), 2,
+            RosterOp::AddMember {
+                join_intent: make_signed_join_intent(
+                    gid, &admin, &member, MemberRole::Member, parents, "Member",
+                ),
+                computed_machine_hint: None,
+                key_rotation: None,
+            },
+        ).unwrap();
+        let rename = |actor: &DeviceIdentity, name: &str| {
+            build_and_sign_event(
+                gid, 3, vec![add.event_id.clone()], actor.device_id(), actor.sign_secret(), 3,
+                RosterOp::RenameGroup { new_group_name: name.into() },
+            ).unwrap()
+        };
+        let compile = |event| compile_roster(&[genesis.clone(), add.clone(), event]);
+        assert!(matches!(compile(rename(&member, "Forbidden")), Err(RosterError::UnauthorizedActor { .. })));
+        for invalid in [
+            String::new(),
+            "  ".into(),
+            "x".repeat(65),
+            format!("{}Valid", " ".repeat(256)),
+            "Line1\nLine2".into(),
+            "Alert\u{0007}Bell".into(),
+            "Nul\0Byte".into(),
+            "Esc\u{001B}[31m".into(),
+            "Spoof\u{202E}txt.exe".into(),
+            "\u{2066}Isolate\u{2069}".into(),
+            "\u{200F}RtlMark".into(),
+            "\u{061C}ArabicMark".into(),
+        ] {
+            assert!(
+                matches!(compile(rename(&admin, &invalid)), Err(RosterError::InvalidGroupName(_))),
+                "expected InvalidGroupName for {invalid:?}"
+            );
+        }
+        let max_emoji = "\u{1F989}".repeat(64);
+        assert_eq!(compile(rename(&admin, &max_emoji)).unwrap().group_name, max_emoji);
+        let name = "\u{540C}".repeat(64);
+        let first = rename(&admin, &format!("  {name}  "));
+        let compiled = compile(first.clone()).unwrap();
+        assert_eq!(compiled.group_name, name);
+        assert_eq!(compiled.active_key_epoch, 1);
+        let second = rename(&admin, "Other");
+        let mut events = vec![genesis, add, first, second];
+        let forward = compile_roster(&events).unwrap();
+        events.reverse();
+        let reverse = compile_roster(&events).unwrap();
+        assert!(forward.group_name == name || forward.group_name == "Other");
+        assert_eq!(forward.group_name, reverse.group_name);
+        assert_eq!(forward.compiled_state_hash, reverse.compiled_state_hash);
     }
 
     #[test]

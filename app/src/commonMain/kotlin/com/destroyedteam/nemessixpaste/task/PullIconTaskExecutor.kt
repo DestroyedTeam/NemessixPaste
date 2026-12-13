@@ -63,7 +63,13 @@ class PullIconTaskExecutor(
                         }
 
                         if (syncV4PastePipeline?.isV4Peer(appInstanceId) == true) {
-                            val pulled = syncV4PastePipeline.pullIconOverV4(appInstanceId, source, iconPath)
+                            val pulled =
+                                syncV4PastePipeline.pullIconOverV4(
+                                    peerDeviceId = appInstanceId,
+                                    source = source,
+                                    iconPath = iconPath,
+                                    pasteDataId = pasteData.id,
+                                )
                             return@withLock if (pulled) {
                                 logger.info { "Success to pull icon via SyncGroup v4" }
                                 SuccessPasteTaskResult()

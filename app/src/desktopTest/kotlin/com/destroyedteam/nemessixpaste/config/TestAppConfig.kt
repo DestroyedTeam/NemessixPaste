@@ -39,12 +39,14 @@ data class TestAppConfig(
     override val enableSyncFile: Boolean = true,
     override val enableSyncColor: Boolean = true,
     override val enableRemoteShowPairingCode: Boolean = true,
+    override val enableClipboardRelay: Boolean = false,
 ) : AppConfig {
     override fun copy(
         key: String,
         value: Any,
     ): TestAppConfig =
         when (key) {
+            "enableClipboardRelay" -> copy(enableClipboardRelay = toBoolean(value))
             "enableSync" -> copy(enableSync = toBoolean(value))
             "enableRemoteShowPairingCode" -> copy(enableRemoteShowPairingCode = toBoolean(value))
             else -> this

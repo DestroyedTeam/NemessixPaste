@@ -17,6 +17,8 @@ data class L1SessionEntry(
     val frameCount: Long = 0L,
     val peerActiveKeyEpoch: Long = 0L,
     val peerHeadHashes: List<String> = emptyList(),
+    val isWebSocketSession: Boolean = false,
+    val httpReusable: Boolean = true,
 )
 
 data class PendingL1Handshake(
@@ -63,9 +65,16 @@ class L1SessionRegistry(
         var replacedHandle: Long? = null
         mutex.withLock {
             val prev = bySessionId.put(entry.sessionIdB64, entry)
-            if (prev != null && prev.handle != entry.handle) {
-                replacedHandle = prev.handle
-                sessionIdsByPeer[prev.peerDeviceId]?.remove(prev.sessionIdB64)
+            if (prev != null) {
+                if (prev.peerDeviceId != entry.peerDeviceId) {
+                    sessionIdsByPeer[prev.peerDeviceId]?.remove(prev.sessionIdB64)
+                    if (sessionIdsByPeer[prev.peerDeviceId]?.isEmpty() == true) {
+                        sessionIdsByPeer.remove(prev.peerDeviceId)
+                    }
+                }
+                if (prev.handle != entry.handle) {
+                    replacedHandle = prev.handle
+                }
             }
             sessionIdsByPeer.getOrPut(entry.peerDeviceId) { LinkedHashSet() }.add(entry.sessionIdB64)
         }
@@ -121,12 +130,13 @@ class L1SessionRegistry(
                 if (ids.isEmpty()) {
                     sessionIdsByPeer.remove(peerDeviceId)
                 }
+                val reusable = valid.filter { it.httpReusable }
                 if (preferredChannelGen != null) {
-                    valid
+                    reusable
                         .filter { it.channelGeneration == preferredChannelGen }
                         .maxByOrNull { it.createdAtMs }
                 } else {
-                    valid.maxWithOrNull(
+                    reusable.maxWithOrNull(
                         compareBy<L1SessionEntry> { it.channelGeneration }
                             .thenBy { it.createdAtMs },
                     )
@@ -167,6 +177,43 @@ class L1SessionRegistry(
         return stillValid
     }
 
+    suspend fun markHttpReusable(sessionIdB64: String) {
+        mutex.withLock {
+            val entry = bySessionId[sessionIdB64] ?: return@withLock
+            if (!entry.httpReusable) {
+                bySessionId[sessionIdB64] = entry.copy(httpReusable = true)
+            }
+        }
+    }
+
+    /**
+     * Removes a stale HTTP-only session (closing its native handle), or detaches a live
+     * WebSocket-owned session from HTTP reuse without destroying its active WS native handle.
+     */
+    suspend fun detachOrRemoveHttpSession(sessionIdB64: String): Boolean {
+        val removed =
+            mutex.withLock {
+                val entry = bySessionId[sessionIdB64] ?: return@withLock null
+                if (entry.isWebSocketSession) {
+                    bySessionId[sessionIdB64] = entry.copy(httpReusable = false)
+                    return@withLock null
+                }
+                bySessionId.remove(sessionIdB64)
+                sessionIdsByPeer[entry.peerDeviceId]?.remove(sessionIdB64)
+                if (sessionIdsByPeer[entry.peerDeviceId]?.isEmpty() == true) {
+                    sessionIdsByPeer.remove(entry.peerDeviceId)
+                }
+                entry
+            } ?: return false
+        closeHandleQuietly(removed.handle)
+        return true
+    }
+
+    /**
+     * Atomically removes [sessionIdB64] and closes its native Rust handle at most once.
+     * Idempotent and safe when invoked concurrently from WebSocket `finally` teardown and
+     * L1 HTTP dead-handle (`unknown sync handle`) retry recovery.
+     */
     suspend fun removeSession(sessionIdB64: String): Boolean {
         val removed =
             mutex.withLock {

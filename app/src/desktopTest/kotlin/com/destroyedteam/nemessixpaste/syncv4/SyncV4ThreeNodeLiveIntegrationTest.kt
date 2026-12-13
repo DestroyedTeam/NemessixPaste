@@ -264,7 +264,7 @@ class SyncV4ThreeNodeLiveIntegrationTest {
             L1SessionRegistry(
                 crypto = crypto,
                 onPeerSessionsEvicted = { peerId, _ ->
-                    activeConnections.closePeerConnections(peerId, "Peer revoked or evicted")
+                    activeConnections.closePeerConnections(peerId, "L1 session evicted")
                 },
             )
         val writtenClipboardPastes = CopyOnWriteArrayList<PasteData>()
@@ -307,8 +307,8 @@ class SyncV4ThreeNodeLiveIntegrationTest {
                 legacySyncRuntimeInfoDao = syncRuntimeInfoDao,
                 localLegacyAppInstanceIdProvider = { legacyAppInstanceId },
                 onMemberRevoked = { revokedDeviceId ->
+                    activeConnections.closePeerConnectionsForRevocation(revokedDeviceId)
                     sessionRegistry.evictPeer(revokedDeviceId)
-                    activeConnections.closePeerConnections(revokedDeviceId, "Member revoked")
                 },
                 onRosterMutated = {
                     if (::runtimeService.isInitialized) {

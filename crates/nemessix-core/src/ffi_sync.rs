@@ -541,6 +541,7 @@ pub unsafe extern "C" fn nemessix_core_sync_token_machine_op(req_json: *const c_
                     return Ok(d);
                 }
                 "beginApproval" => sm.begin_approval(r.claimant_id.clone().unwrap_or_default(), r.now_ms).map(|_| ()),
+                "cancelApproval" => sm.cancel_approval(r.claimant_id.as_deref().unwrap_or_default(), r.now_ms),
                 "approveAndConsume" => sm.approve_and_consume(&r.claimant_id.clone().unwrap_or_default(), r.now_ms),
                 "rejectOrRevoke" => sm.reject_or_revoke(r.now_ms),
                 "consumeUnattended" => sm.consume_unattended(r.now_ms),

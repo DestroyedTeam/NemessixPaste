@@ -71,6 +71,7 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
     var remove by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
     var removing by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
     var removeUnconfirmed by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf(false) }
+    var removeError by remember(syncRuntimeInfo.appInstanceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(removing) {
         if (removing) {
             delay(30_000)
@@ -101,28 +102,51 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
         }
     }
     if (remove) {
-        ManagementRemoveDeviceDialog(syncRuntimeInfo.getDeviceDisplayName(), onCancel = {
-            remove = false
-            if (visible) restoreFocus = removeFocus
-        }) {
-            remove = false
-            removing = true
-            // Dispatch is not success. The provider returns only when the observed device disappears.
-            sync.removeSyncHandler(id)
-            if (member != null && syncGroupService != null) {
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            syncGroupService.revokeMember(member.deviceId, "user_removed")
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        // Sync handler removal has already been dispatched.
-                    }
+        ManagementRemoveDeviceDialog(
+            name = syncRuntimeInfo.getDeviceDisplayName(),
+            onCancel = {
+                if (!removing) {
+                    remove = false
+                    if (visible) restoreFocus = removeFocus
                 }
-            }
-        }
+            },
+            onRemove = {
+                if (removing) return@ManagementRemoveDeviceDialog
+                remove = false
+                removing = true
+                removeUnconfirmed = false
+                removeError = null
+                if (member != null && syncGroupService != null) {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                syncGroupService.revokeMember(member.deviceId, "user_removed")
+                            }.onSuccess {
+                                // Dispatch is not success; the provider returns when the peer disappears.
+                                sync.removeSyncHandler(id)
+                            }.onFailure { err ->
+                                removing = false
+                                removeUnconfirmed = true
+                                removeError =
+                                    err.message?.takeIf { it.isNotBlank() }
+                                        ?: copywriter.getText("management_device_action_failed")
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (err: Exception) {
+                            removing = false
+                            removeUnconfirmed = true
+                            removeError =
+                                err.message?.takeIf { it.isNotBlank() }
+                                    ?: copywriter.getText("management_device_action_failed")
+                        }
+                    }
+                } else {
+                    // Dispatch is not success. The provider returns only when the observed device disappears.
+                    sync.removeSyncHandler(id)
+                }
+            },
+        )
     }
     ManagementDeviceDetailContent(
         device = syncRuntimeInfo,
@@ -144,9 +168,13 @@ internal fun DeviceScope.ManagementDeviceDetailPane() {
             }
         },
         onEdit = { edit = true },
-        onRemove = { remove = true },
+        onRemove = {
+            removeError = null
+            remove = true
+        },
         removing = removing,
         removeUnconfirmed = removeUnconfirmed,
+        removeError = removeError,
         editModifier = Modifier.focusRequester(editFocus),
         removeModifier = Modifier.focusRequester(removeFocus),
         details = {
@@ -179,6 +207,7 @@ internal fun ManagementDeviceDetailContent(
     onRemove: () -> Unit,
     removing: Boolean = false,
     removeUnconfirmed: Boolean = false,
+    removeError: String? = null,
     editModifier: Modifier = Modifier,
     removeModifier: Modifier = Modifier,
     details: @Composable () -> Unit = {},
@@ -289,6 +318,17 @@ internal fun ManagementDeviceDetailContent(
                     color = palette.secondary,
                     fontSize = 12.sp,
                 )
+            } else if (removeError != null) {
+                Text(
+                    removeError,
+                    Modifier
+                        .padding(
+                            top = 8.dp,
+                        ).testTag("device.remove-error")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    color = palette.danger,
+                    fontSize = 12.sp,
+                )
             }
         }
         item("retained-controls") {
@@ -302,19 +342,44 @@ internal fun ManagementRemoveDeviceDialog(
     name: String,
     onCancel: () -> Unit,
     onRemove: () -> Unit,
+    busy: Boolean = false,
+    errorMessage: String? = null,
 ) {
     val copywriter = koinInject<GlobalCopywriter>()
+    val palette = LocalManagementPalette.current
     val cancelFocus = remember { FocusRequester() }
     AlertDialog(
         modifier = Modifier.testTag("management.dialog"),
-        onDismissRequest = onCancel,
+        onDismissRequest = {
+            if (!busy) onCancel()
+        },
         title = { Text(copywriter.getText("management_remove_title", name), Modifier.testTag("dialog.title")) },
-        text = { Text(copywriter.getText("management_remove_description"), Modifier.testTag("dialog.remove-body")) },
-        confirmButton = { ManagementAction("dialog.remove", copywriter.getText("remove_device"), onClick = onRemove) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(copywriter.getText("management_remove_description"), Modifier.testTag("dialog.remove-body"))
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage,
+                        modifier = Modifier.testTag("dialog.remove-error"),
+                        color = palette.danger,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            ManagementAction(
+                "dialog.remove",
+                copywriter.getText("remove_device"),
+                enabled = !busy,
+                onClick = onRemove,
+            )
+        },
         dismissButton = {
             ManagementAction(
                 "dialog.cancel",
                 copywriter.getText("cancel"),
+                enabled = !busy,
                 modifier = Modifier.focusRequester(cancelFocus),
                 onClick = onCancel,
             )

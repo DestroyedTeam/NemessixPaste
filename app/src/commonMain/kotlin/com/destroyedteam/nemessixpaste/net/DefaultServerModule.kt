@@ -6,6 +6,7 @@ import com.destroyedteam.nemessixpaste.app.AppTokenApi
 import com.destroyedteam.nemessixpaste.config.CommonConfigManager
 import com.destroyedteam.nemessixpaste.db.paste.PasteDao
 import com.destroyedteam.nemessixpaste.db.syncgroup.PasteEventIndexRecord
+import com.destroyedteam.nemessixpaste.db.syncgroup.SyncGroupDao
 import com.destroyedteam.nemessixpaste.dto.pull.PullFileRequest
 import com.destroyedteam.nemessixpaste.dto.sync.SyncInfo
 import com.destroyedteam.nemessixpaste.exception.StandardErrorCode
@@ -30,12 +31,15 @@ import com.destroyedteam.nemessixpaste.net.ws.WS_MAX_FRAME_SIZE
 import com.destroyedteam.nemessixpaste.net.ws.WsMessageHandler
 import com.destroyedteam.nemessixpaste.net.ws.WsSessionManager
 import com.destroyedteam.nemessixpaste.net.ws.WsV4ActiveConnections
+import com.destroyedteam.nemessixpaste.net.ws.WsV4CatchupPage
+import com.destroyedteam.nemessixpaste.net.ws.WsV4PendingPullRequests
 import com.destroyedteam.nemessixpaste.net.ws.wsV4Routing
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingProtocolV3Service
 import com.destroyedteam.nemessixpaste.pairing.v3.PairingVersionCoordinator
 import com.destroyedteam.nemessixpaste.paste.CacheManager
 import com.destroyedteam.nemessixpaste.paste.PasteData
 import com.destroyedteam.nemessixpaste.paste.PasteReleaseService
+import com.destroyedteam.nemessixpaste.paste.PasteState
 import com.destroyedteam.nemessixpaste.paste.PasteboardService
 import com.destroyedteam.nemessixpaste.path.UserDataPathProvider
 import com.destroyedteam.nemessixpaste.secure.SecureKeyPairSerializer
@@ -125,11 +129,11 @@ open class DefaultServerModule(
     private val onPairingMergeExchange: (
         suspend (sourceIp: String, request: PairingMergeExchangeRequest) -> PairingMergeExchangeResponse
     )? = null,
+    private val wsV4PendingPullRequests: WsV4PendingPullRequests? = null,
 ) : ServerModule {
 
     private val logger = KotlinLogging.logger {}
     private val codecs = getCodecsUtils()
-    private val fileUtils = getFileUtils()
     private val jsonUtils = getJsonUtils()
 
     override fun installModules(): Application.() -> Unit =
@@ -244,24 +248,42 @@ open class DefaultServerModule(
                             syncV4PastePipeline?.receiveAndPersistV4Envelope(peerDeviceId, envelope)
                                 ?: handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
                         },
-                        onPullPasteBatch = { _, createTime, limit ->
+                        onPullPasteBatch = { peerDeviceId, createTime, limit ->
                             val clamped = limit.coerceIn(1L, 50L)
-                            val list =
-                                if (createTime != null) {
-                                    pasteDao.getRecentPasteDataAfterCreateTime(createTime, clamped)
+                            val pipeline = syncV4PastePipeline
+                            if (pipeline != null) {
+                                val memberJoinedAtMs = pipeline.resolveMemberJoinedAtMsForPeer(peerDeviceId)
+                                if (memberJoinedAtMs <= 0L) {
+                                    "[]".encodeToByteArray()
                                 } else {
-                                    pasteDao.getRecentPasteDataByAppInstanceId(clamped)
+                                    val effectiveAfter = maxOf(createTime ?: 0L, memberJoinedAtMs - 1L)
+                                    val list =
+                                        pasteDao
+                                            .getRecentPasteDataAfterCreateTime(effectiveAfter, clamped)
+                                            .filter { it.createTime >= memberJoinedAtMs }
+                                    jsonUtils.JSON.encodeToString(list).encodeToByteArray()
                                 }
-                            jsonUtils.JSON.encodeToString(list).encodeToByteArray()
+                            } else {
+                                val list =
+                                    if (createTime != null) {
+                                        pasteDao.getRecentPasteDataAfterCreateTime(createTime, clamped)
+                                    } else {
+                                        pasteDao.getRecentPasteDataByAppInstanceId(clamped)
+                                    }
+                                jsonUtils.JSON.encodeToString(list).encodeToByteArray()
+                            }
                         },
-                        onPullFile = { _, requestJson, chunkIndex ->
-                            readV4PullFileChunk(requestJson, chunkIndex)
+                        onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                            readV4PullFileChunk(peerDeviceId, requestJson, chunkIndex)
                         },
-                        onPullIcon = { _, source ->
-                            readV4PullIcon(source)
+                        onPullIcon = { _, source, originDeviceId ->
+                            readV4PullIcon(source, originDeviceId)
                         },
                         onLegacyUpgradeRequest = onLegacyUpgradeRequest,
                         onPairingMergeExchange = onPairingMergeExchange,
+                        onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
+                            syncV4PastePipeline?.relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
+                        },
                     )
                     wsV4Routing(
                         crypto = v4Crypto,
@@ -275,6 +297,23 @@ open class DefaultServerModule(
                         onReceivePasteEnvelope = { peerDeviceId, envelope ->
                             syncV4PastePipeline?.receiveAndPersistV4Envelope(peerDeviceId, envelope)
                                 ?: handleIncomingSyncV4Envelope(v4Crypto, v4Group, peerDeviceId, envelope)
+                        },
+                        pendingPullRequests = wsV4PendingPullRequests,
+                        onBuildCatchupRequest = {
+                            syncV4PastePipeline?.buildCatchupRequestPayload()
+                        },
+                        onBuildCatchupPage = { peerDeviceId, request ->
+                            syncV4PastePipeline?.buildCatchupPageForPeer(peerDeviceId, request)
+                                ?: WsV4CatchupPage(emptyList())
+                        },
+                        onEnvelopeAcceptedForRelay = { sourcePeerDeviceId, envelope ->
+                            syncV4PastePipeline?.relayAcceptedEnvelopeIfEnabled(sourcePeerDeviceId, envelope)
+                        },
+                        onPullFile = { peerDeviceId, requestJson, chunkIndex ->
+                            readV4PullFileChunk(peerDeviceId, requestJson, chunkIndex)
+                        },
+                        onPullIcon = { _, source, originDeviceId ->
+                            readV4PullIcon(source, originDeviceId)
                         },
                     )
                 }
@@ -360,47 +399,31 @@ open class DefaultServerModule(
         )
     }
 
-    private suspend fun readV4PullFileChunk(
+    internal suspend fun readV4PullFileChunk(
+        peerDeviceId: String,
         requestJson: String,
         headerChunkIndex: Int,
-    ): ByteArray? {
-        val req =
-            runCatching { jsonUtils.JSON.decodeFromString<PullFileRequest>(requestJson) }.getOrNull() ?: return null
-        val filesIndex = cacheManager.getFilesIndex(req.id) ?: return null
-        val idx = req.chunkIndex.takeIf { it >= 0 } ?: headerChunkIndex
-        val chunk = filesIndex.getChunk(idx) ?: return null
-        return coroutineScope {
-            val channel = ByteChannel(autoFlush = true)
-            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
-            try {
-                fileUtils.readFilesChunk(chunk, channel)
-                channel.close()
-            } catch (e: Throwable) {
-                channel.close(e)
-                throw e
-            }
-            reader.await()
-        }
-    }
+    ): ByteArray? =
+        readV4PullFileChunk(
+            cacheManager = cacheManager,
+            pasteDao = pasteDao,
+            syncGroupDao = syncV4PastePipeline?.syncGroupDao,
+            syncV4PastePipeline = syncV4PastePipeline,
+            peerDeviceId = peerDeviceId,
+            requestJson = requestJson,
+            headerChunkIndex = headerChunkIndex,
+        )
 
-    private suspend fun readV4PullIcon(source: String): ByteArray? {
-        val iconPath =
-            runCatching { userDataPathProvider.resolveIconPath(appInfo.appInstanceId, source) }.getOrNull()
-                ?: return null
-        if (!fileUtils.existFile(iconPath)) return null
-        return coroutineScope {
-            val channel = ByteChannel(autoFlush = true)
-            val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
-            try {
-                fileUtils.readFile(iconPath, channel)
-                channel.close()
-            } catch (e: Throwable) {
-                channel.close(e)
-                throw e
-            }
-            reader.await()
-        }
-    }
+    internal suspend fun readV4PullIcon(
+        source: String,
+        originDeviceId: String? = null,
+    ): ByteArray? =
+        readV4PullIcon(
+            appInfo = appInfo,
+            userDataPathProvider = userDataPathProvider,
+            source = source,
+            originDeviceId = originDeviceId,
+        )
 
     /**
      * The single release path for a peer's pending v2 key exchange. Every
@@ -444,5 +467,130 @@ open class DefaultServerModule(
         } else {
             logger.warn { "trustSyncInfo: $appInstanceId not found in nearby devices or preRegistered" }
         }
+    }
+}
+
+internal suspend fun readV4PullFileChunk(
+    cacheManager: CacheManager,
+    requestJson: String,
+    headerChunkIndex: Int,
+): ByteArray? =
+    readV4PullFileChunk(
+        cacheManager = cacheManager,
+        pasteDao = null,
+        syncGroupDao = null,
+        syncV4PastePipeline = null,
+        peerDeviceId = "",
+        requestJson = requestJson,
+        headerChunkIndex = headerChunkIndex,
+    )
+
+internal suspend fun readV4PullFileChunk(
+    cacheManager: CacheManager,
+    pasteDao: PasteDao?,
+    syncGroupDao: SyncGroupDao?,
+    syncV4PastePipeline: SyncV4PastePipeline?,
+    peerDeviceId: String,
+    requestJson: String,
+    headerChunkIndex: Int,
+): ByteArray? {
+    val jsonUtils = getJsonUtils()
+    val fileUtils = getFileUtils()
+    val memberJoinedAtMs =
+        if (syncV4PastePipeline != null) {
+            val joinedAt = syncV4PastePipeline.resolveMemberJoinedAtMsForPeer(peerDeviceId)
+            if (joinedAt <= 0L) return null
+            joinedAt
+        } else {
+            0L
+        }
+    val req =
+        runCatching { jsonUtils.JSON.decodeFromString<PullFileRequest>(requestJson) }.getOrNull() ?: return null
+    val reqOriginDeviceId = req.originDeviceId?.trim()?.takeIf { it.isNotBlank() }
+    val reqEventId = req.eventId?.trim()?.takeIf { it.isNotBlank() }
+    val reqOriginSeq = req.originSeq
+    val hasExplicitV4Key = reqOriginDeviceId != null || reqEventId != null || reqOriginSeq != null
+    val groupId = syncGroupDao?.getActiveSyncGroup()?.groupId
+    val eventRecord =
+        if (syncGroupDao != null) {
+            when {
+                groupId != null && reqOriginDeviceId != null && reqEventId != null ->
+                    syncGroupDao.getPasteEventByKey(groupId, reqOriginDeviceId, reqEventId)
+                        ?: reqOriginSeq?.let { seq ->
+                            syncGroupDao.getPasteEventByOriginSeq(groupId, reqOriginDeviceId, seq)
+                        }
+                groupId != null && reqOriginDeviceId != null && reqOriginSeq != null ->
+                    syncGroupDao.getPasteEventByOriginSeq(groupId, reqOriginDeviceId, reqOriginSeq)
+                !hasExplicitV4Key ->
+                    syncGroupDao.getPasteEventByPasteDataId(req.id)
+                else -> null
+            }
+        } else {
+            null
+        }
+    val resolvedPasteId =
+        eventRecord?.pasteDataId
+            ?: if (!hasExplicitV4Key) {
+                req.id
+            } else {
+                return null
+            }
+    val pasteRow = pasteDao?.getNoDeletePasteData(resolvedPasteId)
+    if (pasteRow != null && pasteRow.pasteState != PasteState.LOADED) {
+        return null
+    }
+    if (syncV4PastePipeline != null) {
+        val pasteTimestamp = eventRecord?.createdAt ?: pasteRow?.createTime ?: 0L
+        if (pasteTimestamp < memberJoinedAtMs) {
+            return null
+        }
+    }
+    val filesIndex = cacheManager.getFilesIndex(resolvedPasteId) ?: return null
+    val idx = req.chunkIndex.takeIf { it >= 0 } ?: headerChunkIndex
+    val chunk = filesIndex.getChunk(idx) ?: return null
+    return coroutineScope {
+        val channel = ByteChannel(autoFlush = true)
+        val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+        try {
+            fileUtils.readFilesChunk(chunk, channel)
+            channel.close()
+        } catch (e: Throwable) {
+            channel.close(e)
+            throw e
+        }
+        reader.await()
+    }
+}
+
+internal suspend fun readV4PullIcon(
+    appInfo: AppInfo,
+    userDataPathProvider: UserDataPathProvider,
+    source: String,
+    originDeviceId: String? = null,
+): ByteArray? {
+    val fileUtils = getFileUtils()
+    val candidateNamespaces =
+        buildList {
+            originDeviceId?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            add(appInfo.appInstanceId)
+        }.distinct()
+    val iconPath =
+        candidateNamespaces
+            .asSequence()
+            .mapNotNull { namespace ->
+                runCatching { userDataPathProvider.resolveIconPath(namespace, source) }.getOrNull()
+            }.firstOrNull { fileUtils.existFile(it) }
+            ?: return null
+    return coroutineScope {
+        val channel = ByteChannel(autoFlush = true)
+        val reader = async(ioDispatcher) { channel.readRemaining().readByteArray() }
+        try {
+            fileUtils.readFile(iconPath, channel)
+            channel.close()
+        } catch (e: Throwable) {
+            channel.close(e)
+            throw e
+        }
+        reader.await()
     }
 }

@@ -87,6 +87,25 @@ class SqlSyncGroupDao(
         }
     }
 
+    override suspend fun clearAllGroupStateAtomically() {
+        withContext(ioDispatcher) {
+            writeMutex.withLock {
+                database.transaction { clearGroupStateInTransaction() }
+            }
+        }
+    }
+
+    // Only group-owned metadata is reset. Keep historical PasteDataEntity rows.
+    private fun clearGroupStateInTransaction() {
+        queries.deleteAllRosterEvents()
+        queries.deleteAllGroupMembers()
+        queries.deleteAllOriginWatermarks()
+        queries.deleteAllSeenSyncEvents()
+        queries.deleteAllPasteEventIndexes()
+        queries.deleteAllPeerEndpointHealth()
+        queries.deleteAllSyncGroups()
+    }
+
     override suspend fun replaceActiveGroupAtomically(
         group: SyncGroupRecord,
         members: List<GroupMemberRecord>,
@@ -101,15 +120,7 @@ class SqlSyncGroupDao(
         withContext(ioDispatcher) {
             writeMutex.withLock {
                 database.transaction {
-                    // Enforce the single active SyncGroup invariant and wipe all group-owned state
-                    // atomically while preserving historical PasteDataEntity rows.
-                    queries.deleteAllRosterEvents()
-                    queries.deleteAllGroupMembers()
-                    queries.deleteAllOriginWatermarks()
-                    queries.deleteAllSeenSyncEvents()
-                    queries.deleteAllPasteEventIndexes()
-                    queries.deleteAllPeerEndpointHealth()
-                    queries.deleteAllSyncGroups()
+                    clearGroupStateInTransaction()
                     upsertSyncGroupInternal(group)
                     for (member in members) {
                         upsertGroupMemberInternal(member)
@@ -177,7 +188,8 @@ class SqlSyncGroupDao(
                     )
                     val marked = queries.change().executeAsOne() > 0
                     check(marked) {
-                        "Failed to mark peerDeviceId=$peerDeviceId as migratedToV4 for legacyAppInstanceId=$legacyAppInstanceId"
+                        "Failed to mark peerDeviceId=$peerDeviceId as migratedToV4 " +
+                            "for legacyAppInstanceId=$legacyAppInstanceId"
                     }
                 }
             }
@@ -476,6 +488,14 @@ class SqlSyncGroupDao(
         }
     }
 
+    override suspend fun getAllWatermarksByGroupId(groupId: String): List<OriginWatermarkRecord> =
+        withContext(ioDispatcher) {
+            queries
+                .getAllWatermarksByGroupId(groupId, OriginWatermarkRecord::mapper)
+                .executeAsList()
+                .map(::validateWatermarkOnRead)
+        }
+
     override suspend fun getWatermark(
         groupId: String,
         originDeviceId: String,
@@ -492,7 +512,8 @@ class SqlSyncGroupDao(
             "OriginWatermarkRecord.highSeq must be >= 0, got ${watermark.highSeq}"
         }
         require(watermark.seenBitmap.size == OriginWatermarkRecord.BITMAP_BYTES) {
-            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, got ${watermark.seenBitmap.size}"
+            "OriginWatermarkRecord.seenBitmap must be ${OriginWatermarkRecord.BITMAP_BYTES} bytes, " +
+                "got ${watermark.seenBitmap.size}"
         }
         withContext(ioDispatcher) {
             writeMutex.withLock {
@@ -631,6 +652,57 @@ class SqlSyncGroupDao(
     override suspend fun getPasteEventByPasteDataId(pasteDataId: Long): PasteEventIndexRecord? =
         withContext(ioDispatcher) {
             queries.getPasteEventByPasteDataId(pasteDataId, PasteEventIndexRecord::mapper).executeAsOneOrNull()
+        }
+
+    override suspend fun getPasteEventByOriginSeq(
+        groupId: String,
+        originDeviceId: String,
+        originSeq: Long,
+    ): PasteEventIndexRecord? =
+        withContext(ioDispatcher) {
+            queries
+                .getPasteEventByOriginSeq(
+                    groupId,
+                    originDeviceId,
+                    originSeq,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsOneOrNull()
+        }
+
+    override suspend fun getPasteEventsForOriginAboveSeq(
+        groupId: String,
+        originDeviceId: String,
+        afterSeq: Long,
+        limit: Long,
+    ): List<PasteEventIndexRecord> =
+        withContext(ioDispatcher) {
+            queries
+                .getPasteEventsForOriginAboveSeq(
+                    groupId,
+                    originDeviceId,
+                    afterSeq,
+                    limit,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsList()
+        }
+
+    override suspend fun getCatchupPasteEventsForOrigin(
+        groupId: String,
+        originDeviceId: String,
+        afterSeq: Long,
+        minCreatedAt: Long,
+        limit: Long,
+    ): List<PasteEventIndexRecord> =
+        withContext(ioDispatcher) {
+            queries
+                .getCatchupPasteEventsForOrigin(
+                    groupId,
+                    originDeviceId,
+                    afterSeq,
+                    minCreatedAt,
+                    limit,
+                    PasteEventIndexRecord::mapper,
+                ).executeAsList()
         }
 
     override suspend fun getRecentPasteEventsByGroupId(
